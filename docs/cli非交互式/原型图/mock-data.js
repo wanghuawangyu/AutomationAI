@@ -76,6 +76,18 @@ function escJsStr(s) {
   return escText(js);
 }
 
+/* ---------- 时间格式化（列表「最后更新时间」/「创建时间」列共用） ----------
+   入参为毫秒时间戳（字符串或数字，如 updatedAtMs / createdAtMs），输出 `YYYY-MM-DD HH:mm:ss`；
+   空值显示 `-`。 */
+function fmtTime(ms) {
+  if (ms == null || ms === '') return '-';
+  var d = new Date(Number(ms));
+  if (isNaN(d.getTime())) return '-';
+  function p(n) { return (n < 10 ? '0' : '') + n; }
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+    ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
 /* ---------- 名称边界（R6-G3 / R6-M1）：proposal-01-界面设计.md:78 —— 长度 ≤ 512 字符，字符集不限；后端同样校验（400 VALIDATION_ERROR） ----------
    4 类实体的创建（POST）与更新（PUT）入口统一调用：空 → 「name 不可为空」；超 512 → 「name 长度不能超过 512 字符」。 */
 var NAME_MAX_LEN = 512;

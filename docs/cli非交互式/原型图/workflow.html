@@ -786,11 +786,12 @@
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
       '<thead>' +
         '<tr style="border-bottom:2px solid var(--border)">' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:25%">名称</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:12%">入参数</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:12%">出参数</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:12%">节点数</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:39%">操作</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:22%">名称</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%">入参数</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%">出参数</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%">节点数</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%">最后更新时间</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:29%">操作</th>' +
         '</tr>' +
       '</thead>' +
       '<tbody>';
@@ -808,6 +809,7 @@
         '<td style="padding:10px 8px;font-family:monospace;font-size:12px">' + w.inputs.length + '</td>' +
         '<td style="padding:10px 8px;font-family:monospace;font-size:12px">' + w.outputs.length + '</td>' +
         '<td style="padding:10px 8px;font-family:monospace;font-size:12px">' + nodeCount + '</td>' +
+        '<td style="padding:10px 8px;font-family:monospace;font-size:12px;color:var(--text-dim);white-space:nowrap">' + fmtTime(w.updatedAtMs) + '</td>' +
         '<td style="padding:10px 8px">' +
           execBtn +
           '<button class="btn btn-sm" data-action="edit" data-name="' + escText(w.name) + '">编辑</button>' +
@@ -817,7 +819,7 @@
         '</td>' +
       '</tr>' +
       '<tr class="detail-row" style="display:none">' +
-        '<td colspan="5" style="padding:0;background:var(--bg-hover, #f8f9fa)">' +
+        '<td colspan="6" style="padding:0;background:var(--bg-hover, #f8f9fa)">' +
           '<div class="detail-panel" style="display:none"></div>' +
         '</td>' +
       '</tr>';

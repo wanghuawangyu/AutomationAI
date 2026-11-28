@@ -825,13 +825,14 @@
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
       '<thead>' +
         '<tr style="border-bottom:2px solid var(--border)">' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:15%">名称</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:20%">Target</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:12%">失败节点</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:12%">工作区</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:12%">触发方式</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:12%">结果</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:17%">操作</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:13%">名称</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:18%">Target</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">失败节点</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">工作区</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%">触发方式</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%">结果</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:14%">创建时间</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:13%">操作</th>' +
         '</tr>' +
       '</thead>' +
       '<tbody>';
@@ -891,6 +892,7 @@
         '<td style="padding:10px 8px;font-family:monospace;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escText(workspace) + '</td>' +
         '<td style="padding:10px 8px;font-size:12px">' + escText(triggerText) + '</td>' +
         '<td style="padding:10px 8px;font-size:12px"><span class="badge ' + badgeClass + '">' + badgeText + '</span> ' + durationText + '</td>' +
+        '<td style="padding:10px 8px;font-family:monospace;font-size:12px;color:var(--text-dim);white-space:nowrap">' + fmtTime(r.createdAtMs) + '</td>' +
         '<td style="padding:10px 8px">' + actions + '</td>' +
       '</tr>';
     });

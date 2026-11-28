@@ -502,12 +502,13 @@
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
       '<thead>' +
         '<tr style="border-bottom:2px solid var(--border)">' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:18%">Client名称</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">Client类型</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:20%">二进制路径</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:15%">输入方式</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">输出解析方式</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:27%">操作</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%">Client名称</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:9%">Client类型</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%">二进制路径</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:13%">输入方式</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:9%">输出解析方式</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:15%">最后更新时间</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:22%">操作</th>' +
         '</tr>' +
       '</thead>' +
       '<tbody>';
@@ -536,6 +537,7 @@
         '<td style="padding:10px 8px;font-family:monospace;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escText(c.binaryPath || c.command || '-') + '</td>' +
         '<td style="padding:10px 8px;font-size:12px;color:var(--text-dim)">' + escText(inputMethod) + '</td>' +
         '<td style="padding:10px 8px">' + escText(c.outputMode || '-') + '</td>' +
+        '<td style="padding:10px 8px;font-family:monospace;font-size:12px;color:var(--text-dim);white-space:nowrap">' + fmtTime(c.updatedAtMs) + '</td>' +
         '<td style="padding:10px 8px">' +
           '<button class="btn btn-sm" data-action="edit" data-client-id="' + escText(c.clientId) + '" data-type="' + escText(c.type) + '">编辑</button>' +
           '<button class="btn btn-sm" data-action="export" data-name="' + escText(c.name) + '" data-type="' + escText(c.type) + '" data-client-id="' + escText(c.clientId) + '">导出</button>' +
@@ -544,7 +546,7 @@
         '</td>' +
       '</tr>' +
       '<tr class="detail-row" style="display:none">' +
-        '<td colspan="6" style="padding:0;background:var(--bg-hover, #f8f9fa)">' +
+        '<td colspan="7" style="padding:0;background:var(--bg-hover, #f8f9fa)">' +
           '<table class="detail-table" style="width:100%">' + detailRows + '</table>' +
         '</td>' +
       '</tr>';

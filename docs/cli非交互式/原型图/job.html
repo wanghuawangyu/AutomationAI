@@ -601,13 +601,14 @@
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
       '<thead>' +
         '<tr style="border-bottom:2px solid var(--border)">' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:18%">名称</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:20%">Target</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:12%">工作区</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:12%">触发方式</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:8%">是否启用</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:12%">最近运行结果</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:18%">操作</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:14%">名称</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%">Target</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:9%">工作区</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:9%">触发方式</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:7%">是否启用</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">最近运行结果</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:12%">最后更新时间</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:23%">操作</th>' +
         '</tr>' +
       '</thead>' +
       '<tbody>';
@@ -651,6 +652,7 @@
         '<td style="padding:10px 8px;font-size:12px">' + escText(cronText) + '</td>' +
         '<td style="padding:10px 8px">' + enabledBadge + '</td>' +
         '<td style="padding:10px 8px;font-size:12px">' + lastStatus + lastDuration + '</td>' +
+        '<td style="padding:10px 8px;font-family:monospace;font-size:12px;color:var(--text-dim);white-space:nowrap">' + fmtTime(j.updatedAtMs) + '</td>' +
         '<td style="padding:10px 8px">' +
           runBtn +
           '<button class="btn btn-sm" data-action="edit" data-name="' + escText(j.name) + '" data-target-kind="' + escText(j.target ? j.target.kind : '') + '">编辑</button>' +
@@ -661,7 +663,7 @@
         '</td>' +
       '</tr>' +
       '<tr class="detail-row" style="display:none">' +
-        '<td colspan="7" style="padding:0;background:var(--bg-hover, #f8f9fa)">' +
+        '<td colspan="8" style="padding:0;background:var(--bg-hover, #f8f9fa)">' +
           '<div class="detail-panel" style="display:none"></div>' +
         '</td>' +
       '</tr>';

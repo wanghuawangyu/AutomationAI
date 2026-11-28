@@ -528,11 +528,12 @@
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
       '<thead>' +
         '<tr style="border-bottom:2px solid var(--border)">' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:22%">名称</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">类型</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:8%">超时</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:25%">描述</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:35%">操作</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:20%">名称</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:9%">类型</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:7%">超时</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:22%">描述</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%">最后更新时间</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:26%">操作</th>' +
         '</tr>' +
       '</thead>' +
       '<tbody>';
@@ -546,6 +547,7 @@
         '<td style="padding:10px 8px"><span class="tag ' + escText(tagClass) + '">' + escText(op.type) + '</span></td>' +
         '<td style="padding:10px 8px;font-family:monospace;font-size:12px">' + escText(op.timeoutSeconds) + 's</td>' +
         '<td style="padding:10px 8px;font-size:12px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escText(op.description || '') + '</td>' +
+        '<td style="padding:10px 8px;font-family:monospace;font-size:12px;color:var(--text-dim);white-space:nowrap">' + fmtTime(op.updatedAtMs) + '</td>' +
         '<td style="padding:10px 8px">' +
           '<button class="btn btn-sm btn-ghost-primary" data-action="execute" data-name="' + escText(op.name) + '">执行</button>' +
           '<button class="btn btn-sm" data-action="edit" data-name="' + escText(op.name) + '" data-type="' + escText(op.type) + '" data-version="v' + escText(op.version) + '">编辑</button>' +
@@ -555,7 +557,7 @@
         '</td>' +
       '</tr>' +
       '<tr class="detail-row" style="display:none">' +
-        '<td colspan="5" style="padding:0;background:var(--bg-hover, #f8f9fa)">' +
+        '<td colspan="6" style="padding:0;background:var(--bg-hover, #f8f9fa)">' +
           '<div class="detail-panel" style="display:none"></div>' +
         '</td>' +
       '</tr>';
