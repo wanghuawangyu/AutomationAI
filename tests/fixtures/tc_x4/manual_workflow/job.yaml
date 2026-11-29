@@ -1,0 +1,13 @@
+name: tc_x4_manual_workflow
+version: 1
+description: TC-X4 manual Workflow Job
+target:
+  kind: workflow
+  workflowId: f0e1d2c3f0e1d2c3f0e1d2c3f0e1d2c3
+  workflowVersion: 1
+workspace: /path/to/workspace
+inputs: {}
+trigger:
+  kind: manual
+concurrency: skip
+enabled: true

@@ -1,0 +1,322 @@
+# -*- coding: utf-8 -*-
+"""TC-W1 Workflow 编辑器 / TC-W2 Workflow 生命周期 / TC-W3 Workflow 列表展示"""
+from playwright.sync_api import expect
+import json
+import os
+import re
+import tempfile
+import zipfile
+
+import pytest
+import yaml as pyyaml
+
+from conftest import (FIXTURES, import_zip, import_yaml, rows_text, wait_for,
+                      setup_export_dir, col_values, next_minute_wait, seed_prompt_client,
+                      seed_ops, api_request)
+
+TIME_RE = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$')
+
+
+def _import_w3_01(ctx):
+    st, wf = import_zip(ctx, ctx.base, '/api/workflows/import', FIXTURES + '/tc_w3/tc_w3_01.zip')
+    assert st == 200, (st, wf)
+    return wf
+
+
+def test_tc_w3_workflow_list(page, server, ctx):
+    seed_ops(ctx)
+    d = FIXTURES + '/tc_w3'
+    zips = sorted(f for f in os.listdir(d) if re.match(r'tc_w3_\d+\.zip$', f))
+    page.goto(server.url('workflow.html'))
+    wait_for(lambda: 'Workflow 管理' in page.content())
+    page.on('dialog', lambda d: d.accept())
+    for f in zips:
+        st, body = import_zip(ctx, ctx.base, '/api/workflows/import', d + '/' + f)
+        assert st == 200, (f, st, body)
+    page.goto(server.url('workflow.html'))   # 重新加载列表
+    wait_for(lambda: '共 11' in page.locator('#totalCount').first.inner_text(), desc='11 wfs')
+
+    # 6. 关键字搜索（name / description）
+    def search(kw):
+        page.fill('#wfSearch', kw)
+        page.dispatch_event('#wfSearch', 'input')
+        page.wait_for_timeout(300)
+        return len(rows_text(page))
+
+    assert search('deploy') == 2
+    assert search('部署') == 2
+    assert search('日志') == 1
+    assert search('审查') == 1
+    assert search('build') == 1
+    assert search('zzz') == 0
+    page.fill('#wfSearch', '')
+    page.dispatch_event('#wfSearch', 'input')
+
+    # 7. 状态 chip：需要更新=3 / 已同步=8
+    chips = page.locator('#wfChips')
+    def chip_count(label):
+        chips.locator('button.chip', has_text=label).first.click()
+        page.wait_for_timeout(300)
+        return len(rows_text(page))
+    assert chip_count('需要更新') == 3
+    assert chip_count('已同步') == 8
+    assert chip_count('全部') == 10   # 每页 10（第 1 页）
+    # 7.1 keyword + chip AND
+    chip_count('需要更新')
+    page.fill('#wfSearch', 'deploy')
+    page.dispatch_event('#wfSearch', 'input')
+    page.wait_for_timeout(120)
+    assert len(rows_text(page)) == 1
+    page.fill('#wfSearch', '')
+    page.dispatch_event('#wfSearch', 'input')
+    chip_count('全部')
+
+    # 8. 分页 10+1
+    assert page.locator('#pageInfo').first.inner_text().strip() == '1 / 2'
+    assert len(rows_text(page)) == 10
+    page.locator('#nextPage').first.click()
+    assert len(rows_text(page)) == 1
+    page.locator('#prevPage').first.click()
+
+    # 9. 每页 50 → 全量 11 条
+    page.locator('#pageSize').first.select_option('50')
+    page.wait_for_timeout(300)
+    assert len(rows_text(page)) == 11
+
+    # 10. 最后更新时间列
+    for t in col_values(page, '最后更新时间'):
+        assert TIME_RE.match(t.strip()), t
+
+    # 1~5. 展开预览 / 节点高亮 / 连线颜色 / 互斥（每页 50：全部行可见）
+    page.locator('tbody tr', has_text='wf_deploy_prod').first.locator('td').first.click()
+    wait_for(lambda: page.locator('.detail-row:visible').count() == 1)
+    assert page.locator('.detail-row:visible .dag-node').count() == 3
+    page.locator('.detail-row:visible .dag-node', has_text='node_op').click()
+    wait_for(lambda: '节点配置' in page.locator('.detail-row:visible .dc-right').first.inner_text())
+    page.locator('tbody tr', has_text='wf_deploy_stage').first.locator('td').first.click()
+    wait_for(lambda: page.locator('.detail-row:visible').count() == 1)
+    stroke = page.locator('.detail-row:visible .dag-edges path[stroke]').first.get_attribute('stroke')
+    assert stroke == '#16a34a'
+
+
+def test_tc_w2_workflow_lifecycle(page, server, ctx):
+    src = _import_w3_01(ctx)
+    page.goto(server.url('workflow.html'))
+    page.on('dialog', lambda d: d.accept())
+    page.locator('#pageSize').first.select_option('50')
+    page.wait_for_timeout(300)
+    wait_for(lambda: any('wf_deploy_prod' in t for t in rows_text(page)))
+
+    B_name = src['name']
+    # 1. 复制 → wf_deploy_prod_copy（展开/编辑与 B 一致）
+    page.locator('tbody tr', has_text=B_name).first.locator('button:has-text("复制")').click()
+    wait_for(lambda: any((B_name + '_copy') in t for t in rows_text(page)), desc='copy row')
+    page.locator('tbody tr', has_text=B_name + '_copy').first.locator('button:has-text("编辑")').click()
+    wait_for(lambda: page.locator('#dagCanvas .dag-node').count() == 3, desc='copy editor canvas')
+    assert page.locator('#dagCanvas .dag-edges path[stroke]').count() == 2
+    page.click('#view-editor .editor-topbar .back-link')   # 返回列表（编辑器无独立取消按钮）
+
+    # 2. 导出不选目录 → 置灰
+    base_row = page.locator('tbody tr', has_text=B_name).filter(has_not_text='_copy').first
+    base_row.locator('button:has-text("导出")').click()
+    assert page.locator('#confirmExportBtn').is_disabled()
+    page.click('#exportModal button:has-text("取消")')
+
+    # 3. 导出 ZIP → 解包逐项校验与 B 一致（依赖以名称表达）
+    out_dir = tempfile.mkdtemp(prefix='ai_wf_export_')
+    setup_export_dir(page, out_dir.replace('\\', '/'))
+    base_row.locator('button:has-text("导出")').click()
+    page.click('#exportModal button:has-text("选择")')   # __pickExportDir 钩子回填目录并启用 [导出]
+    page.click('#confirmExportBtn')
+    expect(page.locator('#exportModal')).not_to_be_visible(timeout=5000)
+    zpath = [os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.endswith('.zip')][0]
+    with zipfile.ZipFile(zpath) as z:
+        names = z.namelist()
+        wf_y = pyyaml.safe_load(z.read('workflow.yaml'))
+        manifest = json.loads(z.read('manifest.json'))
+    assert 'ops/op_prompt_review.yaml' in names
+    assert 'clients/Claude Code.yaml' in names
+    assert manifest['kind'] == 'workflow' and manifest['workflow']['name'] == B_name
+    assert wf_y['name'] == B_name and wf_y['version'] == src['version']
+    nodes = wf_y['nodes']
+    kinds = [n['kind'] for n in nodes]
+    assert kinds == ['start', 'op', 'end']
+    op_node = [n for n in nodes if n['kind'] == 'op'][0]
+    assert op_node['opName'] == 'op_prompt_review' and op_node['opVersion'] == 1
+    assert op_node.get('clientName') == 'Claude Code'
+    assert len(wf_y['edges']) == 2
+    assert all(e['condition'] == 'on_success' for e in wf_y['edges'])
+
+    # 4. 删除 → 行消失
+    base_row.locator('button:has-text("删除")').click()
+    wait_for(lambda: not any(t.strip().startswith(B_name) and '_copy' not in t for t in rows_text(page)),
+             desc='wf deleted')
+
+    # 5. 导入 ZIP → 列表新增；展开画布与 B 一致
+    page.click('button:has-text("导入")')
+    page.set_input_files('#importFile', zpath)
+    page.click('#confirmImportBtn')
+    wait_for(lambda: any(B_name in t and '_copy' not in t for t in rows_text(page)), desc='imported wf')
+    page.locator('tbody tr', has_text=B_name).filter(has_not_text='_copy').first.locator('td').first.click()
+    wait_for(lambda: page.locator('.detail-row:visible .dag-node').count() == 3)
+
+
+def test_tc_w1_workflow_editor(page, server, ctx):
+    seed_ops(ctx)
+    seed_prompt_client(ctx)
+    N = 'wf_tc_w1'
+    page.goto(server.url('workflow.html'))
+    wait_for(lambda: 'Workflow 管理' in page.content())
+    page.on('dialog', lambda d: d.accept())
+
+    # 1. 新建
+    page.click('text=＋ 新建')
+    page.fill('#wfName', N)
+    page.evaluate("""
+      () => { const p = document.getElementById('nodePanel');
+              p.style.width = '240px'; p.style.flexBasis = '240px'; }
+    """)
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(300)
+    wait_for(lambda: page.locator('#dagCanvas .dag-node').count() == 2)   # Start + End
+    assert page.locator('#nodePanelBody').inner_text().find('请在画布中选择一个节点') >= 0
+
+    # 2. OP 库搜索过滤
+    def lib_count(kw):
+        page.fill('#opLibSearch', kw)
+        page.dispatch_event('#opLibSearch', 'input')
+        page.wait_for_timeout(120)
+        return page.locator('#opLibList .op-lib-item').count()
+    assert lib_count('review') == 1
+    assert lib_count('') == 11
+    assert lib_count('bash') == 3
+    assert lib_count('zzz') == 0
+    page.fill('#opLibSearch', 'review')
+    page.dispatch_event('#opLibSearch', 'input')
+    page.wait_for_timeout(120)
+
+    # 2.1 拖拽 OP 到画布（HTML5 DnD 派发）
+    item = page.locator('#opLibList .op-lib-item', has_text='op_prompt_review').first
+    box = page.locator('#dagCanvas').bounding_box()
+    tx = box['x'] + 300
+    ty = box['y'] + 160
+    page.evaluate("""({tx, ty}) => {
+      const item = [...document.querySelectorAll('#opLibList .op-lib-item')]
+        .find(i => i.textContent.includes('op_prompt_review'));
+      const canvas = document.getElementById('dagCanvas');
+      const dt = new DataTransfer();
+      const mk = (type, target, x, y) => {
+        const e = new MouseEvent(type, {bubbles: true, cancelable: true, clientX: x, clientY: y});
+        e.dataTransfer = dt;
+        target.dispatchEvent(e);
+      };
+      mk('dragstart', item, 10, 10);
+      mk('dragover', canvas, tx, ty);
+      mk('drop', canvas, tx, ty);
+      mk('dragend', item, tx, ty);
+    }""", {'tx': tx, 'ty': ty})
+    wait_for(lambda: page.locator('#dagCanvas .dag-node').count() == 3, desc='node created')
+    wait_for(lambda: 'op_prompt_review' in page.locator('#nodePanelBody').inner_text(), desc='panel shows node')
+
+    # 3. 锚点连线（Start→OP、OP→End）
+    def anchor_center(label_from):
+        node_el = page.locator('#dagCanvas .dag-node', has_text=label_from).first
+        nb = node_el.bounding_box()
+        anchor = node_el.locator('.anchor').first
+        ab = anchor.bounding_box()
+        return ab['x'] + ab['width'] / 2, ab['y'] + ab['height'] / 2
+
+    def node_center(label):
+        b = page.locator('#dagCanvas .dag-node', has_text=label).first.bounding_box()
+        return b['x'] + b['width'] / 2, b['y'] + b['height'] / 2
+
+    def connect(from_label, to_label):
+        ax, ay = anchor_center(from_label)
+        tx, ty = node_center(to_label)
+        page.mouse.move(ax, ay)
+        page.mouse.down()
+        page.mouse.move(tx, ty, steps=10)
+        page.mouse.up()
+        page.wait_for_timeout(150)
+
+    connect('Start', 'node_101')
+    wait_for(lambda: page.locator('#dagCanvas .dag-edges path[stroke]').count() == 1, desc='edge start->op')
+    connect('node_101', 'End')
+    wait_for(lambda: page.locator('#dagCanvas .dag-edges path[stroke]').count() == 2, desc='edge op->end')
+    assert page.locator('#dagCanvas .dag-edges path[stroke]').first.get_attribute('stroke') == '#16a34a'
+
+    # 4. 右键删除 OP→End 连线（JS 派发带坐标的 contextmenu）
+    page.evaluate("""
+      () => {
+        const paths = [...document.querySelectorAll('#dagCanvas .dag-edges path[stroke]')];
+        const p = paths[1];
+        const r = p.getBoundingClientRect();
+        const ev = new MouseEvent('contextmenu', {bubbles: true, cancelable: true,
+          clientX: r.x + 40, clientY: r.y + 5});
+        p.dispatchEvent(ev);
+      }
+    """)
+    wait_for(lambda: page.locator('#edgeCtxMenu').is_visible())
+    page.click('#edgeCtxMenu div:has-text("删除连线")')
+    page.wait_for_timeout(150)   # confirm dialog 由 handler accept
+    wait_for(lambda: page.locator('#dagCanvas .dag-edges path[stroke]').count() == 1, desc='edge removed')
+
+    # 5. 重建连线
+    connect('node_101', 'End')
+    wait_for(lambda: page.locator('#dagCanvas .dag-edges path[stroke]').count() == 2)
+
+    # 6. 节点详情配置（Client + 字面量绑定）→ 保存
+    page.locator('#dagCanvas .dag-node', has_text='node_101').click()
+    wait_for(lambda: page.locator('#nodePanelBody select').count() > 0)
+    # Client 下拉选择 Claude Code
+    page.locator('#nodePanelBody select').first.select_option(label='Claude Code')
+    # 参数绑定 code → 字面量 sample-code
+    page.locator('#nodePanelBody .binding-item', has_text='code').locator('input[type=radio]').nth(2).check()
+    page.locator('#nodePanelBody .binding-item input[type=text]').first.fill('sample-code')
+    page.click('#nodePanelFoot button:has-text("保存")')
+    wait_for(lambda: '已保存' in page.locator('#toast').inner_text(), desc='node saved')
+    # 取消语义：改后取消 → 还原
+    page.locator('#nodePanelBody .binding-item input[type=text]').first.fill('changed')
+    page.click('#nodePanelFoot button:has-text("取消")')
+    page.wait_for_timeout(120)
+
+    # 7. 添加重试 / 删除重试
+    page.click('#nodePanelBody button:has-text("＋ 添加重试")')
+    wait_for(lambda: page.locator('#nodePanelBody .rg-row').count() == 4)
+    page.locator('#nodePanelBody .rg-row select').first.select_option('failure')
+    page.locator('#nodePanelBody input[type=number]').nth(0).fill('3')
+    page.locator('#nodePanelBody .rg-row select').nth(1).select_option('exponential')
+    page.locator('#nodePanelBody .rg-row input[type=number]').nth(1).fill('200')
+    page.click('#nodePanelFoot button:has-text("保存")')
+    page.wait_for_timeout(120)
+    page.click('#nodePanelBody button:has-text("删除重试")')
+    page.click('#nodePanelFoot button:has-text("保存")')
+    page.wait_for_timeout(120)
+
+    # 8.1 保存（默认「不更新版本」）→ 回列表核对名称/版本/节点数
+    page.click('button:has-text("保存")')
+    wait_for(lambda: page.locator('#versionModal').is_visible())
+    checked = page.evaluate("document.querySelector('#versionModal input[name=versionOpt]:checked').value")
+    assert checked == 'keep'
+    page.click('#versionModal button:has-text("确认")')
+    wait_for(lambda: page.locator('#versionModal').is_visible() is False)
+    wait_for(lambda: any(N in t for t in rows_text(page)), desc='wf row')
+    row = page.locator('tbody tr', has_text=N).first
+    txt = row.inner_text()
+    assert 'v1' in txt and '1' in txt   # 节点数 1
+    st, r = api_request(None, server.base, '/api/workflows')
+    wf = [w for w in r['items'] if w['name'] == N][0]
+    assert wf['version'] == 1 and len([n for n in wf['nodes'] if n['kind'] == 'op']) == 1
+    opn = [n for n in wf['nodes'] if n['kind'] == 'op'][0]
+    assert opn['bindings']['code']['kind'] == 'literal'
+    assert opn['clientId']
+
+    # 8. 校验（R6：需先保存）→ 重新进入编辑器点校验 → 7 项通过
+    page.locator('tbody tr', has_text=N).first.locator('button:has-text("编辑")').click()
+    wait_for(lambda: page.locator('#dagCanvas .dag-node').count() == 3)
+    page.click('button:has-text("校验")')
+    wait_for(lambda: page.locator('#validateModal').is_visible())
+    oks = page.locator('#checkList .ck-ok').count()
+    bads = page.locator('#checkList .ck-bad').count()
+    assert oks == 11 and bads == 0, (oks, bads)   # §10.14 全部 11 条规则通过
+    page.click('#validateModal button:has-text("关闭")')

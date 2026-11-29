@@ -1,0 +1,11 @@
+name: op_python_report
+version: 1
+type: python
+description: 生成报表
+content: |
+  import base64
+  print("python_ok")
+  print("OUTPUT_ARGS: count: " + base64.b64encode(b"42").decode())
+timeoutSeconds: 300
+inputs: []
+outputs: [{name: count, type: string, description: 行数}]

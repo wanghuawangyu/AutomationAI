@@ -1,0 +1,5 @@
+name: ps-restart
+type: powershell
+description: 重启服务
+binaryPath: "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.EXE"
+exitCodeSuccess: [0]

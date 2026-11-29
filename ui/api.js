@@ -1,0 +1,460 @@
+/**
+ * api.js —— 前端数据访问层（真实后端 HTTP 版）
+ * 全局面与 mock-data.js 保持一致（页面零改动或最小改动）：
+ *   - 列表数据缓存在 CLIENTS / OPS / WORKFLOWS / JOBS / RUNS（原地清空+填充，保持引用稳定）
+ *   - SETTINGS（经 GET /api/settings 填充）
+ *   - mockFetch(path, options) → fetch；响应顺带刷新对应缓存
+ *   - 纯函数：listItems / errorCode / errorText / triggerTextOf / escText / escJsStr / fmtTime /
+ *     slugName / targetNameOf / lastRunOfJob / lastRunSummaryOf / needsUpdateOfJob / outdatedNodesOf /
+ *     failedStepOf / stepRecordsOf / lastRecordOf / runResultOf / canRerunOf / canRetryOf /
+ *     validateWorkflowOf / clientsForOpType / SETTING_LIMITS / READONLY_SETTING_KEYS / __uid32
+ */
+
+/** 列表响应 → 数组：兼容 `{items,total,page,page_size}` 包裹结构 */
+function listItems(res) {
+  return (res && res.items) || res || [];
+}
+
+/* ---------- 错误响应统一口径：{"error":{code,message}} ---------- */
+function __err(code, message) {
+  return { error: { code: code, message: message } };
+}
+function errorCode(res) {
+  return (res && res.error && res.error.code) || '';
+}
+function errorText(res) {
+  if (!res || !res.error) return '';
+  if (typeof res.error === 'string') return res.error;
+  return res.error.message || res.error.code || '';
+}
+
+/* ---------- triggeredBy 展示映射（5 值全量） ---------- */
+var TRIGGER_TEXT = {
+  manual: '持久 Job / 手动',
+  schedule: '持久 Job / 定时',
+  single_op: '单次执行 · OP',
+  single_workflow: '单次执行 · Workflow',
+  retry: '持久 Job / 重试'
+};
+function triggerTextOf(triggeredBy) {
+  return TRIGGER_TEXT[triggeredBy] || triggeredBy || '';
+}
+
+/* ---------- 输出转义（R6-S1） ---------- */
+function escText(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+function escJsStr(s) {
+  var js = String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  return escText(js);
+}
+
+/* ---------- 时间格式化：YYYY-MM-DD HH:mm:ss ---------- */
+function fmtTime(ms) {
+  if (ms == null || ms === '') return '-';
+  var d = new Date(Number(ms));
+  if (isNaN(d.getTime())) return '-';
+  function p(n) { return (n < 10 ? '0' : '') + n; }
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+    ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
+/* ---------- 名称边界（≤512 字符） ---------- */
+var NAME_MAX_LEN = 512;
+function __nameErrs(name) {
+  var errs = [];
+  var s = (name == null) ? '' : String(name);
+  if (!s) errs.push('name 不可为空');
+  else if (s.length > NAME_MAX_LEN) errs.push('name 长度不能超过 ' + NAME_MAX_LEN + ' 字符');
+  return errs;
+}
+
+/** 名称 → 文件名 slug（D5：不可含路径分隔符 / `..`） */
+function slugName(name) {
+  return String(name == null ? '' : name).trim()
+    .replace(/\s+/g, '_')
+    .replace(/[\\/:*?"<>|]+/g, '_')
+    .replace(/\.{2,}/g, '_')
+    .replace(/^\.+/, '')
+    .toLowerCase() || 'client';
+}
+
+function __uid32() {
+  var chars = '0123456789abcdef', s = '';
+  for (var i = 0; i < 32; i++) s += chars[Math.floor(Math.random() * 16)];
+  return s;
+}
+
+/* ==================== 数据缓存（原地刷新，保持引用稳定） ==================== */
+var CLIENTS = [], OPS = [], WORKFLOWS = [], JOBS = [], RUNS = [];
+var SETTINGS = { general: {}, history: {}, worker: {}, runner: {}, scheduler: {}, log: {}, client: {}, op: {}, workflow: {}, engine: {} };
+var CLIENT_BY_ID = {}, CLIENT_BY_NAME = {};
+var OP_BY_ID = {}, OP_BY_NAME = {};
+var WORKFLOW_BY_ID = {}, WORKFLOW_BY_NAME = {};
+var JOB_BY_ID = {}, JOB_BY_NAME = {};
+var RUN_BY_ID = {};
+
+function __refill(arr, items) {
+  arr.length = 0;
+  (items || []).forEach(function (x) { arr.push(x); });
+}
+function __clearMap(m) { Object.keys(m).forEach(function (k) { delete m[k]; }); }
+function __rebuildMaps() {
+  // 原地清空+填充（保持对象引用稳定：页面可能持有 OP_BY_NAME / OP_LIB 等别名）
+  __clearMap(CLIENT_BY_ID); __clearMap(CLIENT_BY_NAME);
+  CLIENTS.forEach(function (c) { CLIENT_BY_ID[c.clientId] = c; CLIENT_BY_NAME[c.name] = c; });
+  __clearMap(OP_BY_ID); __clearMap(OP_BY_NAME);
+  OPS.forEach(function (o) { OP_BY_ID[o.opId] = o; OP_BY_NAME[o.name] = o; });
+  __clearMap(WORKFLOW_BY_ID); __clearMap(WORKFLOW_BY_NAME);
+  WORKFLOWS.forEach(function (w) { WORKFLOW_BY_ID[w.workflowId] = w; WORKFLOW_BY_NAME[w.name] = w; });
+  __clearMap(JOB_BY_ID); __clearMap(JOB_BY_NAME);
+  JOBS.forEach(function (j) { JOB_BY_ID[j.jobId] = j; JOB_BY_NAME[j.name] = j; });
+  __clearMap(RUN_BY_ID);
+  RUNS.forEach(function (r) { RUN_BY_ID[r.runId] = r; });
+}
+function __upsert(arr, mapId, item, idKey) {
+  if (!item || !item[idKey]) return;
+  var i = arr.findIndex(function (x) { return x[idKey] === item[idKey]; });
+  if (i >= 0) arr[i] = item; else arr.unshift(item);
+  __rebuildMaps();
+}
+function __removeById(arr, mapId, id, idKey) {
+  var i = arr.findIndex(function (x) { return x[idKey] === id; });
+  if (i >= 0) arr.splice(i, 1);
+  __rebuildMaps();
+}
+
+/* 缓存刷新规则（按请求路径/方法） */
+function __refreshCache(path, method, data) {
+  var m = (method || 'GET').toUpperCase();
+  var parts = String(path).split('/').filter(Boolean);   // ['api','clients',':id','export']
+  var res = data;
+  if (!res || typeof res !== 'object') { __rebuildMaps(); return; }
+  // 变更类响应：把返回实体 upsert（删除走 ok:true 且 404 兜底由页面处理）
+  if (m !== 'GET') {
+    if (parts[1] === 'clients' && parts.length === 2 && res.clientId) { __upsert(CLIENTS, null, res, 'clientId'); }
+    else if (parts[1] === 'ops' && parts.length === 2 && res.opId) { __upsert(OPS, null, res, 'opId'); }
+    else if (parts[1] === 'workflows' && parts.length === 2 && res.workflowId) { __upsert(WORKFLOWS, null, res, 'workflowId'); }
+    else if (parts[1] === 'jobs' && parts.length === 2 && res.jobId) { __upsert(JOBS, null, res, 'jobId'); }
+    else if (parts[1] === 'runs' && parts.length === 3 && res.runId) { __upsert(RUNS, null, res, 'runId'); }
+    else if (parts[1] === 'clients' && m === 'DELETE') { __removeById(CLIENTS, null, parts[2], 'clientId'); }
+    else if (parts[1] === 'ops' && m === 'DELETE') { __removeById(OPS, null, parts[2], 'opId'); }
+    else if (parts[1] === 'workflows' && m === 'DELETE') { __removeById(WORKFLOWS, null, parts[2], 'workflowId'); }
+    else if (parts[1] === 'jobs' && m === 'DELETE') { __removeById(JOBS, null, parts[2], 'jobId'); }
+    __rebuildMaps();
+    return;
+  }
+  // GET
+  if (path === '/api/clients') { __refill(CLIENTS, listItems(res)); }
+  else if (path === '/api/ops') { __refill(OPS, listItems(res)); }
+  else if (path === '/api/workflows') { __refill(WORKFLOWS, listItems(res)); }
+  else if (path === '/api/jobs') { __refill(JOBS, listItems(res)); }
+  else if (path === '/api/runs') { __refill(RUNS, listItems(res)); }
+  else if (parts[1] === 'workflows' && parts[2] && !parts[3] && res.workflowId) { __upsert(WORKFLOWS, null, res, 'workflowId'); }
+  else if (parts[1] === 'jobs' && parts[2] && !parts[3] && res.jobId) { __upsert(JOBS, null, res, 'jobId'); }
+  else if (parts[1] === 'ops' && parts[2] && !parts[3] && res.opId) { __upsert(OPS, null, res, 'opId'); }
+  else if (parts[1] === 'runs' && parts[2] && !parts[3] && res.runId) { __upsert(RUNS, null, res, 'runId'); }
+  else if (path === '/api/settings') {
+    Object.keys(SETTINGS).forEach(function (k) { delete SETTINGS[k]; });
+    Object.keys(res).forEach(function (k) { SETTINGS[k] = res[k]; });
+  }
+  __rebuildMaps();
+}
+
+/* ==================== HTTP 适配（页面继续以 mockFetch 名调用） ==================== */
+function mockFetch(path, options) {
+  var opts = Object.assign({}, options || {});
+  opts.method = (opts.method || 'GET').toUpperCase();
+  if (opts.body && typeof opts.body !== 'string') opts.body = JSON.stringify(opts.body);
+  if (opts.body) opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+  return fetch(path, opts).then(function (resp) {
+    return resp.json().catch(function () { return null; }).then(function (data) {
+      try { __refreshCache(path, opts.method, data); } catch (e) { /* 缓存刷新失败不影响响应 */ }
+      return data;
+    });
+  });
+}
+
+/* 页面加载即预热缓存（列表 + 配置）；后续各页自行拉取时同样会刷新 */
+(function __preheat() {
+  if (typeof fetch === 'undefined') return;
+  ['settings', 'clients', 'ops', 'workflows', 'jobs', 'runs'].forEach(function (k) {
+    var p = k === 'settings' ? '/api/settings' : '/api/' + k;
+    mockFetch(p).catch(function () {});
+  });
+})();
+
+/* ==================== 计算字段（与后端口径一致的本地等价实现） ==================== */
+
+/** Job 列表的 targetName：join OP / Workflow 名称 */
+function targetNameOf(job) {
+  if (!job || !job.target) return '';
+  if (job.target.kind === 'op') {
+    var op = OP_BY_ID[job.target.opId];
+    return op ? op.name : '(已删除)';
+  }
+  var wf = WORKFLOW_BY_ID[job.target.workflowId];
+  return wf ? wf.name : '(已删除)';
+}
+
+/** Job 最近一次执行（按 createdAtMs 倒序；waiting 无 startedAtMs 不能用 startedAtMs 排序） */
+function lastRunOfJob(jobId) {
+  var mine = RUNS.filter(function (r) { return r.jobId === jobId; });
+  if (!mine.length) return null;
+  mine.sort(function (a, b) { return Number(a.createdAtMs || 0) - Number(b.createdAtMs || 0); });
+  return mine[mine.length - 1];
+}
+
+/** Job 列表项 lastRun 摘要（固定 5 字段） */
+function lastRunSummaryOf(jobId) {
+  var lr = lastRunOfJob(jobId);
+  if (!lr) return null;
+  return {
+    runId: lr.runId, status: lr.status,
+    startedAtMs: lr.startedAtMs == null ? null : String(lr.startedAtMs),
+    finishedAtMs: lr.finishedAtMs == null ? null : String(lr.finishedAtMs),
+    durationMs: lr.durationMs == null ? null : lr.durationMs
+  };
+}
+
+/** Job.needsUpdate（与后端 needs-update 接口同口径；列表响应已含 needsUpdate 字段时优先） */
+function needsUpdateOfJob(job) {
+  if (!job || !job.target) return false;
+  if (job.needsUpdate != null) return job.needsUpdate;
+  if (job.target.kind === 'op') {
+    var op = OP_BY_ID[job.target.opId];
+    if (!op) return true;
+    return parseInt(job.target.opVersion, 10) !== parseInt(op.version, 10);
+  }
+  var wf = WORKFLOW_BY_ID[job.target.workflowId];
+  if (!wf) return true;
+  if (wf.needsUpdate) return true;
+  return parseInt(job.target.workflowVersion, 10) !== parseInt(wf.version, 10);
+}
+
+/** Workflow 需更新节点（引用 OP 不存在或 opVersion 不等） */
+function outdatedNodesOf(wf) {
+  var outs = [];
+  if (!wf) return outs;
+  (wf.nodes || []).forEach(function (n) {
+    if (n.kind !== 'op') return;
+    var def = OP_BY_ID[n.opId];
+    if (!def || parseInt(n.opVersion, 10) !== parseInt(def.version, 10)) outs.push(n.workflowNodeId);
+  });
+  return outs;
+}
+
+/** 「失败节点」列：仅非成功 Run 取最后一条 failed/timeout step（N14） */
+function failedStepOf(run) {
+  if (!run || !run.steps) return null;
+  if (run.status === 'success') return null;
+  var fails = run.steps.filter(function (s) { return s.status === 'failed' || s.status === 'timeout'; });
+  return fails.length ? fails[fails.length - 1] : null;
+}
+
+/** 同一 step 的多条执行记录，按 (activationSeq, retrySeq) 降序 */
+function stepRecordsOf(run, stepId) {
+  return (run.steps || []).filter(function (s) { return s.stepId === stepId; })
+    .sort(function (a, b) { return (b.activationSeq - a.activationSeq) || (b.retrySeq - a.retrySeq); });
+}
+
+/** 该 step 的最终记录（最后一条为准） */
+function lastRecordOf(run, stepId) {
+  var list = stepRecordsOf(run, stepId);
+  return list.length ? list[0] : null;
+}
+
+/** RunResult（不落库，按 steps 末条聚合） */
+function runResultOf(run) {
+  if (!run || !(run.steps || []).length) return null;
+  var last = run.steps[run.steps.length - 1];
+  var res = { outputs: last.outputs || {} };
+  if (run.target && run.target.kind === 'op') {
+    res.rawOutput = last.rawOutput || '';
+    res.error = (last.error == null ? null : last.error);
+    res.exitCode = (last.exitCode == null ? null : last.exitCode);
+    res.timedOut = last.timedOut === true;
+  }
+  res.durationMs = (last.durationMs == null ? null : last.durationMs);
+  return res;
+}
+
+/* ---------- 重跑 / 重试前提 ---------- */
+var TERMINAL_STATUS = { success: 1, failed: 1, timeout: 1, cancelled: 1 };
+
+function targetExists(target) {
+  if (!target) return false;
+  if (target.kind === 'op') return !!OP_BY_ID[target.opId];
+  return !!WORKFLOW_BY_ID[target.workflowId];
+}
+
+function canRerunOf(run) {
+  if (!run) return { ok: false, reason: 'Run 不存在' };
+  if (!TERMINAL_STATUS[run.status]) return { ok: false, reason: 'Run 未结束（waiting / running / terminating）' };
+  if (!targetExists(run.target)) return { ok: false, reason: 'TARGET_NOT_FOUND' };
+  return { ok: true, reason: null };
+}
+
+/** can-retry 五条件（本地等价判定占位；权威结果经 GET /api/runs/{id}/can-retry） */
+function canRetryOf(run) {
+  if (!run) return { ok: false, reason: 'Run 不存在' };
+  if (!TERMINAL_STATUS[run.status]) return { ok: false, reason: 'Run 未结束，无法重试。' };
+  if (!(run.target && run.target.kind === 'workflow')) return { ok: false, reason: '仅 Workflow 支持重试。' };
+  var wf = WORKFLOW_BY_ID[run.target.workflowId];
+  if (!wf) return { ok: false, reason: '版本已更新，无法重试。请使用 [重跑]。' };
+  if (wf.needsUpdate) return { ok: false, reason: 'Workflow 或 Job 需要更新，无法重试。' };
+  var job = run.jobId ? JOB_BY_ID[run.jobId] : null;
+  if (job && needsUpdateOfJob(job)) return { ok: false, reason: 'Workflow 或 Job 需要更新，无法重试。' };
+  if (run.target.workflowVersion !== wf.version) return { ok: false, reason: '版本已更新，无法重试。请使用 [重跑]。' };
+  var hasFailStep = (run.steps || []).some(function (s) { return s.status === 'failed' || s.status === 'timeout'; });
+  if (!hasFailStep) return { ok: false, reason: '不存在失败或超时的 step。' };
+  return { ok: true, reason: null };
+}
+
+/* ---------- 配置常量（与后端 crud-06 一致；界面复用） ---------- */
+var READONLY_SETTING_KEYS = ['db_path', 'workspace_root', 'config_version', 'db_version', 'worker_pool_size', 'worker_max_concurrency'];
+var SETTING_LIMITS = {
+  'general.poll_interval_ms': 60000,
+  'client.client_import_max_bytes': 104857600,
+  'op.op_import_max_bytes': 104857600,
+  'workflow.workflow_max_nodes': 1000,
+  'history.job_queue_waiting_max': 1000,
+  'history.job_queue_running_max': 10,
+  'history.history_max_per_job': 1000,
+  'history.history_max_total': 100000,
+  'history.history_max_age_days': 180,
+  'engine.max_loop_multiplier': 10000,
+  'engine.engine_event_retention_days': 30,
+  'runner.runner_poll_interval_ms': 60000,
+  'runner.runner_batch_size': 100,
+  'scheduler.scheduler_max_jobs': 1000,
+  'log.log_max_files': 100
+};
+
+/** OP 类型 → 可选 Client 列表（按类型过滤） */
+function clientsForOpType(type) {
+  return CLIENTS.filter(function (c) { return c.type === type; });
+}
+
+/* ---------- Workflow DAG 校验（前端校验弹窗用；与后端 /validate 同规则子集） ---------- */
+var WF_LOOP_EDGE_CONDITION = 'on_failure';
+
+function __reachableSet(root, adj) {
+  var seen = {};
+  if (!root || adj[root] === undefined) return seen;
+  var stack = [root];
+  while (stack.length) {
+    var cur = stack.pop();
+    if (seen[cur]) continue;
+    seen[cur] = true;
+    (adj[cur] || []).forEach(function (t) { stack.push(t); });
+  }
+  return seen;
+}
+
+function __findWfCycle(nodes, edges, adj) {
+  var labelMap = {};
+  nodes.forEach(function (n) { labelMap[n.workflowNodeId] = n.label || n.workflowNodeId; });
+  var g = {};
+  nodes.forEach(function (n) { g[n.workflowNodeId] = []; });
+  edges.forEach(function (e) {
+    if (adj[e.from] === undefined || adj[e.to] === undefined) return;
+    if (e.condition === WF_LOOP_EDGE_CONDITION) return;   // 回跳边不算环
+    g[e.from].push(e.to);
+  });
+  var state = {}, path = [], found = null;
+  var visit = function (id) {
+    if (found) return;
+    state[id] = 1;
+    path.push(id);
+    (g[id] || []).forEach(function (to) {
+      if (found) return;
+      if (state[to] === 1) found = path.slice(path.indexOf(to)).concat([to]);
+      else if (!state[to]) visit(to);
+    });
+    if (!found) { state[id] = 2; path.pop(); }
+  };
+  nodes.forEach(function (n) { if (!found && !state[n.workflowNodeId]) visit(n.workflowNodeId); });
+  if (!found) return null;
+  return found.map(function (id) { return labelMap[id]; }).join(' → ');
+}
+
+function validateWorkflowOf(wf) {
+  if (!wf) return { valid: false, errors: ['Workflow 不存在'] };
+  var errors = [];
+  var nodes = wf.nodes || [];
+  var edges = wf.edges || [];
+  var ofKind = function (k) { return nodes.filter(function (n) { return n.kind === k; }); };
+  var starts = ofKind('start'), ends = ofKind('end'), opNodes = ofKind('op');
+  if (!starts.length) errors.push('Workflow 缺少 Start 节点');
+  else if (starts.length > 1) errors.push('Workflow 只能有一个 Start 节点（当前 ' + starts.length + ' 个）');
+  if (!ends.length) errors.push('Workflow 缺少 End 节点');
+  else if (ends.length > 1) errors.push('Workflow 只能有一个 End 节点（当前 ' + ends.length + ' 个）');
+  var sid = starts.length ? starts[0].workflowNodeId : null;
+  var eid = ends.length ? ends[0].workflowNodeId : null;
+  var inDeg = {}, outDeg = {}, adj = {}, rev = {};
+  nodes.forEach(function (n) {
+    inDeg[n.workflowNodeId] = 0; outDeg[n.workflowNodeId] = 0;
+    adj[n.workflowNodeId] = []; rev[n.workflowNodeId] = [];
+  });
+  var dangling = 0;
+  edges.forEach(function (e) {
+    if (adj[e.from] === undefined || rev[e.to] === undefined) { dangling++; return; }
+    outDeg[e.from]++; inDeg[e.to]++;
+    adj[e.from].push(e.to); rev[e.to].push(e.from);
+  });
+  if (dangling) errors.push('有 ' + dangling + ' 条连线引用了不存在的节点');
+  if (sid) {
+    if (inDeg[sid] > 0) errors.push('Start 节点不能有入边');
+    if (outDeg[sid] === 0) errors.push('Start 节点至少需要一条出边');
+  }
+  if (eid) {
+    if (outDeg[eid] > 0) errors.push('End 节点不能有出边');
+    if (inDeg[eid] === 0) errors.push('End 节点至少需要一条入边');
+  }
+  var reach = __reachableSet(sid, adj);
+  var toEnd = __reachableSet(eid, rev);
+  opNodes.forEach(function (n) {
+    var lbl = n.label || n.workflowNodeId;
+    if (!reach[n.workflowNodeId]) errors.push('节点 ' + lbl + ' 从 Start 不可达');
+    if (!toEnd[n.workflowNodeId]) errors.push('节点 ' + lbl + ' 无法到达 End');
+  });
+  var cyc = __findWfCycle(nodes, edges, adj);
+  if (cyc) errors.push('DAG 存在环 ' + cyc + '（回跳请用 on_failure 条件边 + 重试）');
+  var wfInputUsed = {};
+  opNodes.forEach(function (n) {
+    var lbl = n.label || n.workflowNodeId;
+    var opDef = OP_BY_ID[n.opId];
+    if (!opDef) { errors.push('节点 ' + lbl + ' 引用的 OP 不存在'); return; }
+    var bindings = n.bindings || {};
+    (opDef.inputs || []).forEach(function (i) {
+      if (i.required !== true) return;
+      if (!bindings[i.name]) errors.push('节点 ' + lbl + ' 的 required 入参 ' + i.name + ' 没有来源');
+    });
+    Object.keys(bindings).forEach(function (k) {
+      var b = bindings[k] || {};
+      if (b.kind === 'workflow_input') wfInputUsed[b.inputName] = true;
+    });
+  });
+  (wf.inputs || []).forEach(function (i) {
+    if (i.required === true && !wfInputUsed[i.name]) errors.push('Workflow 的 required 入参 ' + i.name + ' 没有来源');
+  });
+  opNodes.forEach(function (n) {
+    if ((inDeg[n.workflowNodeId] || 0) <= 1) return;
+    var opDef = OP_BY_ID[n.opId];
+    if (!opDef) return;
+    (opDef.inputs || []).forEach(function (i) {
+      if (i.required !== true) return;
+      var b = (n.bindings || {})[i.name];
+      if (!b || !b.kind) {
+        errors.push('节点 ' + (n.label || n.workflowNodeId) + ' 有 ' + inDeg[n.workflowNodeId] + ' 条入边，required 入参 ' + i.name + ' 没有明确汇聚来源');
+      }
+    });
+  });
+  return { valid: errors.length === 0, errors: errors };
+}

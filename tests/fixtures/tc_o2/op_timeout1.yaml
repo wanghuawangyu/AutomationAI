@@ -1,0 +1,11 @@
+name: op_timeout1
+version: 1
+type: bash
+description: 1 秒超时
+content: |
+  echo t0
+  sleep 5
+  echo never
+timeoutSeconds: 1
+inputs: []
+outputs: []

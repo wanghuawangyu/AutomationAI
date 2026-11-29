@@ -1,0 +1,11 @@
+name: op_python_sync
+version: 1
+type: python
+description: 同步数据
+content: |
+  import base64
+  print("python_ok")
+  print("OUTPUT_ARGS: count: " + base64.b64encode(b"42").decode())
+timeoutSeconds: 300
+inputs: []
+outputs: [{name: count, type: string, description: 同步数}]

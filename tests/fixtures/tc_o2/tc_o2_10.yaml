@@ -1,0 +1,10 @@
+name: op_ps_restart
+version: 1
+type: powershell
+description: 重启服务
+content: |
+  Write-Output "powershell_ok"
+  $b=[Text.Encoding]::UTF8.GetBytes("ok"); Write-Output ("OUTPUT_ARGS: ok: " + [Convert]::ToBase64String($b))
+timeoutSeconds: 60
+inputs: []
+outputs: [{name: ok, type: string, description: 是否成功}]

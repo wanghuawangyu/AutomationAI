@@ -1,0 +1,10 @@
+name: op_bash_build
+version: 1
+type: bash
+description: 构建产物
+content: |
+  echo bash_ok
+  printf "OUTPUT_ARGS: count: %s\n" "$(printf 7 | base64)"
+timeoutSeconds: 60
+inputs: [{name: target, type: string, required: false, default: null, description: 构建目标}]
+outputs: [{name: count, type: string, description: 产物数}]

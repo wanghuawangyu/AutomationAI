@@ -1,0 +1,9 @@
+name: op_gemini_analyze
+version: 1
+type: prompt
+description: 结果分析
+content: |
+  分析结果
+timeoutSeconds: 300
+inputs: []
+outputs: []

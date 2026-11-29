@@ -1,0 +1,11 @@
+name: op_sleep3
+version: 1
+type: bash
+description: 长跑 3 秒
+content: |
+  echo slow_start
+  sleep 3
+  echo slow_end
+timeoutSeconds: 30
+inputs: []
+outputs: []

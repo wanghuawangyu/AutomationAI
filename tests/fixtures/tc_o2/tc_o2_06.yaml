@@ -1,0 +1,10 @@
+name: op_bash_clean
+version: 1
+type: bash
+description: 清理缓存
+content: |
+  echo bash_ok
+  printf "OUTPUT_ARGS: count: %s\n" "$(printf 7 | base64)"
+timeoutSeconds: 30
+inputs: []
+outputs: [{name: count, type: string, description: 清理条数}]

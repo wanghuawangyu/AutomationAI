@@ -1,0 +1,19 @@
+name: bash-build
+type: bash
+description: 构建脚本
+binaryPath: "C:/develop/Git/usr/bin/bash.EXE"
+exitCodeSuccess: [0]
+
+---
+name: py-runner
+type: python
+description: Python 执行器
+binaryPath: "C:/develop/Python312/python.exe"
+exitCodeSuccess: [0]
+
+---
+name: ps-runner
+type: powershell
+description: PowerShell 执行器
+binaryPath: "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.EXE"
+exitCodeSuccess: [0]

@@ -1,0 +1,9 @@
+name: op_prompt_deploy
+version: 1
+type: prompt
+description: 部署到生产
+content: |
+  部署应用
+timeoutSeconds: 120
+inputs: [{name: env, type: string, required: true, default: null, description: 目标环境}]
+outputs: [{name: url, type: string, description: 访问地址}]

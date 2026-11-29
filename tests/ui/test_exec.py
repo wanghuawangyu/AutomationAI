@@ -1,0 +1,296 @@
+# -*- coding: utf-8 -*-
+"""TC-X1 OP 版本级联 / TC-X2a..d 执行 OP / TC-X3 执行 Workflow / TC-X4a·b·c Job 执行"""
+import os
+import time
+
+import pytest
+
+from conftest import (FIXTURES, import_zip, rows_text, rows_text_runs, wait_for, next_minute_wait,
+                      seed_ops, seed_prompt_client, create_job, create_workflow, node,
+                      api_request, op_id_of, client_id_of, wf_id_of, job_id_of,
+                      wait_terminal)
+
+
+def test_tc_x1_version_cascade(page, server, ctx):
+    seed_ops(ctx, {'tc_o2_01.yaml'})
+    seed_prompt_client(ctx)
+    st, wf = import_zip(ctx, ctx.base, '/api/workflows/import', FIXTURES + '/tc_w3/tc_w3_01.zip')
+    assert st == 200
+    cid = client_id_of(ctx, 'Claude Code')
+    job = create_job(ctx, 'job_x1', {'kind': 'workflow', 'workflowId': wf['workflowId'], 'workflowVersion': 1},
+                     {'kind': 'manual'})
+    op_id = op_id_of(ctx, 'op_prompt_review')
+
+    # 2.1 对照：不升版本 → 无级联
+    st, op = ctx.api('/api/ops/%s' % op_id)
+    ctx.api('/api/ops/%s' % op_id, 'PUT', {'op': {k: op[k] for k in ('name', 'type', 'description', 'content', 'timeoutSeconds', 'inputs', 'outputs')}, 'bumpVersion': False})
+    st, nu = ctx.api('/api/workflows/%s/needs-update' % wf['workflowId'])
+    assert nu['needsUpdate'] is False
+
+    # 2. 升版 v2 → v2
+    ctx.api('/api/ops/%s' % op_id, 'PUT', {'op': op, 'bumpVersion': True})
+    st, op2 = ctx.api('/api/ops/%s' % op_id)
+    assert op2['version'] == 2
+
+    # 3. Workflow needsUpdate
+    st, nu = ctx.api('/api/workflows/%s/needs-update' % wf['workflowId'])
+    assert nu['needsUpdate'] is True
+    assert nu['outdatedNodes'] == [n['workflowNodeId'] for n in wf['nodes'] if n['kind'] == 'op']
+
+    # 4. UI：列表标记「需要更新」
+    page.goto(server.url('workflow.html'))
+    wait_for(lambda: '需要更新' in page.locator('tbody tr', has_text='wf_deploy_prod').first.inner_text())
+    # 展开画布 → 受影响节点 ⚠
+    page.locator('tbody tr', has_text='wf_deploy_prod').first.locator('td').first.click()
+    wait_for(lambda: page.locator('.detail-row:visible .dag-node.outdated').count() == 1)
+
+    # 5. Job needsUpdate 级联
+    st, jnu = ctx.api('/api/jobs/%s/needs-update' % job['jobId'])
+    assert jnu['needsUpdate'] is True
+    page.goto(server.url('job.html'))
+    wait_for(lambda: '需要更新' in page.locator('tbody tr', has_text='job_x1').first.inner_text())
+
+    # 6. 修复路径：Workflow 节点锁定新版本 → 已同步；Job 重存 → 已同步可运行
+    st, wfd = ctx.api('/api/workflows/%s' % wf['workflowId'])
+    for n in wfd['nodes']:
+        if n['kind'] == 'op':
+            n['opVersion'] = 2
+    ctx.api('/api/workflows/%s' % wf['workflowId'], 'PUT', {'workflow': wfd, 'bumpVersion': False})
+    st, nu = ctx.api('/api/workflows/%s/needs-update' % wf['workflowId'])
+    assert nu['needsUpdate'] is False
+    # Job 修复：target.workflowVersion 重存
+    st, jd = ctx.api('/api/jobs/%s' % job['jobId'])
+    jd['target']['workflowVersion'] = wf['version']
+    ctx.api('/api/jobs/%s' % job['jobId'], 'PUT', {'job': jd, 'bumpVersion': False})
+    st, jnu = ctx.api('/api/jobs/%s/needs-update' % job['jobId'])
+    assert jnu['needsUpdate'] is False
+    st, r = ctx.api('/api/jobs/%s/run' % job['jobId'], 'POST')
+    assert st == 200
+    wait_terminal(page.context, server.base, r['runId'])
+
+
+@pytest.mark.parametrize('ctype', ['prompt', 'bash', 'python', 'powershell'])
+def test_tc_x2_execute_op(page, server, ctx, ctype):
+    seed_ops(ctx, {'tc_o2_01.yaml', 'tc_o2_06.yaml', 'tc_o2_08.yaml', 'tc_o2_10.yaml'})
+    seed_prompt_client(ctx)
+    from conftest import BASH_PATH, PY_PATH, PS_PATH
+    binmap = {'bash': BASH_PATH, 'python': PY_PATH, 'powershell': PS_PATH}
+    if ctype == 'prompt':
+        client = seed_prompt_client(ctx, 'cc-x2')
+        op_name = 'op_prompt_review'
+    else:
+        st, client = ctx.api('/api/clients', 'POST', {'name': 'c-x2-%s' % ctype, 'type': ctype,
+                                                      'binaryPath': binmap[ctype], 'exitCodeSuccess': [0]})
+        assert st == 200
+        op_name = {'bash': 'op_bash_clean', 'python': 'op_python_report', 'powershell': 'op_ps_restart'}[ctype]
+    st, r = ctx.api('/api/ops')
+    op = [o for o in r['items'] if o['name'] == op_name][0]
+    other_type = 'bash' if ctype != 'bash' else 'prompt'
+
+    # 1. UI 执行对话框 Client 下拉按类型过滤（11 个 OP 跨 2 页 → 先切 pageSize=50）
+    page.goto(server.url('op.html'))
+    page.locator('#pageSize').first.select_option('50')
+    wait_for(lambda: any(op_name in t for t in rows_text(page)))
+    page.locator('tbody tr', has_text=op_name).first.locator('button:has-text("执行")').click()
+    wait_for(lambda: page.locator('#execClientSelect').count() > 0)
+    labels = page.evaluate("[...document.getElementById('execClientSelect').options].map(o=>o.text)")
+    exp_names = [c['name'] for c in ctx.api('/api/clients')[1]['items'] if c['type'] == ctype]
+    for l in labels:
+        got = [c for c in ctx.api('/api/clients')[1]['items'] if c['name'] == l][0]
+        assert got['type'] == ctype, (l, got['type'])
+    # 填 required 入参 + 工作区
+    if ctype == 'prompt':
+        page.fill('#execInputs input[data-name="code"]', 'x2-code')
+    page.fill('#execWorkspace', '/path/to/workspace')
+
+    # 1.1 接口层：不匹配 clientId → 400 CLIENT_TYPE_MISMATCH
+    st, r = ctx.api('/api/ops/%s/execute' % op['opId'], 'POST',
+                    {'clientId': 'deadbeefdeadbeefdeadbeefdeadbeef', 'inputs': {}, 'workspace': '/tmp'})
+    assert st in (400, 404)
+    # 用错类型 Client 更精确：创建 opposite type client
+    st, wrong = ctx.api('/api/clients', 'POST', {'name': 'wrong-%s' % ctype, 'type': other_type,
+                                                 'binaryPath': 'C:/x.exe', 'command': 'x', 'inputMode': 'stdin',
+                                                 'exitCodeSuccess': [0]})
+    assert st == 200
+    st, r = ctx.api('/api/ops/%s/execute' % op['opId'], 'POST',
+                    {'clientId': wrong['clientId'], 'inputs': {}, 'workspace': '/tmp'})
+    assert st == 400 and r['error']['code'] == 'CLIENT_TYPE_MISMATCH', (st, r)
+
+    # 2. UI 执行 → 跳转运行历史
+    page.locator('#execClientSelect').select_option(label=client['name'])
+    page.click('#view-execute button:has-text("执行")')   # 打开二次确认
+    wait_for(lambda: page.locator('#confirmModal').is_visible())
+    page.click('#confirmModal button:has-text("确认执行")')
+    page.wait_for_url('**/index.html', timeout=6000)
+    # 3. 运行历史进入详情
+    st, runs = ctx.api('/api/runs')
+    run = [r0 for r0 in runs['items'] if r0['target']['name'] == op_name and r0['triggeredBy'] == 'single_op'][0]
+    assert run['jobKind'] == 'virtual'
+    body = wait_terminal(page.context, server.base, run['runId'])
+    assert body['status'] == 'success'
+    # 详情断言（UI）
+    page.reload()
+    wait_for(lambda: any(op_name in t for t in rows_text_runs(page)))
+    page.locator('tbody tr', has_text=op_name).first.locator('td').first.click()
+    wait_for(lambda: '执行详情' in page.locator('#view-op-detail').inner_text() and
+             page.locator('#view-op-detail').is_visible())
+    detail = page.locator('#view-op-detail').inner_text()
+    assert op['content'] in detail                      # 正文快照
+    assert '执行历史' in detail
+    # 执行历史下拉：默认选最后一条
+    sel_count = page.evaluate("document.getElementById('opHistorySelect').options.length")
+    assert sel_count == 1
+    # 出参（按 OP.outputs 解析）
+    st, detail = ctx.api('/api/runs/%s' % run['runId'])
+    step = detail['steps'][-1]
+    exp_out_keys = {o['name'] for o in op['outputs']}
+    assert exp_out_keys <= set((step['outputs'] or {}).keys()), (step['outputs'], exp_out_keys)
+
+
+def test_tc_x3_execute_workflow(page, server, ctx):
+    seed_prompt_client(ctx)
+    st, wf = import_zip(ctx, ctx.base, '/api/workflows/import', FIXTURES + '/tc_x3/tc_x3_multi.zip')
+    assert st == 200, (st, wf)
+    page.goto(server.url('workflow.html'))
+    wait_for(lambda: any('wf_tc_x3_multi' in t for t in rows_text(page)))
+    page.on('dialog', lambda d: d.accept())
+
+    # 1~2. 执行（无 required 入参）→ 跳转运行历史
+    page.locator('tbody tr', has_text='wf_tc_x3_multi').first.locator('button:has-text("执行")').click()
+    page.fill('#view-execute input[type=text]', '/path/to/workspace')
+    page.click('#view-execute button:has-text("执行")')
+    wait_for(lambda: page.locator('#confirmModal').is_visible())
+    page.click('#confirmModal button:has-text("确认执行")')
+    page.wait_for_url('**/index.html', timeout=6000)
+
+    st, runs = ctx.api('/api/runs')
+    run = [r0 for r0 in runs['items'] if r0['name'] == 'wf_tc_x3_multi'][0]
+    body = wait_terminal(page.context, server.base, run['runId'])
+    assert body['status'] == 'success'
+
+    # 3. Workflow 执行详情：只读画布按结果着色
+    page.reload()
+    wait_for(lambda: any('wf_tc_x3_multi' in t for t in rows_text_runs(page)))
+    page.locator('tbody tr', has_text='wf_tc_x3_multi').first.locator('td').first.click()
+    wait_for(lambda: page.locator('#view-wf-detail').is_visible())
+    assert page.locator('#view-wf-detail .dag-node.st-success').count() >= 3
+    assert page.locator('#view-wf-detail .node-panel').count() == 0   # 无右侧面板
+    # 入参/出参（本次执行值）
+    assert '入参（本次执行值）' in page.locator('#view-wf-detail').inner_text()
+
+    # 4. 点击 OP 节点下钻（触发=Workflow）
+    page.locator('#view-wf-detail .dag-node', has_text='op_bash_clean').click()
+    wait_for(lambda: page.locator('#view-op-detail').is_visible())
+    assert 'Workflow' in page.locator('#opInfoTrigger').inner_text()
+
+    # 5. needsUpdate → 409
+    st, opid = None, [o for o in ctx.api('/api/ops')[1]['items'] if o['name'] == 'op_prompt_review'][0]
+    ctx.api('/api/ops/%s' % opid['opId'], 'PUT',
+            {'op': {k: opid[k] for k in ('name', 'type', 'description', 'content', 'timeoutSeconds', 'inputs', 'outputs')},
+             'bumpVersion': True})
+    st, r = ctx.api('/api/workflows/%s/execute' % wf['workflowId'], 'POST',
+                    {'inputs': {}, 'workspace': '/path/to/workspace'})
+    assert st == 409 and r['error']['code'] == 'WORKFLOW_NEEDS_UPDATE'
+
+
+def _import_and_run_job(page, server, ctx, zip_name, job_name):
+    seed_prompt_client(ctx)
+    st, job = import_zip(ctx, ctx.base, '/api/jobs/import', FIXTURES + '/' + zip_name)
+    assert st == 200, (st, job)
+    # schedule Job（cron 每分钟）：先等过一次边界让其自动触发并跑完（~200ms），
+    # 再手动运行 —— 避开 concurrency=skip 的 409（设计 1.1 边界，非本用例主流程）
+    next_minute_wait()
+    page.goto(server.url('job.html'))
+    wait_for(lambda: any(job_name in t for t in rows_text(page)))
+    page.on('dialog', lambda d: d.accept())
+    page.locator('tbody tr', has_text=job_name).first.locator('button:has-text("运行")').click()
+    wait_for(lambda: page.locator('#view-run').is_visible())
+    page.click('#view-run button:has-text("确认执行")')
+    page.wait_for_url('**/index.html', timeout=6000)
+    return job
+
+
+def test_tc_x4a1_schedule_op_job_manual(page, server, ctx):
+    job = _import_and_run_job(page, server, ctx, 'tc_j3/tc_j3_schedule.zip', 'tc_j3_schedule')
+    st, runs = ctx.api('/api/runs')
+    run = [r for r in runs['items'] if r['jobId'] == job['jobId']][0]
+    assert run['triggeredBy'] == 'manual' and run['jobKind'] == 'persistent' and run['target']['kind'] == 'op'
+    body = wait_terminal(page.context, server.base, run['runId'])
+    assert body['status'] == 'success'
+    st, d = ctx.api('/api/runs/%s' % run['runId'])
+    assert d['steps'][0]['bodySnapshot']            # 正文快照
+    assert d['steps'][0]['inputs'].get('code') == 'sample'
+
+
+def test_tc_x4a2_schedule_wf_job_manual(page, server, ctx):
+    job = _import_and_run_job(page, server, ctx, 'tc_x4/tc_x4_schedule_workflow.zip', 'tc_x4_schedule_workflow')
+    st, runs = ctx.api('/api/runs')
+    run = [r for r in runs['items'] if r['jobId'] == job['jobId']][0]
+    assert run['triggeredBy'] == 'manual' and run['target']['kind'] == 'workflow'
+    body = wait_terminal(page.context, server.base, run['runId'])
+    assert body['status'] == 'success'
+    # Workflow 详情 + 下钻
+    page.reload()
+    wait_for(lambda: any('tc_x4_schedule_workflow' in t for t in rows_text_runs(page)))
+    page.locator('tbody tr', has_text='tc_x4_schedule_workflow').first.locator('td').first.click()
+    wait_for(lambda: page.locator('#view-wf-detail').is_visible())
+    assert page.locator('#view-wf-detail .dag-node.st-success').count() >= 3
+    page.locator('#view-wf-detail .dag-node', has_text='op_prompt_review').click()
+    wait_for(lambda: page.locator('#view-op-detail').is_visible())
+    assert 'Workflow' in page.locator('#opInfoTrigger').inner_text()
+
+
+def test_tc_x4b1_schedule_op_job_auto(page, server, ctx):
+    seed_prompt_client(ctx)
+    st, job = import_zip(ctx, ctx.base, '/api/jobs/import', FIXTURES + '/tc_j3/tc_j3_schedule.zip')
+    assert st == 200
+    # 等到 cron 到点（每分钟）
+    next_minute_wait()
+    wait_for(lambda: any(r['triggeredBy'] == 'schedule' and r['jobId'] == job['jobId']
+                         for r in ctx.api('/api/runs')[1]['items']), timeout=9000, desc='auto schedule run')
+    st, runs = ctx.api('/api/runs')
+    run = [r for r in runs['items'] if r['triggeredBy'] == 'schedule'][0]
+    body = wait_terminal(page.context, server.base, run['runId'])
+    assert body['status'] == 'success'
+
+
+def test_tc_x4b2_schedule_wf_job_auto(page, server, ctx):
+    seed_prompt_client(ctx)
+    st, job = import_zip(ctx, ctx.base, '/api/jobs/import', FIXTURES + '/tc_x4/tc_x4_schedule_workflow.zip')
+    next_minute_wait()
+    wait_for(lambda: any(r['triggeredBy'] == 'schedule' and r['jobId'] == job['jobId']
+                         for r in ctx.api('/api/runs')[1]['items']), timeout=9000)
+    st, runs = ctx.api('/api/runs')
+    run = [r for r in runs['items'] if r['triggeredBy'] == 'schedule'][0]
+    body = wait_terminal(page.context, server.base, run['runId'])
+    assert body['status'] == 'success'
+    page.goto(server.url('index.html'))
+    wait_for(lambda: any('tc_x4_schedule_workflow' in t for t in rows_text_runs(page)))
+    page.locator('tbody tr', has_text='tc_x4_schedule_workflow').first.locator('td').first.click()
+    wait_for(lambda: page.locator('#view-wf-detail').is_visible())
+    page.locator('#view-wf-detail .dag-node', has_text='op_prompt_review').click()
+    wait_for(lambda: page.locator('#view-op-detail').is_visible())
+
+
+def test_tc_x4c1_manual_op_job(page, server, ctx):
+    job = _import_and_run_job(page, server, ctx, 'tc_x4/tc_x4_manual_op.zip', 'tc_x4_manual_op')
+    st, runs = ctx.api('/api/runs')
+    run = [r for r in runs['items'] if r['jobId'] == job['jobId']][0]
+    assert run['triggeredBy'] == 'manual'
+    body = wait_terminal(page.context, server.base, run['runId'])
+    assert body['status'] == 'success'
+    assert body['inputs'].get('code') == 'manual-sample'
+
+
+def test_tc_x4c2_manual_wf_job(page, server, ctx):
+    job = _import_and_run_job(page, server, ctx, 'tc_x4/tc_x4_manual_workflow.zip', 'tc_x4_manual_workflow')
+    st, runs = ctx.api('/api/runs')
+    run = [r for r in runs['items'] if r['jobId'] == job['jobId']][0]
+    body = wait_terminal(page.context, server.base, run['runId'])
+    assert body['status'] == 'success'
+    page.goto(server.url('index.html'))
+    wait_for(lambda: any('tc_x4_manual_workflow' in t for t in rows_text_runs(page)))
+    page.locator('tbody tr', has_text='tc_x4_manual_workflow').first.locator('td').first.click()
+    wait_for(lambda: page.locator('#view-wf-detail').is_visible())
+    page.locator('#view-wf-detail .dag-node', has_text='op_prompt_review').click()
+    wait_for(lambda: page.locator('#view-op-detail').is_visible())

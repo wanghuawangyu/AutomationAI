@@ -1,0 +1,21 @@
+[package]
+name = "ai-automation"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[dependencies]
+axum = "0.7"
+tokio = { version = "1", features = ["full"] }
+# 链接 Windows 系统自带 winsqlite3.dll（经 winsqlite3/libsqlite3.dll.a 导入库），避免 bundled C 编译依赖 gcc
+rusqlite = { version = "0.31", default-features = false }
+libsqlite3-sys = { version = "0.28", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+zip = { version = "0.6", default-features = false, features = ["deflate"] }
+base64 = "0.22"
+rand = "0.8"
+
+[profile.release]
+opt-level = 1

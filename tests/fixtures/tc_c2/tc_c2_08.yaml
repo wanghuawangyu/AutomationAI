@@ -1,0 +1,5 @@
+name: py-report
+type: python
+description: 生成报表
+binaryPath: "C:/develop/Python312/python.exe"
+exitCodeSuccess: [0]

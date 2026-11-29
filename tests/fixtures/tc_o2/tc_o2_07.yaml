@@ -1,0 +1,10 @@
+name: op_bash_deploy
+version: 1
+type: bash
+description: 部署脚本
+content: |
+  echo bash_ok
+  printf "OUTPUT_ARGS: count: %s\n" "$(printf 7 | base64)"
+timeoutSeconds: 120
+inputs: []
+outputs: [{name: url, type: string, description: 地址}]

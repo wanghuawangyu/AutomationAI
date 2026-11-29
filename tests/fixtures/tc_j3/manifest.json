@@ -1,0 +1,11 @@
+{
+  "kind": "job",
+  "schemaVersion": 1,
+  "appVersion": "0.1.0",
+  "exportedAtMs": "0",
+  "job": { "name": "tc_j3_schedule", "version": 1 },
+  "clients": [ { "name": "Claude Code", "file": "clients/Claude Code.yaml" } ],
+  "target": { "kind": "op", "name": "op_prompt_review", "version": 1, "file": "ops/op_prompt_review.yaml" },
+  "ops": [ { "name": "op_prompt_review", "version": 1, "file": "ops/op_prompt_review.yaml" } ],
+  "bindings": [ { "opName": "op_prompt_review", "bindings": { "code": "sample" }, "clientName": "Claude Code" } ]
+}

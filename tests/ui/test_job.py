@@ -1,0 +1,270 @@
+# -*- coding: utf-8 -*-
+"""TC-J1 Job 生命周期 / TC-J2 Job 列表展示 / TC-J3 启用/禁用"""
+from playwright.sync_api import expect
+import json
+import os
+import re
+import sqlite3
+import tempfile
+import time
+import zipfile
+
+import pytest
+import yaml as pyyaml
+
+from conftest import (FIXTURES, import_zip, import_yaml, rows_text, wait_for, setup_export_dir, wait_terminal,
+                      col_values, next_minute_wait, seed_ops, seed_prompt_client,
+                      create_job, create_workflow, node, api_request, db_inject,
+                      job_id_of, op_id_of, client_id_of, wf_id_of)
+
+TIME_RE = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$')
+
+
+def test_tc_j1_job_lifecycle(page, server, ctx):
+    seed_ops(ctx, {'tc_o2_01.yaml'})
+    seed_prompt_client(ctx)
+    page.goto(server.url('job.html'))
+    wait_for(lambda: 'Job 管理' in page.content())
+    page.on('dialog', lambda d: d.accept())
+    N = 'tc_j1'
+
+    # 1. 新建（target=op + client + 工作区 + 初始入参 + 手动 + 跳过）
+    page.click('text=＋ 新建')
+    page.fill('#jobName', N)
+    page.fill('#jobDesc', 'TC-J1 生命周期')
+    page.check('input[name="targetKind"][value="op"]')
+    page.evaluate("switchTarget('op')")
+    wait_for(lambda: 'op_prompt_review' in page.locator('#opSelect option').all_inner_texts(), desc='opSelect filled')
+    page.select_option('#opSelect', label='op_prompt_review')
+    page.wait_for_timeout(100)
+    wait_for(lambda: 'Claude Code' in page.locator('#clientSelect option').all_inner_texts(), desc='clientSelect filled')
+    page.select_option('#clientSelect', label='Claude Code')
+    page.fill('#jobWorkspace', '/path/to/workspace')
+    page.fill('#inputTable input[data-name="code"]', 'j1-code')
+    page.check('input[name="triggerKind"][value="manual"]')
+    page.evaluate("switchTrigger('manual')")
+    page.select_option('#concurrency', 'skip')
+    page.click('button:has-text("保存")')
+    wait_for(lambda: page.locator('#versionModal').is_visible())
+    page.click('#versionModal button:has-text("确认")')
+    wait_for(lambda: any(N in t for t in rows_text(page)), desc='job row')
+    row = page.locator('tbody tr', has_text=N).first
+    txt = row.inner_text()
+    assert 'OP' in txt and 'op_prompt_review' in txt and '手动' in txt and '启用' in txt
+
+    # 2. 编辑回显一致性
+    row.locator('button:has-text("编辑")').click()
+    wait_for(lambda: page.input_value('#jobName') == N)
+    assert page.input_value('#jobDesc') == 'TC-J1 生命周期'
+    assert page.evaluate("document.querySelector('input[name=targetKind]:checked').value") == 'op'
+    assert page.evaluate("document.getElementById('opSelect').selectedOptions[0].text") == 'op_prompt_review'
+    assert page.evaluate("document.getElementById('clientSelect').selectedOptions[0].text") == 'Claude Code'
+    assert page.input_value('#jobWorkspace') == '/path/to/workspace'
+    assert page.input_value('#inputTable input[data-name="code"]') == 'j1-code'
+    assert page.evaluate("document.querySelector('input[name=triggerKind]:checked').value") == 'manual'
+    assert page.input_value('#concurrency') == 'skip'
+    page.click('button:has-text("取消")')
+
+    # 3. 复制 → 自动进入编辑界面（字段一致，名称 _copy）→ 保存创建副本
+    row.locator('button:has-text("复制")').click()
+    wait_for(lambda: page.input_value('#jobName') == N + '_copy', desc='copy editor')
+    assert page.input_value('#jobWorkspace') == '/path/to/workspace'
+    page.click('button:has-text("保存")')
+    wait_for(lambda: page.locator('#versionModal').is_visible())
+    page.click('#versionModal button:has-text("确认")')
+    wait_for(lambda: any((N + '_copy') in t for t in rows_text(page)), desc='copy row')
+
+    # 4. 导出不选目录 → 置灰
+    base_row = page.locator('tbody tr', has_text=N).filter(has_not_text='_copy').first
+    base_row.locator('button:has-text("导出")').click()
+    assert page.locator('#confirmExportBtn').is_disabled()
+    page.click('#exportModal button:has-text("取消")')
+
+    # 5. 导出 ZIP → 解包校验与 B 一致
+    out_dir = tempfile.mkdtemp(prefix='ai_job_export_')
+    setup_export_dir(page, out_dir.replace('\\', '/'))
+    base_row.locator('button:has-text("导出")').click()
+    page.click('#exportModal button:has-text("选择")')   # __pickExportDir 钩子回填目录并启用 [导出]
+    page.click('#confirmExportBtn')
+    expect(page.locator('#exportModal')).not_to_be_visible(timeout=5000)
+    zpath = [os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.endswith('.zip')][0]
+    with zipfile.ZipFile(zpath) as z:
+        names = z.namelist()
+        job_y = pyyaml.safe_load(z.read('job.yaml'))
+        manifest = json.loads(z.read('manifest.json'))
+    assert 'ops/op_prompt_review.yaml' in names and 'clients/Claude Code.yaml' in names
+    assert manifest['kind'] == 'job'
+    assert manifest['target']['kind'] == 'op' and manifest['target']['name'] == 'op_prompt_review'
+    assert job_y['name'] == N and job_y['workspace'] == '/path/to/workspace'
+    assert job_y['target']['kind'] == 'op' and job_y['target']['opName'] == 'op_prompt_review'
+    assert job_y['target'].get('clientName') == 'Claude Code'
+    assert job_y['trigger']['kind'] == 'manual' and job_y['inputs'] == {'code': 'j1-code'}
+
+    # 6. 删除 → 行消失
+    base_row.locator('button:has-text("删除")').click()
+    wait_for(lambda: not any(t.strip().startswith(N) and '_copy' not in t for t in rows_text(page)),
+             desc='job deleted')
+
+    # 7. 导入 ZIP → 新增（version 重置 v1）；展开详情 + 编辑回显与 B 一致
+    page.click('button:has-text("导入")')
+    page.set_input_files('#importFile', zpath)
+    page.click('#confirmImportBtn')
+    wait_for(lambda: any(N in t and '_copy' not in t for t in rows_text(page)), desc='imported job')
+    row = page.locator('tbody tr', has_text=N).filter(has_not_text='_copy').first
+    assert 'v1' in row.inner_text()
+    row.locator('td').first.click()
+    wait_for(lambda: page.locator('.detail-row:visible').count() == 1)
+    detail = page.locator('.detail-row:visible').inner_text()
+    assert 'op_prompt_review' in detail and '手动' in detail and 'j1-code' in detail
+    row.locator('button:has-text("编辑")').click()
+    wait_for(lambda: page.input_value('#jobName') == N)
+    assert page.input_value('#jobWorkspace') == '/path/to/workspace'
+    assert page.input_value('#inputTable input[data-name="code"]') == 'j1-code'
+
+
+def test_tc_j2_job_list(page, server, ctx):
+    seed_ops(ctx)
+    import_yaml(ctx, ctx.base, '/api/ops/import', FIXTURES + '/tc_j2/op_always_fail.yaml')
+    seed_prompt_client(ctx)
+    st, wf = import_zip(ctx, ctx.base, '/api/workflows/import', FIXTURES + '/tc_w3/tc_w3_01.zip')
+    assert st == 200
+    cid = client_id_of(ctx, 'Claude Code')
+    op_review = op_id_of(ctx, 'op_prompt_review')
+    op_fail = op_id_of(ctx, 'op_always_fail')
+    wf_id = wf_id_of(ctx, 'wf_deploy_prod')
+    wf_ver = 1
+
+    def op_t(ver): return {'kind': 'op', 'opId': op_review, 'opVersion': ver, 'clientId': cid}
+    spec = [
+        ('job_deploy_prod', '生产部署作业', op_t(1), {'kind': 'manual'}),
+        ('job_deploy_stage', '预发部署作业', op_t(2), {'kind': 'schedule', 'cron': '0 3 * * *'}),
+        ('job_release_check', '发布检查作业', {'kind': 'workflow', 'workflowId': wf_id, 'workflowVersion': wf_ver}, {'kind': 'manual'}),
+        ('job_log_scan', '日志扫描作业', {'kind': 'op', 'opId': op_fail, 'opVersion': 1, 'clientId': cid}, {'kind': 'schedule', 'cron': '0 4 * * *'}),
+        ('job_build', '构建作业', op_t(1), {'kind': 'manual'}),
+        ('job_smoke', '冒烟测试作业', op_t(2), {'kind': 'manual'}),
+        ('job_notify', '通知作业', op_t(1), {'kind': 'schedule', 'cron': '0 5 * * *'}),
+        ('job_cleanup', '清理作业', {'kind': 'op', 'opId': op_fail, 'opVersion': 1, 'clientId': cid}, {'kind': 'schedule', 'cron': '0 6 * * *'}),
+        ('job_metrics', '采集指标作业', {'kind': 'workflow', 'workflowId': wf_id, 'workflowVersion': wf_ver}, {'kind': 'manual'}),
+        ('job_report', '生成报表作业', {'kind': 'op', 'opId': op_fail, 'opVersion': 1, 'clientId': cid}, {'kind': 'schedule', 'cron': '0 7 * * *'}),
+        ('job_archive', '归档作业', op_t(2), {'kind': 'manual'}),
+    ]
+    for name, desc, target, trigger in spec:
+        create_job(ctx, name, target, trigger, inputs={'code': 'x'}, desc=desc)
+
+    # 注入「最近执行失败」
+    db_inject(server.run_dir, FIXTURES + '/tc_j2/seed.sql')
+
+    page.goto(server.url('job.html'))
+    wait_for(lambda: '共 11' in page.locator('#totalCount').first.inner_text(), desc='11 jobs')
+
+    # 分页边界（默认 10：第 1 页 10 条 / 第 2 页 1 条）
+    assert page.locator('#pageInfo').first.inner_text().strip() == '1 / 2'
+    page.locator('#nextPage').first.click()
+    assert len(rows_text(page)) == 1
+    page.locator('#prevPage').first.click()
+
+    # 每页 50 → 全量 11 条（供展开 / 搜索 / chip 断言）
+    page.locator('#pageSize').first.select_option('50')
+    page.wait_for_timeout(300)
+    assert len(rows_text(page)) == 11
+
+    # 1~2 展开互斥
+    page.locator('tbody tr', has_text='job_deploy_prod').first.locator('td').first.click()
+    wait_for(lambda: page.locator('.detail-row:visible').count() == 1)
+    assert 'op_prompt_review' in page.locator('.detail-row:visible').inner_text()
+    page.locator('tbody tr', has_text='job_build').first.locator('td').first.click()
+    wait_for(lambda: page.locator('.detail-row:visible').count() == 1)
+
+    # 3. keyword
+    def search(kw):
+        page.fill('#jobSearch', kw)
+        page.dispatch_event('#jobSearch', 'input')
+        page.wait_for_timeout(300)
+        return len(rows_text(page))
+    assert search('deploy') == 4
+    assert search('部署') == 2
+    assert search('review') == 6
+    assert search('fail') == 3
+    assert search('日志') == 1
+    assert search('zzz') == 0
+    page.fill('#jobSearch', '')
+    page.dispatch_event('#jobSearch', 'input')
+
+    # 4. chips
+    chips = page.locator('#jobChips')
+    def chip_count(label):
+        chips.locator('button.chip', has_text=label).first.click()
+        page.wait_for_timeout(300)
+        return len(rows_text(page))
+    assert chip_count('需要更新') == 3
+    assert chip_count('已同步') == 8
+    assert chip_count('最近执行失败') == 3
+    assert chip_count('全部') == 11
+    chip_count('需要更新')
+    page.fill('#jobSearch', 'deploy')
+    page.dispatch_event('#jobSearch', 'input')
+    page.wait_for_timeout(120)
+    assert len(rows_text(page)) == 1
+    page.fill('#jobSearch', '')
+    page.dispatch_event('#jobSearch', 'input')
+    chip_count('全部')
+
+    # 7. 时间列（每页 50 全量）
+    for t in col_values(page, '最后更新时间'):
+        assert TIME_RE.match(t.strip()), t
+
+
+def test_tc_j3_enable_disable(page, server, ctx):
+    seed_prompt_client(ctx)
+    st, job = import_zip(ctx, ctx.base, '/api/jobs/import', FIXTURES + '/tc_j3/tc_j3_schedule.zip')
+    assert st == 200
+    page.goto(server.url('job.html'))
+    wait_for(lambda: any('tc_j3_schedule' in t for t in rows_text(page)))
+    page.on('dialog', lambda d: d.accept())
+
+    # 1. 禁用 → ⏸ 已禁用
+    page.locator('tbody tr', has_text='tc_j3_schedule').first.locator('button:has-text("禁用")').click()
+    wait_for(lambda: '已禁用' in page.locator('tbody tr', has_text='tc_j3_schedule').first.inner_text())
+
+    # 2. 跨过触发时刻 → 无新增 schedule Run（对比禁用时刻计数；导入后可能已有一次）
+    n_before = len([r for r in server.api('/api/runs')[1]['items'] if r['triggeredBy'] == 'schedule'])
+    next_minute_wait()
+    page.wait_for_timeout(2500)
+    st, runs = server.api('/api/runs')
+    sched = [r for r in runs['items'] if r['triggeredBy'] == 'schedule']
+    assert len(sched) == n_before, 'disabled job must not auto-run'
+
+    # 3. 启用 → ✅ 启用
+    page.locator('tbody tr', has_text='tc_j3_schedule').first.locator('button:has-text("启用")').click()
+    wait_for(lambda: '✅ 启用' in page.locator('tbody tr', has_text='tc_j3_schedule').first.inner_text())
+
+    # 4. 下一个触发时刻 → 自动产生 schedule Run
+    next_minute_wait()
+    wait_for(lambda: any(r['triggeredBy'] == 'schedule' for r in
+                         server.api('/api/runs')[1]['items']), timeout=9000, desc='auto run')
+    st, runs = server.api('/api/runs')
+    auto = [r for r in runs['items'] if r['triggeredBy'] == 'schedule'][0]
+    body = wait_terminal(page.context, server.base, auto['runId'])
+    assert body['status'] == 'success'
+
+    # 5. 禁用不影响手动运行
+    page.locator('tbody tr', has_text='tc_j3_schedule').first.locator('button:has-text("禁用")').click()
+    wait_for(lambda: '已禁用' in page.locator('tbody tr', has_text='tc_j3_schedule').first.inner_text())
+    st, r = server.api('/api/jobs/%s/run' % job['jobId'], 'POST')
+    assert st == 200, (st, r)
+    body = wait_terminal(page.context, server.base, r['runId'])
+    assert body['triggeredBy'] == 'manual'
+
+    # 6. needsUpdate=true：cron 跳过 + 手动 409
+    op_id = op_id_of(ctx, 'op_prompt_review')
+    st, op = server.api('/api/ops/%s' % op_id)
+    st2, _ = server.api('/api/ops/%s' % op_id, 'PUT',
+                        {'op': {k: op[k] for k in ('name', 'type', 'description', 'content', 'timeoutSeconds', 'inputs', 'outputs')}, 'bumpVersion': True})
+    assert st2 == 200
+    n_sched = len([r for r in server.api('/api/runs')[1]['items'] if r['triggeredBy'] == 'schedule'])
+    next_minute_wait()
+    page.wait_for_timeout(2500)
+    st, runs = server.api('/api/runs')
+    assert len([r for r in runs['items'] if r['triggeredBy'] == 'schedule']) == n_sched, 'cron must skip needsUpdate job'
+    st, r = server.api('/api/jobs/%s/run' % job['jobId'], 'POST')
+    assert st == 409 and r['error']['code'] == 'JOB_NEEDS_UPDATE'

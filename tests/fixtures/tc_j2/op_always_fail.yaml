@@ -1,0 +1,10 @@
+name: op_always_fail
+version: 1
+type: bash
+description: 必定失败
+content: |
+  echo about_to_fail
+  exit 1
+timeoutSeconds: 30
+inputs: []
+outputs: []

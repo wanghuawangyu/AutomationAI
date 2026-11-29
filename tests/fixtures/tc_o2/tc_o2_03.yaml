@@ -1,0 +1,9 @@
+name: op_codex_lint
+version: 1
+type: prompt
+description: 静态检查
+content: |
+  运行 lint
+timeoutSeconds: 60
+inputs: []
+outputs: [{name: issues, type: string, description: 问题列表}]
