@@ -435,7 +435,7 @@
 
 <script>
   /* ==================== OP 数据 ==================== */
-  var OP_DATA = OP_BY_NAME;   // 按 name 索引（mock-data.js 的 OPS 为 API 数组，索引表为 OP_BY_NAME）
+  var OP_DATA = OP_BY_NAME;   // 按 name 索引（api.js 的 OPS 为 API 数组，索引表为 OP_BY_NAME）
 
   /* OP 类型 → 可选 Client（由 CLIENTS 按 type 过滤，clientId 为 value） */
   function clientsForType(type) {
@@ -1123,9 +1123,10 @@
     var tree = document.getElementById('importTree');
     tree.style.display = 'block';
     /* R6-G2：crud-02 3.2.8 的请求体 { yaml } 为 YAML 文本内容，故必须把所选文件的文本读出来再提交；
-       超过 op.op_import_max_bytes（crud-06 上限，与 mock 的 SETTING_LIMITS 同一份来源）→ 提示并保持禁用。 */
-    var maxBytes = (typeof SETTING_LIMITS !== 'undefined' && SETTING_LIMITS['op.op_import_max_bytes']) || 104857600;
-    if (file.size > maxBytes) {
+       超过 op.op_import_max_bytes（crud-06 上限，= 接口 __meta.limits 下发的 SETTING_LIMITS）→ 提示并保持禁用；
+       元数据未就绪时不预判（不硬编码上限字面量），超限由后端校验兜底。 */
+    var maxBytes = (typeof SETTING_LIMITS !== 'undefined' && SETTING_LIMITS['op.op_import_max_bytes']) || null;
+    if (maxBytes && file.size > maxBytes) {
       tree.textContent = file.name + '\n（文件大小 ' + (file.size / 1024).toFixed(1) + ' KB）\n超过上限 op_import_max_bytes（' + maxBytes + ' 字节）';
       alert('导入失败：文件大小 ' + file.size + ' 字节，超过上限 op_import_max_bytes（' + maxBytes + ' 字节）');
       return;

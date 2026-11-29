@@ -1,6 +1,6 @@
 /**
  * api.js —— 前端数据访问层（真实后端 HTTP 版）
- * 全局面与 mock-data.js 保持一致（页面零改动或最小改动）：
+ * 全局面（页面零改动或最小改动）：
  *   - 列表数据缓存在 CLIENTS / OPS / WORKFLOWS / JOBS / RUNS（原地清空+填充，保持引用稳定）
  *   - SETTINGS（经 GET /api/settings 填充）
  *   - mockFetch(path, options) → fetch；响应顺带刷新对应缓存
@@ -160,8 +160,13 @@ function __refreshCache(path, method, data) {
   else if (parts[1] === 'ops' && parts[2] && !parts[3] && res.opId) { __upsert(OPS, null, res, 'opId'); }
   else if (parts[1] === 'runs' && parts[2] && !parts[3] && res.runId) { __upsert(RUNS, null, res, 'runId'); }
   else if (path === '/api/settings') {
+    // __meta 段（只读/上限/枚举元数据）单独填充全局，不进 SETTINGS 配置缓存
+    __applySettingsMeta(res.__meta);
     Object.keys(SETTINGS).forEach(function (k) { delete SETTINGS[k]; });
-    Object.keys(res).forEach(function (k) { SETTINGS[k] = res[k]; });
+    Object.keys(res).forEach(function (k) {
+      if (k === '__meta') return;
+      SETTINGS[k] = res[k];
+    });
   }
   __rebuildMaps();
 }
@@ -316,25 +321,24 @@ function canRetryOf(run) {
   return { ok: true, reason: null };
 }
 
-/* ---------- 配置常量（与后端 crud-06 一致；界面复用） ---------- */
-var READONLY_SETTING_KEYS = ['db_path', 'workspace_root', 'config_version', 'db_version', 'worker_pool_size', 'worker_max_concurrency'];
-var SETTING_LIMITS = {
-  'general.poll_interval_ms': 60000,
-  'client.client_import_max_bytes': 104857600,
-  'op.op_import_max_bytes': 104857600,
-  'workflow.workflow_max_nodes': 1000,
-  'history.job_queue_waiting_max': 1000,
-  'history.job_queue_running_max': 10,
-  'history.history_max_per_job': 1000,
-  'history.history_max_total': 100000,
-  'history.history_max_age_days': 180,
-  'engine.max_loop_multiplier': 10000,
-  'engine.engine_event_retention_days': 30,
-  'runner.runner_poll_interval_ms': 60000,
-  'runner.runner_batch_size': 100,
-  'scheduler.scheduler_max_jobs': 1000,
-  'log.log_max_files': 100
-};
+/* ---------- 配置元数据（唯一来源 = GET /api/settings 响应的 __meta 段，前端不硬编码） ---------- */
+var READONLY_SETTING_KEYS = [];   // 只读配置键（__meta.readonly）
+var SETTING_LIMITS = {};          // { 'group.key': 上限数值 }（__meta.limits）
+var ENUM_OPTIONS = {};            // { 'group.key': [可选值...] }（__meta.enums）
+
+/** 从响应 __meta 段填充元数据全局（原地更新，保持引用稳定） */
+function __applySettingsMeta(meta) {
+  if (!meta || typeof meta !== 'object') return;
+  if (Array.isArray(meta.readonly)) READONLY_SETTING_KEYS = meta.readonly.slice();
+  if (meta.limits && typeof meta.limits === 'object') {
+    Object.keys(SETTING_LIMITS).forEach(function (k) { delete SETTING_LIMITS[k]; });
+    Object.keys(meta.limits).forEach(function (k) { SETTING_LIMITS[k] = meta.limits[k]; });
+  }
+  if (meta.enums && typeof meta.enums === 'object') {
+    Object.keys(ENUM_OPTIONS).forEach(function (k) { delete ENUM_OPTIONS[k]; });
+    Object.keys(meta.enums).forEach(function (k) { ENUM_OPTIONS[k] = meta.enums[k]; });
+  }
+}
 
 /** OP 类型 → 可选 Client 列表（按类型过滤） */
 function clientsForOpType(type) {

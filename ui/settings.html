@@ -146,9 +146,10 @@
 <script src="api.js"></script>
 <script>
 // ============ 配置界面展示元数据 ============
-// 配置值唯一来源 = mockFetch('/api/settings') 返回的配置（mock-data.js 中的 SETTINGS，与 crud-06 3.3 结构体一致）；
-// 注意：本页缓存变量用 CFG，**不可命名为 SETTINGS**，否则会覆盖 mock 数据源的全局 SETTINGS（导致接口返回 null）
-// GROUPS 仅承载展示元数据（label / desc / unit / type / mode / max / options），不包含任何配置值（界面不硬编码配置）
+// 配置值唯一来源 = mockFetch('/api/settings') 返回的配置（api.js 全局 SETTINGS，与 crud-06 3.3 结构体一致）；
+// 注意：本页缓存变量用 CFG，**不可命名为 SETTINGS**，否则会覆盖 api.js 数据源的全局 SETTINGS（导致接口返回 null）
+// GROUPS 仅承载展示元数据（label / desc / unit / type / mode），不包含任何配置值 / 上限 / 枚举清单 ——
+// 上限与枚举可选值 = 接口 __meta.limits / __meta.enums（api.js 全局 SETTING_LIMITS / ENUM_OPTIONS），界面不硬编码
 // mode: dyn=即时生效  ro=只读（当前无 restart 项；Worker 池大小重启生效仅在 job_queue_running_max 的 desc 注明）
 var CFG = null;   // 由 mockFetch('/api/settings') 填充（当前配置快照）
 const GROUPS = [
@@ -175,11 +176,11 @@ const GROUPS = [
     ]},
   { id:'history', name:'运行历史', icon:'📜', desc:'运行记录保存策略与队列深度', note:'Job 不设自动重试：任务失败即失败，需人工重跑或在 Workflow 中配置节点重试。',
     items:[
-      {key:'job_queue_waiting_max', label:'等待中队列深度上限', type:'num', mode:'dyn', max:1000, desc:'全局 waiting 状态 Job Run 数量上限（默认 20，可调，上限 1000）；达到后拒绝新建运行任务。'},
-      {key:'job_queue_running_max', label:'运行中队列深度上限', type:'num', mode:'dyn', max:10, desc:'全局 running 状态 Job Run 数量上限（默认 10，最大 10）；限制即时生效，仅派生的 Worker 池大小重启后生效（🔄）。'},
+      {key:'job_queue_waiting_max', label:'等待中队列深度上限', type:'num', mode:'dyn', desc:'全局 waiting 状态 Job Run 数量上限（默认 20，可调，上限 1000）；达到后拒绝新建运行任务。'},
+      {key:'job_queue_running_max', label:'运行中队列深度上限', type:'num', mode:'dyn', desc:'全局 running 状态 Job Run 数量上限（默认 10，最大 10）；限制即时生效，仅派生的 Worker 池大小重启后生效（🔄）。'},
       {key:'history_max_per_job', label:'单 Job 最大保留历史', type:'num', mode:'dyn', desc:'每个 Job 最多保留的历史运行记录条数。'},
       {key:'history_max_total', label:'整体最大保留历史', type:'num', mode:'dyn', desc:'全部 Job 累计最多保留的历史记录总条数。'},
-      {key:'history_max_age_days', label:'单条记录最大保存时长', unit:'天', type:'num', mode:'dyn', max:180, desc:'单条运行记录最长保存天数（半年 = 180 天，硬上限 180），超期自动清理。'}
+      {key:'history_max_age_days', label:'单条记录最大保存时长', unit:'天', type:'num', mode:'dyn', desc:'单条运行记录最长保存天数（半年 = 180 天，硬上限 180），超期自动清理。'}
     ]},
   { id:'engine', name:'Engine', icon:'🧠', desc:'编排控制配置（超时只来自 OP，Engine 不设步骤超时）', note:null,
     items:[
@@ -202,7 +203,7 @@ const GROUPS = [
     ]},
   { id:'log', name:'日志', icon:'📄', desc:'日志配置（绕接为 zip，无保留天数，按最大文件数）', note:'日志绕接文件名规则：<code>{日志名}-{YYYYMMDDHHMMSS}{三位毫秒}.zip</code>',
     items:[
-      {key:'log_level', label:'应用日志级别', type:'enum', mode:'dyn', options:['debug','info','warn','error'], desc:'动态调整日志输出级别，无需重启。'},
+      {key:'log_level', label:'应用日志级别', type:'enum', mode:'dyn', desc:'动态调整日志输出级别，无需重启。可选值 = 接口 __meta.enums（log.log_level）。'},
       {key:'log_max_files', label:'最大绕接 zip 文件数', type:'num', mode:'dyn', desc:'应用日志绕接为 zip 后保留的最大文件数，超限删最旧。'}
     ]}
 ];
@@ -214,10 +215,11 @@ function badgeHtml(m){
   if(m==='restart') return '<span class="cfg-badge badge-restart">🔄 重启后生效</span>';   // 预留分支：当前无 restart 项
   return '<span class="cfg-badge badge-ro">只读</span>';
 }
-function controlHtml(it, val){
+function controlHtml(it, val, gid){
   const ro = it.mode==='ro';
   if(it.type==='enum' && !ro){
-    const opts = it.options.map(o=>`<option ${o===val?'selected':''}>${o}</option>`).join('');
+    // 可选值 = 接口 __meta.enums（api.js 全局 ENUM_OPTIONS），键为 group.key
+    const opts = ((ENUM_OPTIONS[gid + '.' + it.key]) || []).map(o=>`<option ${o===val?'selected':''}>${o}</option>`).join('');
     return `<select class="cfg-select" data-key="${it.key}">${opts}</select>`;
   }
   if(it.type==='bool' && !ro){
@@ -253,7 +255,7 @@ function render(){
     list.innerHTML = '<div class="empty-tip">当前分组暂无独立配置项</div>';
   } else {
     list.innerHTML = g.items.map(function(it){
-      // 配置值唯一来源 = CFG（mockFetch('/api/settings') 返回，mock-data.js）；界面不硬编码配置值
+      // 配置值唯一来源 = CFG（mockFetch('/api/settings') 返回，api.js 全局 SETTINGS）；界面不硬编码配置值
       var val = (CFG && CFG[g.id] && CFG[g.id][it.key] != null) ? CFG[g.id][it.key] : '';
       return `
       <div class="cfg-item">
@@ -261,7 +263,7 @@ function render(){
           <div class="cfg-name">${it.label} <span class="cfg-key">${it.key}</span> ${badgeHtml(it.mode)}</div>
           <div class="cfg-desc">${it.desc}</div>
         </div>
-        <div class="cfg-control">${controlHtml(it, val)}</div>
+        <div class="cfg-control">${controlHtml(it, val, g.id)}</div>
       </div>`;
     }).join('');
   }

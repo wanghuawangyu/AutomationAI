@@ -592,7 +592,7 @@
   var NODE_W = 130, NODE_H = 46;
 
   /* ==================== OP 库数据 ==================== */
-  /* OP 库数据：直接复用 mock-data.js 的 OPS（API 结构：opId / name / type / version / timeoutSeconds / inputs[] / outputs[]） */
+  /* OP 库数据：直接复用 api.js 的 OPS（API 结构：opId / name / type / version / timeoutSeconds / inputs[] / outputs[]） */
   var OP_LIB = OPS;
 
   var TYPE_ICON = { prompt: '💬', bash: '🐚', python: '🐍', powershell: '⚡' };
@@ -616,7 +616,7 @@
   }
   function makeEmptyEdges() { return []; }
 
-  /* 从 mock-data.js 的 WORKFLOWS 初始化编辑数据（与预览界面共享同一数据源；严格按 API 结构） */
+  /* 从 api.js 的 WORKFLOWS 初始化编辑数据（与预览界面共享同一数据源；严格按 API 结构） */
   function buildNodesFromWf(wfName) {
     var wf = WORKFLOW_BY_NAME[wfName];
     var nodes = {};
@@ -1547,7 +1547,7 @@
   }
 
   function escapeAttr(s) {
-    return escText(s);   // R6-S1：统一复用 mock-data.js 的 escText（& < > " ' 全部转义），不再只处理 " 与 <
+    return escText(s);   // R6-S1：统一复用 api.js 的 escText（& < > " ' 全部转义），不再只处理 " 与 <
   }
 
   function buildNodeOutputOptions(currentId, binding) {

@@ -224,7 +224,7 @@ impl Settings {
     pub fn scheduler_max_jobs(&self) -> i64 { self.get_num("scheduler.scheduler_max_jobs").unwrap_or(100) }
 }
 
-/// JSON 输出（GET /api/settings：全部为 string 值）
+/// JSON 输出（GET /api/settings：全部为 string 值；另附 __meta 只读/上限/枚举元数据供前端复用，不含配置值）
 pub fn settings_json(s: &Settings) -> Value {
     let mut out = Map::new();
     out.insert("runDir".into(), Value::String(s.run_dir.to_string_lossy().replace('/', "\\")));
@@ -241,5 +241,22 @@ pub fn settings_json(s: &Settings) -> Value {
             }
         }
     }
+    // __meta：配置项元数据（唯一来源 = 本模块三张表），前端不硬编码上限/只读/枚举清单
+    let limits: Map<String, Value> = LIMITS
+        .iter()
+        .map(|(k, v)| (k.to_string(), Value::from(*v)))
+        .collect();
+    let enums: Map<String, Value> = ENUM_KEYS
+        .iter()
+        .map(|(k, opts)| (k.to_string(), Value::from(opts.to_vec())))
+        .collect();
+    out.insert(
+        "__meta".into(),
+        json!({
+            "readonly": READONLY_KEYS,
+            "limits": limits,
+            "enums": enums
+        }),
+    );
     Value::Object(out)
 }
