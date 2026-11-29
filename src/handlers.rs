@@ -275,8 +275,8 @@ pub async fn op_put(State(app): State<std::sync::Arc<App>>, Path(id): Path<Strin
         let dup: bool = c.query_row("SELECT 1 FROM ops WHERE name=?1 AND op_id<>?2", params![name, id], |_| Ok(())).is_ok();
         if dup { return Err("OP_NAME_EXISTS".to_string()); }
         let old_name: String = c.query_row("SELECT name FROM ops WHERE op_id=?1", params![id], |r| r.get(0)).unwrap_or_default();
-        c.execute("UPDATE ops SET name=?2, type=?3, description=?4, content=?5, timeout_seconds=?6, inputs=?7, outputs=?8, updated_at_ms=?9 WHERE op_id=?1",
-            rusqlite::params![id, repo::stx(&inner["name"]), repo::stx(&inner["type"]), repo::txt(&inner["description"]), repo::stx(&inner["content"]),
+        c.execute("UPDATE ops SET name=?2, type=?3, description=?4, content=?5, workspace=?6, timeout_seconds=?7, inputs=?8, outputs=?9, updated_at_ms=?10 WHERE op_id=?1",
+            rusqlite::params![id, repo::stx(&inner["name"]), repo::stx(&inner["type"]), repo::txt(&inner["description"]), repo::stx(&inner["content"]), repo::stx(&inner["workspace"]),
                 inner["timeoutSeconds"].as_i64().unwrap_or(60),
                 serde_json::to_string(&inner["inputs"]).unwrap(), serde_json::to_string(&inner["outputs"]).unwrap(), now_str()]).unwrap();
         if bump { c.execute("UPDATE ops SET version=version+1 WHERE op_id=?1", params![id]).unwrap(); }
@@ -322,6 +322,37 @@ fn missing_required(def_inputs: &Value, inputs: &Value) -> Vec<String> {
     missing
 }
 
+/// workspace 生效值解析（运行时继承级联）：请求传入值优先（trim 后非空），否则回退定义值；皆空 → None
+fn resolve_workspace(body_ws: Option<&str>, def_ws: &str) -> Option<String> {
+    if let Some(w) = body_ws {
+        let t = w.trim();
+        if !t.is_empty() { return Some(t.to_string()); }
+    }
+    let d = def_ws.trim();
+    if d.is_empty() { None } else { Some(d.to_string()) }
+}
+
+/// 执行前校验 workflow 各 op 节点已绑定且存在的 Client（crud-03 3.3.7：op 节点缺 clientId → 400）。
+/// 返回错误文案列表（空 = 通过）；缺失与「绑定了不存在的 Client」分别提示，节点以 label 标识。
+fn client_binding_errors(nodes: &Value, client_exists: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let mut missing: Vec<String> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
+    if let Some(arr) = nodes.as_array() {
+        for n in arr {
+            if n["kind"].as_str() != Some("op") { continue; }
+            let label = n["label"].as_str()
+                .unwrap_or_else(|| n["workflowNodeId"].as_str().unwrap_or("（未命名节点）")).to_string();
+            let cid = n["clientId"].as_str().unwrap_or("");
+            if cid.is_empty() { missing.push(label); }
+            else if !client_exists(cid) { unknown.push(label); }
+        }
+    }
+    let mut errs = Vec::new();
+    if !missing.is_empty() { errs.push(format!("op 节点未绑定 Client: {}", missing.join("、"))); }
+    if !unknown.is_empty() { errs.push(format!("op 节点绑定的 Client 不存在: {}", unknown.join("、"))); }
+    errs
+}
+
 pub async fn op_execute(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>, Json(b): Json<Value>) -> Resp {
     let op = match db(&app, |c| repo::op_by_id(c, &id)) { Some(v) => v, None => return err(StatusCode::NOT_FOUND, "OP_NOT_FOUND", "OP 不存在") };
     let cid = b["clientId"].as_str().unwrap_or("").to_string();
@@ -332,8 +363,10 @@ pub async fn op_execute(State(app): State<std::sync::Arc<App>>, Path(id): Path<S
     let inputs = if b["inputs"].is_null() { json!({}) } else { b["inputs"].clone() };
     let missing = missing_required(&op["inputs"], &inputs);
     if !missing.is_empty() { return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", format!("缺少必填入参: {}", missing.join(", "))); }
-    let ws = b["workspace"].as_str().unwrap_or("").to_string();
-    if ws.is_empty() { return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", "workspace 缺失/空"); }
+    let ws = match resolve_workspace(b["workspace"].as_str(), op["workspace"].as_str().unwrap_or("")) {
+        Some(w) => w,
+        None => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", "workspace 缺失/空（请求与 OP 定义均未指定）"),
+    };
     if waiting_full(&app) { return err(StatusCode::CONFLICT, "CONCURRENCY_CONFLICT", "全局 waiting 队列已达上限"); }
     let run_id = match engine::create_virtual_run(&app, "op", &op, &inputs, &ws, Some(&cid), "single_op") {
         Some(r) => r,
@@ -373,7 +406,7 @@ pub async fn op_export(State(app): State<std::sync::Arc<App>>, Path(id): Path<St
     let op = match db(&app, |c| repo::op_by_id(c, &id)) { Some(v) => v, None => return err(StatusCode::NOT_FOUND, "OP_NOT_FOUND", "OP 不存在") };
     let yaml = io::json_to_yaml(&json!({
         "name": op["name"], "version": op["version"], "type": op["type"], "description": op["description"],
-        "timeoutSeconds": op["timeoutSeconds"],
+        "workspace": op["workspace"], "timeoutSeconds": op["timeoutSeconds"],
         "inputs": op["inputs"], "outputs": op["outputs"], "content": op["content"]
     }));
     let b = body.map(|x| x.0).unwrap_or(Value::Null);
@@ -495,8 +528,8 @@ pub async fn workflow_put(State(app): State<std::sync::Arc<App>>, Path(id): Path
         if dup { return Err("WORKFLOW_NAME_EXISTS".to_string()); }
         // 全量替换：nodes 重建
         c.execute("DELETE FROM workflow_nodes WHERE workflow_id=?1", params![id]).unwrap();
-        c.execute("UPDATE workflows SET name=?2, description=?3, inputs=?4, outputs=?5, edges=?6, updated_at_ms=?7 WHERE workflow_id=?1",
-            rusqlite::params![id, repo::stx(&inner["name"]), repo::txt(&inner["description"]),
+        c.execute("UPDATE workflows SET name=?2, description=?3, workspace=?4, inputs=?5, outputs=?6, edges=?7, updated_at_ms=?8 WHERE workflow_id=?1",
+            rusqlite::params![id, repo::stx(&inner["name"]), repo::txt(&inner["description"]), repo::stx(&inner["workspace"]),
                 serde_json::to_string(&inner["inputs"]).unwrap(), serde_json::to_string(&inner["outputs"]).unwrap(),
                 serde_json::to_string(&inner["edges"]).unwrap(), now_str()]).unwrap();
         if bump { c.execute("UPDATE workflows SET version=version+1 WHERE workflow_id=?1", params![id]).unwrap(); }
@@ -593,10 +626,15 @@ fn reachable(root: &str, adj: &HashMap<String, Vec<String>>) -> std::collections
 pub async fn workflow_execute(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>, Json(b): Json<Value>) -> Resp {
     let wf = match db(&app, |c| repo::wf_by_id(c, &id)) { Some(v) => v, None => return err(StatusCode::NOT_FOUND, "WORKFLOW_NOT_FOUND", "Workflow 不存在") };
     if wf["needsUpdate"].as_bool().unwrap_or(false) { return err(StatusCode::CONFLICT, "WORKFLOW_NEEDS_UPDATE", "Workflow 需要更新后才能执行"); }
+    // op 节点必须已绑定 Client（否则引擎无法派发执行方式）
+    let bind_errs = db(&app, |c| client_binding_errors(&wf["nodes"], &|cid| repo::client_by_id(c, cid).is_some()));
+    if !bind_errs.is_empty() { return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", bind_errs.join("；")); }
     let missing = missing_required(&wf["inputs"], &b["inputs"]);
     if !missing.is_empty() { return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", format!("缺少必填入参: {}", missing.join(", "))); }
-    let ws = b["workspace"].as_str().unwrap_or("").to_string();
-    if ws.is_empty() { return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", "workspace 缺失/空"); }
+    let ws = match resolve_workspace(b["workspace"].as_str(), wf["workspace"].as_str().unwrap_or("")) {
+        Some(w) => w,
+        None => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", "workspace 缺失/空（请求与 Workflow 定义均未指定）"),
+    };
     if waiting_full(&app) { return err(StatusCode::CONFLICT, "CONCURRENCY_CONFLICT", "全局 waiting 队列已达上限"); }
     let run_id = match engine::create_virtual_run(&app, "workflow", &wf, &b["inputs"], &ws, None, "single_workflow") {
         Some(r) => r,
@@ -732,7 +770,7 @@ pub async fn workflow_export(State(app): State<std::sync::Arc<App>>, Path(id): P
                 if !op_yamls.contains_key(op["name"].as_str().unwrap_or("")) {
                     op_yamls.insert(op["name"].as_str().unwrap_or("").to_string(), io::json_to_yaml(&json!({
                         "name": op["name"], "version": op["version"], "type": op["type"], "description": op["description"],
-                        "timeoutSeconds": op["timeoutSeconds"], "inputs": op["inputs"], "outputs": op["outputs"], "content": op["content"]
+                        "workspace": op["workspace"], "timeoutSeconds": op["timeoutSeconds"], "inputs": op["inputs"], "outputs": op["outputs"], "content": op["content"]
                     })));
                 }
             }
@@ -903,8 +941,17 @@ pub async fn job_delete(State(app): State<std::sync::Arc<App>>, Path(id): Path<S
 
 pub async fn job_run(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
     let job = match db(&app, |c| repo::job_by_id(c, &id)) { Some(v) => v, None => return err(StatusCode::NOT_FOUND, "JOB_NOT_FOUND", "Job 不存在") };
-    // 校验顺序：needsUpdate → concurrency（crud-04 3.4.6）
+    // 校验顺序：needsUpdate → 节点 Client 绑定 → concurrency（crud-04 3.4.6）
     if job["needsUpdate"].as_bool().unwrap_or(false) { return err(StatusCode::CONFLICT, "JOB_NEEDS_UPDATE", "Job 需要更新后才能运行"); }
+    if job["target"]["kind"].as_str() == Some("workflow") {
+        let bind_errs = db(&app, |c| {
+            match repo::wf_by_id(c, job["target"]["workflowId"].as_str().unwrap_or("")) {
+                Some(wf) => client_binding_errors(&wf["nodes"], &|cid| repo::client_by_id(c, cid).is_some()),
+                None => Vec::new(),   // workflow 不存在走后续 create_run_for_job 的失败路径
+            }
+        });
+        if !bind_errs.is_empty() { return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", bind_errs.join("；")); }
+    }
     if job["concurrency"].as_str() == Some("skip") && db(&app, |c| repo::job_has_active(c, &id)) {
         return err(StatusCode::CONFLICT, "CONCURRENCY_CONFLICT", "并发策略为 skip 且已有在途实例");
     }
@@ -1127,7 +1174,7 @@ pub async fn job_export(State(app): State<std::sync::Arc<App>>, Path(id): Path<S
 fn op_yaml_text(app: &App, op: &Value) -> String {
     io::json_to_yaml(&json!({
         "name": op["name"], "version": op["version"], "type": op["type"], "description": op["description"],
-        "timeoutSeconds": op["timeoutSeconds"], "inputs": op["inputs"], "outputs": op["outputs"], "content": op["content"]
+        "workspace": op["workspace"], "timeoutSeconds": op["timeoutSeconds"], "inputs": op["inputs"], "outputs": op["outputs"], "content": op["content"]
     }))
 }
 
@@ -1196,6 +1243,14 @@ pub async fn run_step_records(State(app): State<std::sync::Arc<App>>, Path((id, 
     }
 }
 
+/// 终止分支判定：workflow run 一律走 terminating 收敛（首个 step 可能尚未派发，
+/// 交给引擎 cancel 标记在下一调度点收敛为 cancelled，中间态对用户可见）；
+/// op run 仅在有 running step 时走 terminating（否则瞬时 cancelled——引擎侧驱动函数
+/// 无 cancel 检查点，瞬时终态不得与之竞争）。
+fn terminate_via_terminating(target_kind: &str, has_running_step: bool) -> bool {
+    has_running_step || target_kind == "workflow"
+}
+
 pub async fn run_terminate(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
     let run = match db(&app, |c| repo::run_by_id(c, &id)) { Some(v) => v, None => return err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在") };
     let status = run["status"].as_str().unwrap_or("");
@@ -1216,9 +1271,10 @@ pub async fn run_terminate(State(app): State<std::sync::Arc<App>>, Path(id): Pat
         return ok(json!({"ok": true}));
     }
     // running：Workflow → 停派发 + 取消 waiting + 等在跑 OP 收敛（terminating 中间态）
+    // workflow run 一律走 terminating：首个 step 可能尚未派发（run 先于 step 可见），此时交给引擎 cancel 标记在下一调度点收敛
     let has_running = run["steps"].as_array().cloned().unwrap_or_default().iter().any(|s| s["status"].as_str() == Some("running"));
     app.cancel(&id, "user");
-    if has_running {
+    if terminate_via_terminating(run["target"]["kind"].as_str().unwrap_or(""), has_running) {
         db(&app, |c| {
             c.execute("UPDATE job_runs SET status='terminating', updated_at_ms=?2 WHERE run_id=?1", params![id, now_str()]).unwrap();
             c.execute("UPDATE step_records SET status='cancelled' WHERE run_id=?1 AND status='waiting'", params![id]).unwrap();
@@ -1433,3 +1489,7 @@ pub async fn static_file(State(app): State<std::sync::Arc<App>>, req: axum::http
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
     }
 }
+
+#[cfg(test)]
+#[path = "tests/handlers.rs"]
+mod tests;

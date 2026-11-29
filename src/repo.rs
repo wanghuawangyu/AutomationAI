@@ -73,10 +73,10 @@ pub fn insert_client(conn: &Connection, c: &Value, id: &str, now: &str) {
 
 // ==================== OP ====================
 pub fn op_json(row: &Row) -> Value {
-    let m = q_map(row, &["op_id", "name", "type", "description", "content", "timeout_seconds", "interactive", "version", "inputs", "outputs", "created_at_ms", "updated_at_ms"]);
+    let m = q_map(row, &["op_id", "name", "type", "description", "content", "workspace", "timeout_seconds", "interactive", "version", "inputs", "outputs", "created_at_ms", "updated_at_ms"]);
     json!({
         "opId": m["op_id"], "name": m["name"], "type": m["type"], "description": m["description"],
-        "content": m["content"], "timeoutSeconds": m["timeout_seconds"], "interactive": m["interactive"],
+        "content": m["content"], "workspace": m["workspace"], "timeoutSeconds": m["timeout_seconds"], "interactive": m["interactive"],
         "version": m["version"],
         "inputs": m["inputs"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(json!([])),
         "outputs": m["outputs"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(json!([])),
@@ -95,9 +95,9 @@ pub fn list_ops(conn: &Connection) -> Vec<Value> {
 }
 pub fn insert_op(conn: &Connection, o: &Value, id: &str, version: i64, now: &str) {
     conn.execute(
-        "INSERT INTO ops(op_id,name,type,description,content,timeout_seconds,interactive,version,inputs,outputs,created_at_ms,updated_at_ms)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-        params![id, stx(&o["name"]), stx(&o["type"]), txt(&o["description"]), stx(&o["content"]),
+        "INSERT INTO ops(op_id,name,type,description,content,workspace,timeout_seconds,interactive,version,inputs,outputs,created_at_ms,updated_at_ms)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+        params![id, stx(&o["name"]), stx(&o["type"]), txt(&o["description"]), stx(&o["content"]), stx(&o["workspace"]),
                 o["timeoutSeconds"].as_i64().unwrap_or(60), o["interactive"].as_i64().unwrap_or(0), version,
                 serde_json::to_string(&o["inputs"]).unwrap(), serde_json::to_string(&o["outputs"]).unwrap(), now, now],
     ).unwrap();
@@ -126,14 +126,14 @@ pub fn node_json(row: &Row) -> Value {
 }
 
 pub fn workflow_json(conn: &Connection, row: &Row, with_nodes: bool) -> Value {
-    let m = q_map(row, &["workflow_id", "name", "description", "version", "inputs", "outputs", "edges", "created_at_ms", "updated_at_ms"]);
+    let m = q_map(row, &["workflow_id", "name", "description", "workspace", "version", "inputs", "outputs", "edges", "created_at_ms", "updated_at_ms"]);
     let wid = m["workflow_id"].as_str().unwrap_or("").to_string();
     let nodes: Vec<Value> = if with_nodes {
         let mut st = conn.prepare("SELECT * FROM workflow_nodes WHERE workflow_id=?1 ORDER BY rowid").unwrap();
         st.query_map(params![wid], |r| Ok(node_json(r))).unwrap().filter_map(|x| x.ok()).collect()
     } else { vec![] };
     let wf = json!({
-        "workflowId": m["workflow_id"], "name": m["name"], "description": m["description"], "version": m["version"],
+        "workflowId": m["workflow_id"], "name": m["name"], "description": m["description"], "workspace": m["workspace"], "version": m["version"],
         "inputs": m["inputs"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(json!([])),
         "outputs": m["outputs"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(json!([])),
         "nodes": nodes,
@@ -188,9 +188,9 @@ pub fn outdated_nodes(conn: &Connection, wf: &Value) -> Vec<String> {
 
 pub fn insert_workflow(conn: &Connection, wf: &Value, id: &str, version: i64, now: &str) {
     conn.execute(
-        "INSERT INTO workflows(workflow_id,name,description,version,inputs,outputs,edges,created_at_ms,updated_at_ms)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![id, stx(&wf["name"]), txt(&wf["description"]), version,
+        "INSERT INTO workflows(workflow_id,name,description,workspace,version,inputs,outputs,edges,created_at_ms,updated_at_ms)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        params![id, stx(&wf["name"]), txt(&wf["description"]), stx(&wf["workspace"]), version,
                 serde_json::to_string(&wf["inputs"]).unwrap(), serde_json::to_string(&wf["outputs"]).unwrap(),
                 serde_json::to_string(&wf["edges"]).unwrap(), now, now],
     ).unwrap();
@@ -404,6 +404,16 @@ pub fn touch_run(conn: &Connection, run_id: &str) {
     conn.execute("UPDATE job_runs SET updated_at_ms=?2 WHERE run_id=?1", params![run_id, now_ms().to_string()]).unwrap();
 }
 
+/// run 状态翻转 waiting→running。必须与首个 step 落库同批次调用（running ⇒ step 已存在），
+/// 使 terminate 处理器始终能看到待收敛步骤；WHERE status='waiting' 保证终态/terminating 不被覆盖
+/// （竞态防护：handler 先瞬时 finalize 的场景，引擎侧翻转不得复活该 run）。
+pub fn flip_run_running(conn: &Connection, run_id: &str, now: &str) {
+    conn.execute(
+        "UPDATE job_runs SET status='running', started_at_ms=?2, updated_at_ms=?2 WHERE run_id=?1 AND status='waiting'",
+        params![run_id, now],
+    ).unwrap();
+}
+
 // ==================== workspaces（D6：job_runs.workspace 去重 + 最近使用倒序） ====================
 pub fn workspaces(conn: &Connection, limit: i64, keyword: Option<&str>) -> Vec<String> {
     let mut st = conn.prepare("SELECT workspace, MAX(CAST(created_at_ms AS INTEGER)) AS last FROM job_runs WHERE workspace<>'' GROUP BY workspace ORDER BY last DESC").unwrap();
@@ -416,3 +426,19 @@ pub fn workspaces(conn: &Connection, limit: i64, keyword: Option<&str>) -> Vec<S
         .map(|(w, _)| w)
         .collect()
 }
+
+// ==================== 存量库迁移 ====================
+/// 存量库补列：缺列则 ALTER TABLE ADD COLUMN（新库由 schema.sql 直接建出；重复调用幂等）
+pub fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) {
+    let mut st = conn.prepare(&format!("PRAGMA table_info({})", table)).unwrap();
+    let exists = st.query_map([], |r| r.get::<_, String>(1)).unwrap()
+        .filter_map(|x| x.ok()).any(|name| name == column);
+    drop(st);
+    if !exists {
+        conn.execute(&format!("ALTER TABLE {} ADD COLUMN {} {}", table, column, ddl), params![]).unwrap();
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/repo.rs"]
+mod tests;

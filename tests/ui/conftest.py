@@ -295,16 +295,16 @@ def seed_prompt_client(ctx, name='Claude Code'):
     return r
 
 
-def create_op(ctx, name, ctype, content, timeout_seconds=30, inputs=None, outputs=None, desc=''):
+def create_op(ctx, name, ctype, content, timeout_seconds=30, inputs=None, outputs=None, desc='', workspace=''):
     body = {'name': name, 'type': ctype, 'content': content, 'timeoutSeconds': timeout_seconds,
-            'inputs': inputs or [], 'outputs': outputs or [], 'description': desc}
+            'inputs': inputs or [], 'outputs': outputs or [], 'description': desc, 'workspace': workspace}
     st, r = ctx.api('/api/ops', 'POST', body)
     assert st == 200, (st, r)
     return r
 
 
-def create_workflow(ctx, name, nodes, edges, inputs=None, outputs=None, desc=''):
-    body = {'name': name, 'description': desc, 'inputs': inputs or [], 'outputs': outputs or [],
+def create_workflow(ctx, name, nodes, edges, inputs=None, outputs=None, desc='', workspace=''):
+    body = {'name': name, 'description': desc, 'workspace': workspace, 'inputs': inputs or [], 'outputs': outputs or [],
             'nodes': nodes, 'edges': edges}
     st, r = ctx.api('/api/workflows', 'POST', body)
     assert st == 200, (st, r)

@@ -250,6 +250,13 @@
             <div class="hint">超时是终止信号，不参与重试</div>
           </div>
 
+          <!-- 默认工作区 -->
+          <div class="field">
+            <label>默认工作区</label>
+            <input type="text" id="opWorkspace" value="" placeholder="留空则每次执行时必填" />
+            <div class="hint">执行时的预置默认工作区（POSIX /x/y 或绝对路径）；执行对话框可临时覆盖</div>
+          </div>
+
           <!-- 入参 -->
           <div class="section-title">
             <span>入参</span>
@@ -643,15 +650,16 @@
     if (!data) return '';
 
     var html = '<table class="detail-table">';
-    // 第一行：类型 + 超时 + 描述
+    // 第一行：类型 + 超时 + 默认工作区 + 描述（类型/超时标签收窄腾出空间）
     html += '<tr>' +
-      '<td class="dt-k">类型</td><td class="dt-v">' + escText(data.type) + '</td>' +
-      '<td class="dt-k">超时</td><td class="dt-v">' + escText(data.timeoutSeconds) + 's</td>' +
+      '<td class="dt-k" style="width:56px">类型</td><td class="dt-v">' + escText(data.type) + '</td>' +
+      '<td class="dt-k" style="width:56px">超时</td><td class="dt-v">' + escText(data.timeoutSeconds) + 's</td>' +
+      '<td class="dt-k">默认工作区</td><td class="dt-v mono">' + escText(data.workspace || '-') + '</td>' +
       '<td class="dt-k">描述</td><td class="dt-v">' + escText(data.description || '-') + '</td>' +
       '</tr>';
 
     // 入参子表格
-    html += '<tr><td class="dt-k">入参</td><td colspan="5">';
+    html += '<tr><td class="dt-k">入参</td><td colspan="7">';
     if (data.inputs && data.inputs.length) {
       html += '<table class="sub-table">';
       data.inputs.forEach(function(i) {
@@ -664,7 +672,7 @@
     html += '</td></tr>';
 
     // 出参子表格
-    html += '<tr><td class="dt-k">出参</td><td colspan="5">';
+    html += '<tr><td class="dt-k">出参</td><td colspan="7">';
     if (data.outputs && data.outputs.length) {
       html += '<table class="sub-table">';
       data.outputs.forEach(function(o) {
@@ -677,7 +685,7 @@
     html += '</td></tr>';
 
     // 正文
-    html += '<tr><td class="dt-k">正文</td><td class="dt-v mono" colspan="5">' + escText(data.content || '') + '</td></tr>';
+    html += '<tr><td class="dt-k">正文</td><td class="dt-v mono" colspan="7">' + escText(data.content || '') + '</td></tr>';
 
     html += '</table>';
     return html;
@@ -697,6 +705,7 @@
       document.getElementById('editorTitleText').textContent = '新建 OP'; document.getElementById('editorName').textContent = ''; document.getElementById('editorVersion').textContent = 'v1';
       document.getElementById('opName').value = '';
       document.getElementById('opDesc').value = '';
+      document.getElementById('opWorkspace').value = '';
       document.getElementById('opTimeout').value = '';
       editorVersion = 'v1';
       currentOpName = '';
@@ -713,6 +722,7 @@
       document.getElementById('editorVersion').textContent = 'v' + data.version;   // N8：版本号带 v 前缀（与新建分支 'v1' 一致）
       document.getElementById('opName').value = name;
       document.getElementById('opDesc').value = data.description || '';
+      document.getElementById('opWorkspace').value = data.workspace || '';
       document.getElementById('opTimeout').value = data.timeoutSeconds;
       editorVersion = 'v' + data.version;   // N8：统一为 vX 文本（供标题标签与「当前版本」弹窗复用）
       currentOpName = name;
@@ -884,6 +894,7 @@
     var payload = {
       name: name,
       description: document.getElementById('opDesc').value,
+      workspace: document.getElementById('opWorkspace').value.trim(),
       timeoutSeconds: parseInt(document.getElementById('opTimeout').value, 10) || 60,   // crud-02：超时为**整数秒**（默认 60）
       type: currentOpType,
       content: document.getElementById('contentArea').value,
@@ -984,8 +995,8 @@
     }
     document.getElementById('execInputs').innerHTML = inputsHtml;
 
-    // M8：工作区默认为空（手工输入），并刷新最近使用下拉
-    document.getElementById('execWorkspace').value = '';
+    // 工作区默认取 OP 定义的默认工作区（为空则执行时必填），并刷新最近使用下拉
+    document.getElementById('execWorkspace').value = data.workspace || '';
     loadRecentWorkspaces();
 
     // 按 OP 类型渲染 Client 下拉（value = clientId）

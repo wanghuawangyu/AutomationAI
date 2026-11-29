@@ -260,3 +260,7 @@ pub fn settings_json(s: &Settings) -> Value {
     );
     Value::Object(out)
 }
+
+#[cfg(test)]
+#[path = "tests/settings.rs"]
+mod tests;

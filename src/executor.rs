@@ -31,6 +31,22 @@ pub struct ExecOutcome {
     pub duration_ms: i64,
 }
 
+/// 脚本字节构造：powershell 加 UTF-8 BOM + 输出编码前导（PS5.1 对无 BOM 文件按 ANSI/GBK 解析、
+/// 重定向输出跟随控制台代码页——中文会解析报错/输出乱码）；bash/python 内容原样（python 编码由
+/// PYTHONIOENCODING 环境变量控制）。
+fn build_script_bytes(ctype: &str, content: &str) -> Vec<u8> {
+    if ctype == "powershell" {
+        // [Console]::OutputEncoding=UTF8 使重定向 stdout 为 UTF-8；$OutputEncoding 管本进程写出的管道编码
+        let prologue = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\n";
+        let mut v = vec![0xEF, 0xBB, 0xBF];
+        v.extend_from_slice(prologue.as_bytes());
+        v.extend_from_slice(content.as_bytes());
+        v
+    } else {
+        content.as_bytes().to_vec()
+    }
+}
+
 /// shell 风格分词（尊重 "..." / '...'）；{{prompt}} / {{prompt-file}} 占位符按 input_mode 替换
 fn tokenize_args(tpl: &str, prompt: &str, prompt_file: &str, input_mode: &str) -> Vec<String> {
     let mut toks = Vec::new();
@@ -95,7 +111,7 @@ pub async fn execute(
     let ws_abs = PathBuf::from(ws_str);
     let ext = match ctype { "bash" => "bash", "python" => "py", "powershell" => "ps1", _ => "prompt" };
     let main_file = ws_abs.join(format!(".main-{}-{}.{}", exec_id, op_id, ext));
-    let _ = tokio::fs::write(&main_file, content).await;
+    let _ = tokio::fs::write(&main_file, &build_script_bytes(ctype, content)).await;
     let main_path = main_file.to_string_lossy().replace('/', "\\");
     // outputs_file（crud-01 5.5）：AI 写出的出参结果 JSON（可选协议），prompt 类注入路径供 CLI 写出；运行后清理
     let outputs_file = ws_abs.join(format!(".outputs-{}-{}.json", exec_id, op_id));
@@ -110,6 +126,8 @@ pub async fn execute(
         "python" => {
             let mut c = Command::new(client["binaryPath"].as_str().unwrap_or("python"));
             c.arg(&main_file);
+            // Windows 重定向 stdio 默认跟随 ANSI 代码页（GBK）→ 强制 UTF-8，中文出参/日志不乱码
+            c.env("PYTHONIOENCODING", "utf-8");
             c
         }
         "powershell" => {
@@ -299,179 +317,5 @@ fn parse_prompt_outputs(client: &Value, op: &Value, stdout: &str, outputs_file: 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn client_cfg(mode: &str, path: &str) -> Value {
-        json!({ "type": "prompt", "outputMode": mode, "outputJsonPath": path })
-    }
-    fn op_no_outputs() -> Value { json!({ "outputs": [] }) }
-    fn op_with_outputs(names: &[&str]) -> Value {
-        json!({ "outputs": names.iter().map(|n| json!({ "name": n, "type": "string" })).collect::<Vec<_>>() })
-    }
-    fn temp_file(content: &str) -> PathBuf {
-        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let p = std::env::temp_dir().join(format!(
-            "ai-auto-ut-{}-{}.json", std::process::id(),
-            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::write(&p, content).unwrap();
-        p
-    }
-
-    /* ---------- resolve_json_path ---------- */
-
-    #[test]
-    fn path_hit_top_level_field() {
-        let root = json!({ "text": "hello word" });
-        assert_eq!(resolve_json_path(&root, "$.text"), Some(&json!("hello word")));
-    }
-    #[test]
-    fn path_hit_nested_object() {
-        let root = json!({ "usage": { "input_tokens": 17112 } });
-        assert_eq!(resolve_json_path(&root, "$.usage.input_tokens"), Some(&json!(17112)));
-    }
-    #[test]
-    fn path_hit_array_index() {
-        let root = json!({ "list": [ { "text": "a" }, { "text": "b" } ] });
-        assert_eq!(resolve_json_path(&root, "$.list.1.text"), Some(&json!("b")));
-    }
-    #[test]
-    fn path_dollar_or_empty_returns_root() {
-        let root = json!({ "a": 1 });
-        assert_eq!(resolve_json_path(&root, "$"), Some(&root));
-        assert_eq!(resolve_json_path(&root, ""), Some(&root));
-        assert_eq!(resolve_json_path(&root, "$."), Some(&root));
-    }
-    #[test]
-    fn path_bare_name_without_dollar() {
-        let root = json!({ "text": "x" });
-        assert_eq!(resolve_json_path(&root, "text"), Some(&json!("x")));
-    }
-    #[test]
-    fn path_miss_returns_none() {
-        let root = json!({ "text": "x" });
-        assert_eq!(resolve_json_path(&root, "$.nope"), None);
-        assert_eq!(resolve_json_path(&root, "$.text.sub"), None);          // 标量下继续取 → None
-        assert_eq!(resolve_json_path(&root, "$.list.0"), None);            // 对象按数组下标取 → None
-        assert_eq!(resolve_json_path(&root, "$.arr.99"), None);            // 下标越界 → None
-    }
-
-    /* ---------- parse_prompt_outputs：json 模式 ---------- */
-
-    #[test]
-    fn json_hit_outputs_value_itself() {
-        // 用户口径：$.text 命中 → 最终输出值本身 "hello word"
-        let out = parse_prompt_outputs(&client_cfg("json", "$.text"), &op_no_outputs(),
-                                       "{\"text\":\"hello word\"}", &PathBuf::new());
-        assert_eq!(out, json!("hello word"));
-    }
-    #[test]
-    fn json_hit_object_node() {
-        // 命中对象节点（$.usage）→ 整个对象作为 outputs
-        let out = parse_prompt_outputs(&client_cfg("json", "$.usage"), &op_no_outputs(),
-                                       "{\"usage\":{\"input_tokens\":41}}", &PathBuf::new());
-        assert_eq!(out, json!({ "input_tokens": 41 }));
-    }
-    #[test]
-    fn json_miss_falls_back_to_stdout_raw() {
-        // 路径未命中 → stdout 原文兜底（设计 5.5 优先级规则 1）
-        let stdout = "{\"other\":\"x\"}\r\n";
-        let out = parse_prompt_outputs(&client_cfg("json", "$.text"), &op_no_outputs(), stdout, &PathBuf::new());
-        assert_eq!(out, json!(stdout));
-    }
-    #[test]
-    fn json_invalid_stdout_falls_back_to_raw() {
-        // stdout 非合法 JSON → 原文兜底
-        let stdout = "plain text output";
-        let out = parse_prompt_outputs(&client_cfg("json", "$.text"), &op_no_outputs(), stdout, &PathBuf::new());
-        assert_eq!(out, json!(stdout));
-    }
-    #[test]
-    fn json_blank_stdout_yields_null() {
-        let out = parse_prompt_outputs(&client_cfg("json", "$.text"), &op_no_outputs(), "  \r\n", &PathBuf::new());
-        assert_eq!(out, json!(null));
-    }
-
-    /* ---------- parse_prompt_outputs：jsonl 模式 ---------- */
-
-    #[test]
-    fn jsonl_extracts_array_of_values() {
-        let stdout = "{\"text\":\"line1\"}\n{\"text\":\"line2\"}\n";
-        let out = parse_prompt_outputs(&client_cfg("jsonl", "$.text"), &op_no_outputs(), stdout, &PathBuf::new());
-        assert_eq!(out, json!([ "line1", "line2" ]));
-    }
-    #[test]
-    fn jsonl_broken_line_kept_as_raw() {
-        // 某行非 JSON → 该行原文入数组（逐行兜底）
-        let stdout = "{\"text\":\"ok\"}\nnot-json\n";
-        let out = parse_prompt_outputs(&client_cfg("jsonl", "$.text"), &op_no_outputs(), stdout, &PathBuf::new());
-        assert_eq!(out, json!([ "ok", "not-json" ]));
-    }
-    #[test]
-    fn jsonl_empty_output_yields_null() {
-        let out = parse_prompt_outputs(&client_cfg("jsonl", "$.text"), &op_no_outputs(), "", &PathBuf::new());
-        assert_eq!(out, json!(null));
-    }
-
-    /* ---------- parse_prompt_outputs：text / 未配置 ---------- */
-
-    #[test]
-    fn text_mode_not_structured() {
-        let out = parse_prompt_outputs(&client_cfg("text", ""), &op_no_outputs(),
-                                       "{\"text\":\"x\"}", &PathBuf::new());
-        assert_eq!(out, json!(null));
-    }
-    #[test]
-    fn no_output_mode_not_structured() {
-        let out = parse_prompt_outputs(&json!({ "type": "prompt" }), &op_no_outputs(),
-                                       "{\"text\":\"x\"}", &PathBuf::new());
-        assert_eq!(out, json!(null));
-    }
-
-    /* ---------- parse_prompt_outputs：outputs_file 优先级（设计 5.5） ---------- */
-
-    #[test]
-    fn undeclared_outputs_file_present_wins() {
-        let f = temp_file("{\"text\":\"from-file\"}");
-        let out = parse_prompt_outputs(&client_cfg("json", "$.text"), &op_no_outputs(),
-                                       "{\"text\":\"from-stdout\"}", &f);
-        assert_eq!(out, json!({ "text": "from-file" }));
-        std::fs::remove_file(&f).ok();
-    }
-    #[test]
-    fn declared_outputs_take_from_file() {
-        // 声明出参 + outputs_file 存在 → 按出参名取值（权威）
-        let f = temp_file("{\"answer\":\"A\",\"score\":9}");
-        let out = parse_prompt_outputs(&client_cfg("json", "$"), &op_with_outputs(&[ "answer", "score" ]),
-                                       "ignored", &f);
-        assert_eq!(out, json!({ "answer": "A", "score": 9 }));
-        std::fs::remove_file(&f).ok();
-    }
-    #[test]
-    fn declared_outputs_missing_key_falls_back_to_stdout_parse() {
-        // 文件缺失某出参键 → 该键回退 stdout 解析值
-        let f = temp_file("{\"answer\":\"A\"}");
-        let out = parse_prompt_outputs(&client_cfg("json", "$.text"), &op_with_outputs(&[ "answer", "text" ]),
-                                       "{\"text\":\"from-stdout\"}", &f);
-        assert_eq!(out, json!({ "answer": "A", "text": "from-stdout" }));
-        std::fs::remove_file(&f).ok();
-    }
-    #[test]
-    fn declared_outputs_without_file_all_empty() {
-        // 设计口径：outputs_file 缺失 → 出参全部置空字符串
-        let out = parse_prompt_outputs(&client_cfg("json", "$.text"), &op_with_outputs(&[ "a", "b" ]),
-                                       "{\"text\":\"x\"}", &PathBuf::new());
-        assert_eq!(out, json!({ "a": "", "b": "" }));
-    }
-    #[test]
-    fn declared_outputs_fallback_null_stdout_parse_is_empty() {
-        // 文件缺失键 + stdout 解析结果为 null（text 模式）→ 回退空字符串
-        let f = temp_file("{\"answer\":\"A\"}");
-        let out = parse_prompt_outputs(&client_cfg("text", ""), &op_with_outputs(&[ "answer", "text" ]),
-                                       "raw", &f);
-        assert_eq!(out, json!({ "answer": "A", "text": "" }));
-        std::fs::remove_file(&f).ok();
-    }
-}
+#[path = "tests/executor.rs"]
+mod tests;

@@ -344,6 +344,11 @@
             <input type="text" id="wfDesc" value="部署流程" />
           </div>
         </div>
+        <div class="field">
+          <label>默认工作区</label>
+          <input type="text" id="wfWorkspace" value="" placeholder="留空则每次执行时必填" />
+          <div class="hint">执行时的预置默认工作区（POSIX /x/y 或绝对路径），workflow 内所有 op 节点共用；执行对话框可临时覆盖</div>
+        </div>
 
         <div class="section-title">
           <span>Workflow 入参</span>
@@ -893,6 +898,7 @@
     var html = '<div class="detail-canvas">';
     html += '<div style="width:100%;background:#fff;border-bottom:1px solid var(--border);padding:10px 16px;font-size:13px">';
     html += '<table style="width:100%;border-collapse:collapse;font-size:13px">';
+    html += '<tr><td style="color:var(--text-3);width:60px;padding:6px 10px;border-bottom:1px solid var(--border-soft)">默认工作区</td><td class="mono" colspan="3" style="padding:6px 10px;border-bottom:1px solid var(--border-soft)">' + escText(wf.workspace || '-') + '</td></tr>';
     html += '<tr><td style="color:var(--text-3);width:60px;padding:6px 10px;border-bottom:1px solid var(--border-soft)">入参</td><td style="padding:6px 10px;border-bottom:1px solid var(--border-soft)">';
     html += '<table style="width:100%;border-collapse:collapse;font-size:12px">';
     (wf.inputs || []).forEach(function(i) {
@@ -1050,6 +1056,7 @@
     document.getElementById('editorVersion').textContent = currentVersion;
     document.getElementById('wfName').value = name || '';
     document.getElementById('wfDesc').value = isNew ? '' : (wf.description || '');   // S4：描述取自被编辑对象
+    document.getElementById('wfWorkspace').value = isNew ? '' : (wf.workspace || '');   // 默认工作区取自被编辑对象
 
     // 需要更新提示条（proposal-01 §19.6）：文案按实际情况渲染，不再写死节点名
     var warnBar = document.getElementById('warnBar');
@@ -1801,7 +1808,7 @@
       });
     }
     document.getElementById('execInputs').innerHTML = html;
-    document.getElementById('execWorkspace').value = '';
+    document.getElementById('execWorkspace').value = (wf && wf.workspace) || '';   // 默认取 Workflow 定义的默认工作区（可临时覆盖）
     loadRecentWorkspaces();
     showView('execute');
   }
@@ -1883,6 +1890,7 @@
     var payload = {
       name: wfName,
       description: document.getElementById('wfDesc').value,
+      workspace: (document.getElementById('wfWorkspace').value || '').trim(),
       inputs: collectWfParams('#wfInputTable', true),
       outputs: collectWfParams('#wfOutputTable', false),
       nodes: Object.keys(ns).map(function (id) { return ns[id]; }),

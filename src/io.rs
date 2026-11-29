@@ -108,3 +108,7 @@ pub fn build_xlsx(sheet1_rows: &[Vec<String>], sheet2_rows: &[Vec<String>]) -> R
     files.insert("xl/worksheets/sheet2.xml".into(), sheet_xml(sheet2_rows).into_bytes());
     zip_bytes(&files)
 }
+
+#[cfg(test)]
+#[path = "tests/io.rs"]
+mod tests;

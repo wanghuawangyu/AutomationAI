@@ -18,14 +18,14 @@ const SCHEMA: &str = include_str!("schema.sql");
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut run_dir = dirs_home().join(".ai-automation");
-    let mut port: u16 = 8321;
+    let mut port: u16 = 7878;
     let mut static_dir: Option<PathBuf> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "start" | "run" | "export" | "import" | "version" => {}
             "-c" => { i += 1; if i < args.len() { run_dir = PathBuf::from(&args[i]); } }
-            "--port" => { i += 1; if i < args.len() { port = args[i].parse().unwrap_or(8321); } }
+            "--port" => { i += 1; if i < args.len() { port = args[i].parse().unwrap_or(7878); } }
             "--static" => { i += 1; if i < args.len() { static_dir = Some(PathBuf::from(&args[i])); } }
             "--help" | "-h" => { println!("ai-automation start [-c <run-dir>] [--port N] [--static <dir>]"); return; }
             _ => {}
@@ -42,6 +42,9 @@ async fn main() {
     conn.pragma_update(None, "journal_mode", "WAL").ok();
     conn.pragma_update(None, "foreign_keys", "ON").ok();
     conn.execute_batch(SCHEMA).expect("建表失败");
+    // 存量库迁移：早期版本 ops/workflows 无 workspace 列（schema.sql 对新库直接建出，此处补齐老库）
+    repo::ensure_column(&conn, "ops", "workspace", "TEXT NOT NULL DEFAULT ''");
+    repo::ensure_column(&conn, "workflows", "workspace", "TEXT NOT NULL DEFAULT ''");
 
     let db_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(1);
     let st = settings::Settings::load(&run_dir, db_version);
@@ -141,3 +144,7 @@ fn build_router(app: Arc<App>) -> axum::Router {
         .fallback(handlers::static_file)
         .with_state(app)
 }
+
+#[cfg(test)]
+#[path = "tests/main.rs"]
+mod tests;

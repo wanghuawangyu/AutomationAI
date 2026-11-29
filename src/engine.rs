@@ -4,7 +4,7 @@
 use crate::executor;
 use crate::repo;
 use crate::util::now_ms;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -114,12 +114,7 @@ pub fn spawn_run(app: Arc<App>, run_id: String) {
                 (n, app.settings_snapshot().running_max())
             });
             if running < rmax {
-                let now = now_ms().to_string();
-                db(&app, |c| {
-                    c.execute("UPDATE job_runs SET status='running', started_at_ms=?2, updated_at_ms=?2 WHERE run_id=?1 AND status='waiting'",
-                        rusqlite::params![run_id, now]).unwrap();
-                });
-                break;
+                break;   // run 保持 waiting；running 状态由首个 step 落库时翻转（running ⇒ step 已存在）
             }
             sleep(Duration::from_millis(150)).await;
         }
@@ -146,13 +141,25 @@ async fn drive_op(app: Arc<App>, run_id: String) {
         return;
     } };
     let client_id = rec["clientId"].as_str().map(|s| s.to_string());
-    let client = client_id.as_ref().and_then(|cid| db(&app, |c| repo::client_by_id(c, cid)))
-        .unwrap_or(json!({"type":"bash","binaryPath":"bash"}));
+    let client = client_id.as_ref().and_then(|cid| db(&app, |c| repo::client_by_id(c, cid)));
+    // 未绑定/不存在 Client：该步直接失败，绝不静默回退为 bash 执行（否则 python/powershell 正文会被 bash 解释）
+    let Some(client) = client else {
+        let now = now_ms();
+        db(&app, |c| repo::update_step_status(c, &record_id, "running", Some(now), None));
+        db(&app, |c| repo::finish_step(c, &record_id, "failed", &Value::Null, "", None,
+            Some("OP 未绑定 Client 或 Client 不存在，无法执行"), false, now, 0));
+        db(&app, |c| repo::finalize_run(c, &run_id, "failed", Some("error"), None, None));
+        return;
+    };
     let workspace = PathBuf::from(run["workspace"].as_str().unwrap_or("."));
     let timeout_ms = op["timeoutSeconds"].as_i64().unwrap_or(60) * 1000;
 
     let now = now_ms();
-    db(&app, |c| repo::update_step_status(c, &record_id, "running", Some(now), None));
+    // step 置 running 的同一批次翻转 run 状态（running ⇒ step 已存在，terminate 可见）
+    db(&app, |c| {
+        repo::update_step_status(c, &record_id, "running", Some(now), None);
+        repo::flip_run_running(c, &run_id, &now.to_string());
+    });
     let out = executor::execute(&client, &op, &run["inputs"], &workspace, timeout_ms).await;
     db(&app, |c| repo::finish_step(c, &record_id, out.status, &out.outputs, &out.raw_output,
         out.exit_code, out.error.as_deref(), out.timed_out, now, out.duration_ms));
@@ -349,8 +356,7 @@ async fn run_node_once(app: Arc<App>, run_id: String, node: Value) -> (String, S
     let op_id = node["opId"].as_str().unwrap_or_default().to_string();
     let op = match db(&app, |c| repo::op_by_id(c, &op_id)) { Some(o) => o, None => return (nid, "failed".into()) };
     let client_id = node["clientId"].as_str().map(|s| s.to_string());
-    let client = client_id.as_ref().and_then(|cid| db(&app, |c| repo::client_by_id(c, cid)))
-        .unwrap_or(json!({"type":"bash","binaryPath":"bash"}));
+    let client = client_id.as_ref().and_then(|cid| db(&app, |c| repo::client_by_id(c, cid)));
     let run = load_run(&app, &run_id).unwrap_or(Value::Null);
     let workspace = PathBuf::from(run["workspace"].as_str().unwrap_or("."));
 
@@ -383,12 +389,25 @@ async fn run_node_once(app: Arc<App>, run_id: String, node: Value) -> (String, S
         let inputs = resolve_bindings(&run, &bindings, &app, &run_id);
         let ws_str = workspace.to_string_lossy().to_string();
         let created = now_ms().to_string();
-        let record_id = db(&app, |c| repo::insert_step(c, &run_id, &nid, activation, retry_seq, &op, None,
-            client_id.as_deref(), "step", &inputs, &ws_str, "waiting", &created));
+        let record_id = db(&app, |c| {
+            let rid = repo::insert_step(c, &run_id, &nid, activation, retry_seq, &op, None,
+                client_id.as_deref(), "step", &inputs, &ws_str, "waiting", &created);
+            // 首个 step 落库的同一批次翻转 run 状态（running ⇒ step 已存在，terminate 处理器可见）
+            repo::flip_run_running(c, &run_id, &created);
+            rid
+        });
         let started = now_ms();
         db(&app, |c| repo::update_step_status(c, &record_id, "running", Some(started), None));
         let timeout_ms = op["timeoutSeconds"].as_i64().unwrap_or(60) * 1000;
-        let out = executor::execute(&client, &op, &inputs, &workspace, timeout_ms).await;
+        // 未绑定/不存在 Client：该步直接失败，绝不静默回退为 bash 执行
+        let out = match &client {
+            Some(c) => executor::execute(c, &op, &inputs, &workspace, timeout_ms).await,
+            None => executor::ExecOutcome {
+                status: "failed", outputs: Value::Null, raw_output: String::new(),
+                error: Some("op 节点未绑定 Client 或 Client 不存在，无法执行".into()),
+                exit_code: None, timed_out: false, duration_ms: 0,
+            },
+        };
         db(&app, |c| repo::finish_step(c, &record_id, out.status, &out.outputs, &out.raw_output,
             out.exit_code, out.error.as_deref(), out.timed_out, started, out.duration_ms));
 
@@ -550,3 +569,7 @@ pub fn create_virtual_run(app: &App, kind: &str, def: &Value, inputs: &Value, wo
     }
     Some(run_id)
 }
+
+#[cfg(test)]
+#[path = "tests/engine.rs"]
+mod tests;

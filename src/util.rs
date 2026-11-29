@@ -47,3 +47,7 @@ pub fn list_json(items: Vec<serde_json::Value>) -> serde_json::Value {
 pub fn bad_file_name(name: &str) -> bool {
     name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..")
 }
+
+#[cfg(test)]
+#[path = "tests/util.rs"]
+mod tests;
