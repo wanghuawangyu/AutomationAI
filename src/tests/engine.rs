@@ -8,9 +8,9 @@
 use super::*;
 use serde_json::json;
 
-// ---------- cron_matches / split_local（001~003） ----------
+// ---------- cron_matches / split_local ----------
 
-/// UT-engine-001: `* * * * *` 任意时刻均命中；字段数 ≠5 → false
+/// 通配表达式对任意时刻均命中；字段数不是 5 时直接返回 false，正常路径与边界
 #[test]
 fn ut_001_cron_matches_every_minute_and_field_count() {
     let now = crate::util::now_ms();
@@ -19,7 +19,7 @@ fn ut_001_cron_matches_every_minute_and_field_count() {
     assert!(!cron_matches("* * * * * *", now), "6 字段非法 → false");
 }
 
-/// UT-engine-002: 指定分钟命中与未命中（已知 UTC 时刻 2026-01-01T00:05:00Z）
+/// 指定分钟、未命中分钟、步进与范围四种形态按字段判定，正常路径
 #[test]
 fn ut_002_cron_matches_specific_minute() {
     let at = 1_767_225_900_000i64; // 2026-01-01 00:05:00 UTC
@@ -29,7 +29,7 @@ fn ut_002_cron_matches_specific_minute() {
     assert!(cron_matches("0-10 * * * *", at), "范围 0-10 → 5 命中");
 }
 
-/// UT-engine-003: split_local 已知时刻的分量（UTC 口径；0=周日）
+/// 已知时刻拆分为分/时/日/月/星期分量（UTC，0=周日），边界
 #[test]
 fn ut_003_split_local_known_instant_components() {
     let (min, hour, d, mo, dow) = split_local(1_767_225_900_000i64);
@@ -40,9 +40,9 @@ fn ut_003_split_local_known_instant_components() {
     );
 }
 
-// ---------- civil_from_days（004） ----------
+// ---------- civil_from_days ----------
 
-/// UT-engine-004: 平年/闰年/纪元起点 → 正确日历日（0 = 1970-01-01）
+/// 纪元起点、闰年 2 月 29 日、普通年份的日历日换算，边界
 #[test]
 fn ut_004_civil_from_days_epoch_leap_and_normal() {
     assert_eq!(civil_from_days(0), (1970, 1, 1));
@@ -50,9 +50,9 @@ fn ut_004_civil_from_days_epoch_leap_and_normal() {
     assert_eq!(civil_from_days(20_454), (2026, 1, 1));
 }
 
-// ---------- field_match（005~006） ----------
+// ---------- field_match ----------
 
-/// UT-engine-005: `*` / 精确 / 范围 / 步进 / 组合 / 非法值
+/// `*`、精确值、范围、步进、组合列表、非法值的匹配口径，正常路径与边界
 #[test]
 fn ut_005_field_match_forms() {
     assert!(field_match("*", 59));
@@ -64,7 +64,7 @@ fn ut_005_field_match_forms() {
     assert!(!field_match("abc", 0), "非数字 → false");
 }
 
-/// UT-engine-006: 组合表达式的多分支短路（, 内含范围与步进）
+/// 组合表达式 `5,10-20,*/30` 中范围分支与步进分支的命中、全不命中，边界
 #[test]
 fn ut_006_field_match_combined_branches() {
     assert!(field_match("5,10-20,*/30", 15), "范围分支命中");
@@ -72,9 +72,9 @@ fn ut_006_field_match_combined_branches() {
     assert!(!field_match("5,10-20,*/30", 22), "全部未命中");
 }
 
-// ---------- group_edges（007~008） ----------
+// ---------- group_edges ----------
 
-/// UT-engine-007: by_target / by_source 两种分组键；缺省 condition=on_success
+/// 按目标节点与按源节点两种分组键；缺省 `condition` 补 `on_success`，正常路径
 #[test]
 fn ut_007_group_edges_groups_by_target_or_source() {
     let edges = json!([
@@ -93,19 +93,19 @@ fn ut_007_group_edges_groups_by_target_or_source() {
     assert_eq!(by_s["a"].len(), 2);
 }
 
-/// UT-engine-008: 空边集 → 空分组
+/// 空边集返回空分组且不 panic，边界
 #[test]
 fn ut_008_group_edges_empty() {
     assert!(group_edges(&[], true).is_empty());
 }
 
-// ---------- end_reached_for（009~010） ----------
+// ---------- end_reached_for ----------
 
 fn tup(f: &str, t: &str) -> (String, String, String) {
     (f.to_string(), t.to_string(), "on_success".to_string())
 }
 
-/// UT-engine-009: End 收敛判定：空入边 false；全决定且 ≥1 activated → true
+/// End 收敛判定要求入边已决定且至少一条 activated；空入边恒 false，状态/不变量
 #[test]
 fn ut_009_end_reached_for_decision_and_activation() {
     let end_in = vec![tup("a", "end")];
@@ -118,7 +118,7 @@ fn ut_009_end_reached_for_decision_and_activation() {
     assert!(!end_reached_for(&[], &st), "空入边 → false");
 }
 
-/// UT-engine-010: 双入边 AND 语义：全部决定且至少一条 activated
+/// 双入边 AND 语义，必须全部决定且至少一条 activated，状态/不变量
 #[test]
 fn ut_010_end_reached_for_requires_all_decided() {
     let end_in = vec![tup("a", "end"), tup("b", "end")];
@@ -129,9 +129,9 @@ fn ut_010_end_reached_for_requires_all_decided() {
     assert!(end_reached_for(&end_in, &st), "全决定 + ≥1 activated");
 }
 
-// ---------- retry_backoff（011~012） ----------
+// ---------- retry_backoff ----------
 
-/// UT-engine-011: constant/linear/exponential 三种退避
+/// constant / linear / exponential 三种退避模式的返回值，正常路径
 #[test]
 fn ut_011_retry_backoff_modes() {
     let r = json!({"interval": 500, "backoff": "constant"});
@@ -144,7 +144,7 @@ fn ut_011_retry_backoff_modes() {
     assert_eq!(retry_backoff(&exp, 3), 2000, "500 × 2^2");
 }
 
-/// UT-engine-012: 缺省 interval=500、attempts<1 钳制为 1、指数封顶 2^10
+/// 缺省 interval 取 500、attempts < 1 钳制为 1、指数退避封顶 2¹⁰，边界
 #[test]
 fn ut_012_retry_backoff_defaults_and_caps() {
     let exp = json!({"backoff": "exponential"});

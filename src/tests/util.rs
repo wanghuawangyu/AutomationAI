@@ -6,9 +6,9 @@
 use super::*;
 use serde_json::json;
 
-// ---------- uuid32（001~002） ----------
+// ---------- uuid32 ----------
 
-/// UT-util-001: 32 位小写十六进制
+/// `uuid32` 生成 32 位小写十六进制字符串，正常路径
 #[test]
 fn ut_001_uuid32_is_32_lowercase_hex() {
     let id = uuid32();
@@ -21,15 +21,15 @@ fn ut_001_uuid32_is_32_lowercase_hex() {
     );
 }
 
-/// UT-util-002: 两次生成不重复（128bit 随机空间下确定性检查）
+/// 连续两次生成的 ID 不相等，状态/不变量
 #[test]
 fn ut_002_uuid32_unique_across_calls() {
     assert_ne!(uuid32(), uuid32());
 }
 
-// ---------- now_ms（003） ----------
+// ---------- now_ms ----------
 
-/// UT-util-003: now_ms 单调且为毫秒级当前时间
+/// `now_ms` 单调不减且与系统时间相差小于 5 秒，边界
 #[test]
 fn ut_003_now_ms_is_monotonic_and_current() {
     let a = now_ms();
@@ -45,9 +45,9 @@ fn ut_003_now_ms_is_monotonic_and_current() {
     );
 }
 
-// ---------- base64（004~005） ----------
+// ---------- base64 ----------
 
-/// UT-util-004: 编解码往返（含中文多字节与空串）
+/// base64 编解码往返保真，覆盖空串、ASCII、中文多字节、emoji，正常路径
 #[test]
 fn ut_004_b64_roundtrip() {
     for s in ["", "abc", "中国人", "\u{1F600} emoji"] {
@@ -56,16 +56,16 @@ fn ut_004_b64_roundtrip() {
     }
 }
 
-/// UT-util-005: 坏 base64 → None（容错不 panic）；带空白 trim
+/// 非法 base64 返回 None（不 panic），首尾空白被 trim，异常
 #[test]
 fn ut_005_b64_decode_invalid_returns_none() {
     assert!(b64_decode("!!!not-b64!!!").is_none());
     assert_eq!(b64_decode("  YWJj  ").unwrap(), b"abc", "首尾空白被 trim");
 }
 
-// ---------- err_json / list_json（006~007） ----------
+// ---------- err_json / list_json ----------
 
-/// UT-util-006: 错误响应体 {"error":{code,message}}
+/// 错误响应体为 `{"error":{"code","message"}}`，正常路径
 #[test]
 fn ut_006_err_json_structure() {
     let v = err_json("VALIDATION_ERROR", "workspace 缺失/空");
@@ -73,7 +73,7 @@ fn ut_006_err_json_structure() {
     assert_eq!(v["error"]["message"], json!("workspace 缺失/空"));
 }
 
-/// UT-util-007: list_json 结构 {items,total,page,page_size}
+/// 列表响应体包含 `items/total/page/page_size` 且计数一致，正常路径
 #[test]
 fn ut_007_list_json_structure() {
     let v = list_json(vec![json!(1), json!(2)]);
@@ -87,7 +87,7 @@ fn ut_007_list_json_structure() {
 
 // ---------- bad_file_name：文件名安全校验（D5 定稿，008~009） ----------
 
-/// UT-util-008: 拒绝路径分隔符、.. 与空名
+/// 拒绝空名、路径分隔符、`..` 及其组合，异常
 #[test]
 fn ut_008_bad_file_name_rejects_traversals() {
     for bad in ["", "a/b", "a\\b", "..", "a..b", "../x", "..\\x"] {
@@ -95,7 +95,7 @@ fn ut_008_bad_file_name_rejects_traversals() {
     }
 }
 
-/// UT-util-009: 普通文件名（中文、空格、点、保留字符外的合法形态）通过
+/// 中文、空格、多点等普通文件名通过校验，边界
 #[test]
 fn ut_009_bad_file_name_accepts_normal_names() {
     for good in [

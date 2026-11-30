@@ -6,7 +6,7 @@
 
 use super::*;
 
-/// UT-main-001: dirs_home 优先 USERPROFILE，回退 HOME；在 Windows 环境下两者必有其一
+/// `dirs_home` 优先取 `USERPROFILE`、回退 `HOME`，默认运行目录基座正确，正常路径
 #[test]
 fn ut_001_dirs_home_prefers_userprofile() {
     let got = dirs_home();

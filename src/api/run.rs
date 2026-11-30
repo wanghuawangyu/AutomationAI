@@ -1,0 +1,276 @@
+use super::utils::*;
+use super::Resp;
+use crate::engine;
+use crate::io;
+use crate::repo;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::Json;
+use rusqlite::params;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+pub async fn runs_list(State(app): State<std::sync::Arc<App>>) -> Resp {
+    ok(list_json(db(&app, |c| repo::list_runs(c))))
+}
+
+pub async fn run_get(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
+    match db(&app, |c| repo::run_by_id(c, &id)) { Some(v) => ok(v), None => err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在") }
+}
+
+pub async fn run_status(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
+    match db(&app, |c| repo::run_by_id(c, &id)) {
+        Some(v) => ok(json!({"status": v["status"], "updatedAtMs": v["updatedAtMs"]})),
+        None => err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在"),
+    }
+}
+
+pub async fn run_steps(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
+    match db(&app, |c| repo::run_by_id(c, &id)) {
+        Some(v) => ok(v["steps"].clone()),
+        None => err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在"),
+    }
+}
+
+pub async fn run_step_records(State(app): State<std::sync::Arc<App>>, Path((id, step)): Path<(String, String)>) -> Resp {
+    match db(&app, |c| repo::run_by_id(c, &id)) {
+        Some(v) => {
+            let mut recs: Vec<Value> = v["steps"].as_array().cloned().unwrap_or_default()
+                .into_iter().filter(|s| s["stepId"].as_str() == Some(step.as_str())).collect();
+            recs.sort_by(|a, b| {
+                let ka = (a["activationSeq"].as_i64().unwrap_or(0), a["retrySeq"].as_i64().unwrap_or(0));
+                let kb = (b["activationSeq"].as_i64().unwrap_or(0), b["retrySeq"].as_i64().unwrap_or(0));
+                kb.cmp(&ka)
+            });
+            ok(json!(recs))
+        }
+        None => err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在"),
+    }
+}
+
+/// 终止分支判定：workflow run 一律走 terminating 收敛（首个 step 可能尚未派发，
+/// 交给引擎 cancel 标记在下一调度点收敛为 cancelled，中间态对用户可见）；
+/// op run 仅在有 running step 时走 terminating（否则瞬时 cancelled——引擎侧驱动函数
+/// 无 cancel 检查点，瞬时终态不得与之竞争）。
+fn terminate_via_terminating(target_kind: &str, has_running_step: bool) -> bool {
+    has_running_step || target_kind == "workflow"
+}
+
+pub async fn run_terminate(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
+    let run = match db(&app, |c| repo::run_by_id(c, &id)) { Some(v) => v, None => return err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在") };
+    let status = run["status"].as_str().unwrap_or("");
+    if matches!(status, "success" | "failed" | "timeout" | "cancelled") {
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", "Run 已处于终态，不可终止");
+    }
+    if status == "terminating" {
+        return ok(json!({"ok": true}));   // 幂等：已有终止意图
+    }
+    // target=OP 且该 OP 步骤已 running → 409（判定依据 = step_records.status=running）
+    let op_running = run["target"]["kind"].as_str() == Some("op")
+        && run["steps"].as_array().cloned().unwrap_or_default().iter().any(|s| s["status"].as_str() == Some("running"));
+    if op_running {
+        return err(StatusCode::CONFLICT, "RUN_NOT_TERMINABLE", "终止失败：OP 正在运行，不可终止");
+    }
+    if status == "waiting" {
+        db(&app, |c| repo::finalize_run(c, &id, "cancelled", Some("cancelled"), None, None));
+        return ok(json!({"ok": true}));
+    }
+    // running：Workflow → 停派发 + 取消 waiting + 等在跑 OP 收敛（terminating 中间态）
+    // workflow run 一律走 terminating：首个 step 可能尚未派发（run 先于 step 可见），此时交给引擎 cancel 标记在下一调度点收敛
+    let has_running = run["steps"].as_array().cloned().unwrap_or_default().iter().any(|s| s["status"].as_str() == Some("running"));
+    app.cancel(&id, "user");
+    if terminate_via_terminating(run["target"]["kind"].as_str().unwrap_or(""), has_running) {
+        db(&app, |c| {
+            c.execute("UPDATE job_runs SET status='terminating', updated_at_ms=?2 WHERE run_id=?1", params![id, now_str()]).unwrap();
+            c.execute("UPDATE step_records SET status='cancelled' WHERE run_id=?1 AND status='waiting'", params![id]).unwrap();
+        });
+    } else {
+        db(&app, |c| repo::finalize_run(c, &id, "cancelled", Some("cancelled"), None, None));
+    }
+    ok(json!({"ok": true}))
+}
+
+pub async fn run_rerun(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
+    let run = match db(&app, |c| repo::run_by_id(c, &id)) { Some(v) => v, None => return err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在") };
+    let status = run["status"].as_str().unwrap_or("");
+    if !matches!(status, "success" | "failed" | "timeout" | "cancelled") {
+        return err(StatusCode::CONFLICT, "RERUN_NOT_ALLOWED", "Run 未结束，不可重跑（waiting / running / terminating）");
+    }
+    // target 仍存在？
+    let (kind, tid) = (run["target"]["kind"].as_str().unwrap_or("op").to_string(), run["target"].clone());
+    let target_id = tid["opId"].as_str().or(tid["workflowId"].as_str()).unwrap_or("").to_string();
+    let def = db(&app, |c| if kind == "op" { repo::op_by_id(c, &target_id) } else { repo::wf_by_id(c, &target_id) });
+    let def = match def { Some(d) => d, None => return err(StatusCode::NOT_FOUND, "TARGET_NOT_FOUND", "目标（op / workflow）已删除") };
+    if waiting_full(&app) { return err(StatusCode::CONFLICT, "CONCURRENCY_CONFLICT", "全局 waiting 队列已达上限"); }
+    let job = run["jobId"].as_str().and_then(|jid| db(&app, |c| repo::job_by_id(c, jid)));
+    let run_id = match job {
+        Some(j) if j["target"]["kind"].as_str() == Some(kind.as_str()) => {
+            // 持久 Job：按最新定义重跑（triggeredBy=manual）
+            engine::create_run_for_job(&app, &j, "manual")
+        }
+        _ => {
+            let client_id = if kind == "op" {
+                run["steps"].as_array().and_then(|a| a.first()).and_then(|s| s["clientId"].as_str()).map(|s| s.to_string())
+            } else { None };
+            engine::create_virtual_run(&app, &kind, &def, &run["inputs"], run["workspace"].as_str().unwrap_or(""), client_id.as_deref(), "manual")
+        }
+    };
+    match run_id {
+        Some(rid) => { engine::spawn_run(app.clone(), rid.clone()); ok(json!({ "runId": rid })) }
+        None => err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "重跑创建失败"),
+    }
+}
+
+/// can-retry 五条件（crud-05 3.5.9 / 4.8）
+fn can_retry_check(app: &App, run: &Value) -> (bool, Option<String>) {
+    let status = run["status"].as_str().unwrap_or("");
+    if !matches!(status, "success" | "failed" | "timeout" | "cancelled") {
+        return (false, Some("Run 未结束，无法重试。".into()));
+    }
+    if run["target"]["kind"].as_str() != Some("workflow") { return (false, Some("仅 Workflow 支持重试。".into())); }
+    let wid = run["target"]["workflowId"].as_str().unwrap_or("").to_string();
+    let wf = match db(app, |c| repo::wf_by_id(c, &wid)) { Some(w) => w, None => return (false, Some("版本已更新，无法重试。请使用 [重跑]。".into())) };
+    if wf["needsUpdate"].as_bool().unwrap_or(false) { return (false, Some("Workflow 或 Job 需要更新，无法重试。".into())); }
+    if let Some(jid) = run["jobId"].as_str() {
+        if let Some(job) = db(app, |c| repo::job_by_id(c, jid)) {
+            if job["needsUpdate"].as_bool().unwrap_or(false) { return (false, Some("Workflow 或 Job 需要更新，无法重试。".into())); }
+        }
+    }
+    if wf["version"].as_i64().unwrap_or(-1) != run["target"]["workflowVersion"].as_i64().unwrap_or(-2) {
+        return (false, Some("版本已更新，无法重试。请使用 [重跑]。".into()));
+    }
+    let has_fail = run["steps"].as_array().cloned().unwrap_or_default().iter()
+        .any(|s| s["status"].as_str() == Some("failed") || s["status"].as_str() == Some("timeout"));
+    if !has_fail { return (false, Some("不存在失败或超时的 step。".into())); }
+    (true, None)
+}
+
+pub async fn run_can_retry(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
+    let run = match db(&app, |c| repo::run_by_id(c, &id)) { Some(v) => v, None => return err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在") };
+    let (can, reason) = can_retry_check(&app, &run);
+    ok(json!({ "canRetry": can, "reason": reason }))
+}
+
+fn copy_success_steps(conn: &rusqlite::Connection, src_run: &str, dst_run: &str, exclude_step: Option<&str>) {
+    let recs: Vec<Value> = repo::run_steps(conn, src_run);
+    for s in recs {
+        if s["status"].as_str() != Some("success") { continue; }
+        let step_id = s["stepId"].as_str().unwrap_or("");
+        if Some(step_id) == exclude_step { continue; }
+        conn.execute(
+            "INSERT OR IGNORE INTO step_records(record_id,run_id,step_id,activation_seq,retry_seq,op_id,op_version,op_name,client_id,source,status,inputs,body_snapshot,workspace,outputs,raw_output,exit_code,error,timeout_ms,timed_out,created_at_ms,started_at_ms,finished_at_ms,duration_ms)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'success',?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
+            rusqlite::params![uuid32(), dst_run, step_id, s["activationSeq"].as_i64().unwrap_or(1), s["retrySeq"].as_i64().unwrap_or(1),
+                repo::stx(&s["opId"]), s["opVersion"].as_i64().unwrap_or(1), repo::stx(&s["opName"]), repo::txt(&s["clientId"]), repo::stx(&s["source"]),
+                serde_json::to_string(&s["inputs"]).unwrap(), repo::txt(&s["bodySnapshot"]), repo::stx(&s["workspace"]),
+                serde_json::to_string(&s["outputs"]).unwrap(), repo::txt(&s["rawOutput"]), s["exitCode"].as_i64(), repo::txt(&s["error"]), s["timeoutMs"].as_i64(), s["timedOut"].as_bool().unwrap_or(false) as i64,
+                s["createdAtMs"].as_str().unwrap_or(""), repo::txt(&s["startedAtMs"]), repo::txt(&s["finishedAtMs"]), s["durationMs"].as_i64()]).unwrap();
+    }
+}
+
+pub async fn run_retry(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
+    let run = match db(&app, |c| repo::run_by_id(c, &id)) { Some(v) => v, None => return err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在") };
+    let (can, reason) = can_retry_check(&app, &run);
+    if !can { return err(StatusCode::CONFLICT, "RETRY_NOT_ALLOWED", reason.unwrap_or_default()); }
+    if waiting_full(&app) { return err(StatusCode::CONFLICT, "CONCURRENCY_CONFLICT", "全局 waiting 队列已达上限"); }
+    let fail_step = run["steps"].as_array().cloned().unwrap_or_default().iter()
+        .filter(|s| s["status"].as_str() == Some("failed") || s["status"].as_str() == Some("timeout"))
+        .last().map(|s| s["stepId"].as_str().unwrap_or("").to_string());
+    let wid = run["target"]["workflowId"].as_str().unwrap_or("").to_string();
+    let wf = db(&app, |c| repo::wf_by_id(c, &wid));
+    let wf = match wf { Some(w) => w, None => return err(StatusCode::CONFLICT, "RETRY_NOT_ALLOWED", "Workflow 不存在") };
+    let job = run["jobId"].as_str().and_then(|jid| db(&app, |c| repo::job_by_id(c, jid)));
+    let new_id = match &job {
+        Some(j) if j["target"]["kind"].as_str() == Some("workflow") => engine::create_run_for_job(&app, j, "retry"),
+        _ => engine::create_virtual_run(&app, "workflow", &wf, &run["inputs"], run["workspace"].as_str().unwrap_or(""), None, "retry"),
+    };
+    let new_id = match new_id { Some(r) => r, None => return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "重试创建失败") };
+    let fs = fail_step.clone();
+    db(&app, |c| {
+        c.execute("UPDATE job_runs SET retry_from_run_id=?2, retry_from_step_id=?3 WHERE run_id=?1",
+            rusqlite::params![new_id, id, fs.clone().unwrap_or_default()]).unwrap();
+        copy_success_steps(c, &id, &new_id, fs.as_deref());
+    });
+    engine::spawn_run(app.clone(), new_id.clone());
+    ok(json!({ "runId": new_id }))
+}
+
+pub async fn runs_export(State(app): State<std::sync::Arc<App>>, Json(b): Json<Value>) -> Resp {
+    let f = if b["filters"].is_null() { json!({}) } else { b["filters"].clone() };
+    let enums: Vec<(&str, Vec<&str>)> = vec![
+        ("status", vec!["waiting", "running", "terminating", "success", "failed", "cancelled", "timeout"]),
+        ("triggeredBy", vec!["manual", "schedule", "single_op", "single_workflow", "retry"]),
+        ("targetKind", vec!["op", "workflow"]),
+        ("jobKind", vec!["persistent", "virtual"]),
+        ("timeRange", vec!["last_1h", "last_24h", "last_2d", "last_3d", "last_5d", "last_30d"]),
+    ];
+    for (k, allowed) in &enums {
+        if let Some(v) = f[*k].as_str() {
+            if !allowed.contains(&v) { return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", format!("filters.{} 取值非法: {}", k, v)); }
+        }
+    }
+    if let Some(v) = f["version"].as_str() {
+        if !v.chars().all(|ch| ch.is_ascii_digit()) { return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", format!("filters.version 须为数字: {}", v)); }
+    }
+    let dir = b["filePath"].as_str().unwrap_or("");
+    if dir.is_empty() { return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", "filePath 缺失"); }
+    let runs = db(&app, |c| repo::list_runs(c));
+    let now = now_ms();
+    let ranges: HashMap<&str, i64> = HashMap::from([
+        ("last_1h", 3600000i64), ("last_24h", 86400000), ("last_2d", 172800000), ("last_3d", 259200000), ("last_5d", 432000000), ("last_30d", 2592000000),
+    ]);
+    let matched: Vec<&Value> = runs.iter().filter(|r| {
+        if let Some(v) = f["status"].as_str() { if r["status"].as_str() != Some(v) { return false; } }
+        if let Some(v) = f["targetKind"].as_str() { if r["target"]["kind"].as_str() != Some(v) { return false; } }
+        if let Some(v) = f["jobKind"].as_str() { if r["jobKind"].as_str() != Some(v) { return false; } }
+        if let Some(v) = f["triggeredBy"].as_str() { if r["triggeredBy"].as_str() != Some(v) { return false; } }
+        if let Some(v) = f["workspace"].as_str() { if r["workspace"].as_str() != Some(v) { return false; } }
+        if let Some(v) = f["version"].as_str() {
+            let jv = r["jobVersion"].as_i64();
+            if jv.is_none() || jv.unwrap().to_string() != v { return false; }   // virtual（null）不匹配任何版本
+        }
+        if let Some(v) = f["timeRange"].as_str() {
+            let t = r["startedAtMs"].as_str().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            if t == 0 { return false; }   // waiting 不匹配任何档
+            if now - t > *ranges.get(v).unwrap_or(&0) { return false; }
+        }
+        if let Some(kw) = f["keyword"].as_str() {
+            let hay = [r["name"].as_str().unwrap_or(""), r["target"]["name"].as_str().unwrap_or("")].join(" ").to_lowercase();
+            if !hay.contains(&kw.to_lowercase()) { return false; }
+        }
+        true
+    }).collect();
+    let count = matched.len();
+    let mut sheet1: Vec<Vec<String>> = vec![vec!["runId","name","jobId","jobKind","jobVersion","triggeredBy","workspace","status","terminatedBy","startedAtMs","finishedAtMs","durationMs"].iter().map(|s| s.to_string()).collect()];
+    let mut sheet2: Vec<Vec<String>> = vec![vec!["recordId","jobId","stepId","activationSeq","retrySeq","opId","opVersion","opName","clientId","status","exitCode","inputs","bodySnapshot","outputs","rawOutput","timedOut","startedAtMs","finishedAtMs","durationMs"].iter().map(|s| s.to_string()).collect()];
+    let js = |v: &Value| match v { Value::Null => String::new(), other => other.to_string() };
+    for r in &matched {
+        sheet1.push(vec![
+            js(&r["runId"]), js(&r["name"]), js(&r["jobId"]), js(&r["jobKind"]), js(&r["jobVersion"]), js(&r["triggeredBy"]),
+            js(&r["workspace"]), js(&r["status"]), js(&r["terminatedBy"]), js(&r["startedAtMs"]), js(&r["finishedAtMs"]), js(&r["durationMs"]),
+        ]);
+        for s in r["steps"].as_array().cloned().unwrap_or_default() {
+            sheet2.push(vec![
+                js(&s["recordId"]), js(&r["jobId"]), js(&s["stepId"]), js(&s["activationSeq"]), js(&s["retrySeq"]),
+                js(&s["opId"]), js(&s["opVersion"]), js(&s["opName"]), js(&s["clientId"]), js(&s["status"]), js(&s["exitCode"]),
+                serde_json::to_string(&s["inputs"]).unwrap_or_default(), js(&s["bodySnapshot"]),
+                serde_json::to_string(&s["outputs"]).unwrap_or_default(), js(&s["rawOutput"]),
+                if s["timedOut"].as_bool().unwrap_or(false) { "true".into() } else { "false".into() },
+                js(&s["startedAtMs"]), js(&s["finishedAtMs"]), js(&s["durationMs"]),
+            ]);
+        }
+    }
+    let detail_count = sheet2.len() - 1;
+    let bytes = io::build_xlsx(&sheet1, &sheet2).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e)).unwrap();
+    let default_name = format!("job_result-{}-{}.xlsx", now, count);
+    let file_name = b["fileName"].as_str().unwrap_or(&default_name).to_string();
+    let full = match write_out_file(&app, dir, &file_name, &bytes) {
+        Ok(p) => p,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e),
+    };
+    ok(json!({ "filePath": full, "count": count, "detailCount": detail_count }))
+}
+
+#[cfg(test)]
+#[path = "../tests/api/run.rs"]
+mod tests;

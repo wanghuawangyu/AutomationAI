@@ -8,9 +8,9 @@ use crate::util::b64_encode;
 use serde_json::json;
 use std::collections::BTreeMap;
 
-// ---------- yaml_to_json / json_to_yaml（001~003） ----------
+// ---------- yaml_to_json / json_to_yaml ----------
 
-/// UT-io-001: YAML → JSON：映射、嵌套、数组、类型保真（数字/布尔）
+/// YAML 映射、嵌套、数组与数字/布尔/中文类型保真，正常路径
 #[test]
 fn ut_001_yaml_to_json_maps_nested_and_types() {
     let y = "name: op-a\ncount: 3\nflag: true\nitems:\n  - a\n  - b\nnested:\n  key: 值\n";
@@ -22,14 +22,14 @@ fn ut_001_yaml_to_json_maps_nested_and_types() {
     assert_eq!(v["nested"]["key"], json!("值"), "中文值保真");
 }
 
-/// UT-io-002: 非法 YAML → Err，错误信息带前缀
+/// 非法 YAML 返回带前缀的错误信息，异常
 #[test]
 fn ut_002_yaml_to_json_invalid_returns_err() {
     let e = yaml_to_json("name: [unclosed").unwrap_err();
     assert!(e.contains("YAML 解析失败"), "{}", e);
 }
 
-/// UT-io-003: JSON → YAML → JSON 往返保真（对象/数组/中文）
+/// JSON → YAML → JSON 往返保真（对象/数组/中文），状态/不变量
 #[test]
 fn ut_003_json_yaml_json_roundtrip() {
     let v = json!({"name": "wf-部署", "nodes": [{"label": "节点"}], "edges": []});
@@ -38,7 +38,7 @@ fn ut_003_json_yaml_json_roundtrip() {
     assert_eq!(yaml_to_json(&y).unwrap(), v, "往返保真");
 }
 
-// ---------- zip_bytes / unzip_b64（004~006） ----------
+// ---------- zip_bytes / unzip_b64 ----------
 
 fn sample_files() -> BTreeMap<String, Vec<u8>> {
     let mut m = BTreeMap::new();
@@ -50,7 +50,7 @@ fn sample_files() -> BTreeMap<String, Vec<u8>> {
     m
 }
 
-/// UT-io-004: 打包 → base64 解包往返：文件集合与内容字节完全一致
+/// 打包再解包后文件集合与字节内容完全一致，正常路径
 #[test]
 fn ut_004_zip_roundtrip_preserves_files() {
     let files = sample_files();
@@ -62,14 +62,14 @@ fn ut_004_zip_roundtrip_preserves_files() {
     }
 }
 
-/// UT-io-005: 非法 base64 → Err
+/// 非法 base64 输入返回错误，异常
 #[test]
 fn ut_005_unzip_b64_invalid_base64_errs() {
     let e = unzip_b64("!!!bad!!!").unwrap_err();
     assert!(e.contains("base64"), "{}", e);
 }
 
-/// UT-io-006: 目录条目被跳过（只收集文件）
+/// ZIP 中的目录条目被跳过，只收集文件，边界
 #[test]
 fn ut_006_unzip_b64_skips_directory_entries() {
     // 直接用 zip crate 构造含目录条目的压缩包
@@ -88,9 +88,9 @@ fn ut_006_unzip_b64_skips_directory_entries() {
     assert!(out.contains_key("ops/a.yaml"));
 }
 
-// ---------- col_name / xml_escape / sheet_xml（007~009） ----------
+// ---------- col_name / xml_escape / sheet_xml ----------
 
-/// UT-io-007: 列号 → Excel 列名（0→A、25→Z、26→AA、701→ZZ）
+/// 列号转换为 Excel 列名，覆盖个位/末位/进位/双字母末位，边界
 #[test]
 fn ut_007_col_name_excel_letters() {
     assert_eq!(col_name(0), "A");
@@ -99,14 +99,14 @@ fn ut_007_col_name_excel_letters() {
     assert_eq!(col_name(701), "ZZ");
 }
 
-/// UT-io-008: XML 特殊字符转义（& < > "）
+/// XML 特殊字符 `& < > "` 转义，非特殊字符原样，边界
 #[test]
 fn ut_008_xml_escape_escapes_specials() {
     assert_eq!(xml_escape("a&b<c>d\"e"), "a&amp;b&lt;c&gt;d&quot;e");
     assert_eq!(xml_escape("中文"), "中文", "非特殊字符原样");
 }
 
-/// UT-io-009: sheet 单元格渲染：数字走 <v>，文本走 inlineStr 且转义
+/// worksheet 单元格按类型渲染：文本走 inlineStr，数字走 `<v>`，文本转义，正常路径
 #[test]
 fn ut_009_sheet_xml_cell_kinds() {
     let xml = sheet_xml(&[vec!["ops".into(), "42".into(), "a<b".into()]]);
@@ -122,9 +122,9 @@ fn ut_009_sheet_xml_cell_kinds() {
     assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
 }
 
-// ---------- build_xlsx（010~011） ----------
+// ---------- build_xlsx ----------
 
-/// UT-io-010: build_xlsx 产出可解包的合法包，含全部必需部件
+/// xlsx 产出为可解包的合法包且包含全部必需部件，正常路径
 #[test]
 fn ut_010_build_xlsx_produces_valid_package() {
     let bytes = build_xlsx(
@@ -151,7 +151,7 @@ fn ut_010_build_xlsx_produces_valid_package() {
     );
 }
 
-/// UT-io-011: 空表（仅表头）不 panic，仍产出合法 worksheet
+/// 仅表头、第二表为空时不 panic 且仍产出合法 worksheet，边界
 #[test]
 fn ut_011_build_xlsx_empty_rows_ok() {
     let bytes = build_xlsx(&[vec!["h".into()]], &[]).unwrap();

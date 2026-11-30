@@ -19,7 +19,7 @@ fn temp_run_dir(tag: &str) -> PathBuf {
     p
 }
 
-/// UT-settings-001: 全新目录 load → 默认值落盘（不含只读/派生项）
+/// 全新目录加载时使用默认值并落盘，且落盘内容剥离只读项与派生项，正常路径
 #[test]
 fn ut_001_load_fresh_dir_defaults_and_persists() {
     let rd = temp_run_dir("fresh");
@@ -35,7 +35,7 @@ fn ut_001_load_fresh_dir_defaults_and_persists() {
     fs::remove_dir_all(&rd).ok();
 }
 
-/// UT-settings-002: 磁盘已有配置 → 覆盖默认（分组合并，缺项补齐）
+/// 磁盘已有配置覆盖默认值，未覆盖项用默认补齐，正常路径
 #[test]
 fn ut_002_load_merges_disk_over_defaults() {
     let rd = temp_run_dir("merge");
@@ -59,7 +59,7 @@ fn ut_002_load_merges_disk_over_defaults() {
     fs::remove_dir_all(&rd).ok();
 }
 
-/// UT-settings-003: 损坏 JSON → 按默认启动并留 .bak
+/// 配置文件损坏时按默认启动并保留 `.bak` 备份，异常
 #[test]
 fn ut_003_load_corrupt_file_falls_back_with_bak() {
     let rd = temp_run_dir("corrupt");
@@ -74,7 +74,7 @@ fn ut_003_load_corrupt_file_falls_back_with_bak() {
     fs::remove_dir_all(&rd).ok();
 }
 
-/// UT-settings-004: 只读项不信任盘上旧值，强制按 runDir 重推导
+/// 只读项不信任磁盘旧值，强制按 runDir 重新推导，状态/不变量
 #[test]
 fn ut_004_load_forces_readonly_keys_from_rundir() {
     let rd = temp_run_dir("readonly");
@@ -96,7 +96,7 @@ fn ut_004_load_forces_readonly_keys_from_rundir() {
     fs::remove_dir_all(&rd).ok();
 }
 
-/// UT-settings-005: derive_worker 派生池 = ceil(running_max × 1.5)
+/// worker 池大小派生为 `ceil(running_max × 1.5)`，正常路径
 #[test]
 fn ut_005_derive_worker_scales_with_running_max() {
     let mut s = Settings {
@@ -113,7 +113,7 @@ fn ut_005_derive_worker_scales_with_running_max() {
     assert_eq!(s.get_num("worker.worker_pool_size"), Some(2), "ceil(1.5)=2");
 }
 
-/// UT-settings-006: get_str/get_num/get_bool 缺失路径 → None/false
+/// getter 对缺失路径返回 None / false，已有项正常读取，边界
 #[test]
 fn ut_006_getters_missing_paths() {
     let s = Settings {
@@ -128,7 +128,7 @@ fn ut_006_getters_missing_paths() {
     assert_eq!(s.get_bool("nope.flag"), false);
 }
 
-/// UT-settings-007: update 拒绝只读项与未知 key/分组
+/// update 拒绝只读项、未知分组、未知配置项，异常
 #[test]
 fn ut_007_update_rejects_readonly_and_unknown() {
     let mut s = Settings {
@@ -147,7 +147,7 @@ fn ut_007_update_rejects_readonly_and_unknown() {
     assert!(e.contains("未知配置项"), "{}", e);
 }
 
-/// UT-settings-008: update 枚举/布尔/非整数校验
+/// 枚举值、布尔值、非整数的类型校验，异常
 #[test]
 fn ut_008_update_rejects_enum_bool_and_non_int() {
     let mut s = Settings {
@@ -170,7 +170,7 @@ fn ut_008_update_rejects_enum_bool_and_non_int() {
     assert!(e.contains("须为整数"), "{}", e);
 }
 
-/// UT-settings-009: update 上限拦截；engine.max_loop_multiplier=0 豁免
+/// 数值上限拦截，且 `max_loop_multiplier = 0` 作为豁免值放行，边界
 #[test]
 fn ut_009_update_enforces_limits_with_multiplier_zero_exempt() {
     let rd = temp_run_dir("limits");
@@ -186,7 +186,7 @@ fn ut_009_update_enforces_limits_with_multiplier_zero_exempt() {
     fs::remove_dir_all(&rd).ok();
 }
 
-/// UT-settings-010: update 合法 → 内存生效 + 落盘（剥离只读/派生）
+/// 合法 update 在内存生效并落盘，落盘内容剥离只读项，正常路径
 #[test]
 fn ut_010_update_applies_and_persists_without_readonly() {
     let rd = temp_run_dir("apply");
@@ -204,7 +204,7 @@ fn ut_010_update_applies_and_persists_without_readonly() {
     fs::remove_dir_all(&rd).ok();
 }
 
-/// UT-settings-011: reset 可配置项回默认（含派生重推导），只读项不参与
+/// reset 后可配置项回默认、派生项重推导、只读项仍按 runDir，状态/不变量
 #[test]
 fn ut_011_reset_restores_defaults() {
     let rd = temp_run_dir("reset");
@@ -222,7 +222,7 @@ fn ut_011_reset_restores_defaults() {
     fs::remove_dir_all(&rd).ok();
 }
 
-/// UT-settings-012: settings_json 全 string 值 + __meta（readonly/limits/enums）
+/// `settings_json` 所有值为字符串，并携带 `__meta` 的只读/上限/枚举元数据，正常路径
 #[test]
 fn ut_012_settings_json_meta_metadata() {
     let s = Settings {
