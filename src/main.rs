@@ -78,11 +78,17 @@ async fn main() {
     });
 
     engine::spawn_scheduler(app.clone());
+    let static_dir_used = app.static_dir.clone();
 
     let router = api::build_router(app);
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await.expect("端口绑定失败");
-    eprintln!("ai-automation listening on http://{} (run_dir={} )", addr, run_dir.display());
+    eprintln!(
+        "ai-automation listening on http://{} (run_dir={} static_dir={})",
+        addr,
+        run_dir.display(),
+        static_dir_used.display()
+    );
     axum::serve(listener, router).await.expect("server error");
 }
 
