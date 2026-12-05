@@ -123,6 +123,8 @@
 
   .info-box{background:#f7f9fd;border:1px solid #e2e9f7;border-radius:8px;padding:10px 13px;font-size:12.5px;color:#4a5a7a;margin-top:8px;display:flex;gap:8px;align-items:flex-start}
   .info-box.warn{background:#fff8e9;border-color:#f3e4bd;color:#96660a}
+  .type-info{display:none}
+  .type-info.active{display:flex}
 
   /* ---------- 弹窗 ---------- */
   .overlay{position:fixed;inset:0;background:rgba(23,27,37,.5);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
@@ -150,6 +152,24 @@
   .test-result.fail{background:#fdecec;border:1px solid #f7d4d4;color:#a32222}
 
   .required{color:var(--failed);margin-left:2px}
+
+  /* ---------- 环境变量表格（编辑用 / 详情展示用） ---------- */
+  .env-table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:4px}
+  .env-table th{text-align:left;font-weight:500;color:var(--text-3);font-size:12px;padding:6px 8px;border-bottom:1px solid var(--border);white-space:nowrap}
+  .env-table td{padding:4px 6px;border-bottom:1px solid var(--border-soft);vertical-align:middle}
+  .env-table input{width:100%;padding:6px 9px;border:1px solid var(--border);border-radius:6px;font-family:inherit;font-size:12.5px;background:#fbfbfd;color:var(--text);outline:none;box-sizing:border-box}
+  .env-table input:focus{border-color:#b9cbfb;background:#fff;box-shadow:0 0 0 3px rgba(59,110,246,.09)}
+  .env-table input.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  .env-table .env-del{background:none;border:none;color:#c0392b;cursor:pointer;font-size:13px;padding:2px 6px;border-radius:5px}
+  .env-table .env-del:hover{background:#fdecec}
+  .env-empty{color:var(--text-3);font-size:12.5px;padding:10px 8px}
+
+  .env-detail{padding:10px 12px 14px;border-top:1px solid var(--border-soft);background:#f8f9fb}
+  .env-detail-title{font-size:12px;color:var(--text-3);font-weight:500;margin-bottom:6px}
+  .env-detail-table{width:100%;border-collapse:collapse;font-size:12.5px}
+  .env-detail-table th{text-align:left;font-weight:500;color:var(--text-3);font-size:12px;padding:5px 8px;border-bottom:1px solid var(--border);background:#fff}
+  .env-detail-table td{padding:6px 8px;border-bottom:1px solid var(--border-soft);background:#fff;vertical-align:top;word-break:break-all}
+  .env-detail-table .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
 </style>
 </head>
 <body>
@@ -307,11 +327,6 @@
                 <input type="text" id="promptExitCode" value="0" />
               </div>
             </div>
-
-            <div class="info-box">
-              <span>ℹ</span>
-              <span>Client 不含超时字段，超时只属于 OP</span>
-            </div>
           </div>
 
           <!-- Bash 类型配置 -->
@@ -320,10 +335,6 @@
             <div class="field">
               <label>二进制路径<span class="required">*</span></label>
               <input type="text" id="bashPath" value="/usr/bin/bash" />
-            </div>
-            <div class="info-box">
-              <span>ℹ</span>
-              <span>入参 / 出参的注入与提取由 APP 内部的包装脚本处理</span>
             </div>
           </div>
 
@@ -334,10 +345,6 @@
               <label>二进制路径<span class="required">*</span></label>
               <input type="text" id="pythonPath" value="/usr/bin/python3" />
             </div>
-            <div class="info-box">
-              <span>ℹ</span>
-              <span>入参 / 出参的注入与提取由 APP 内部的包装脚本处理</span>
-            </div>
           </div>
 
           <!-- PowerShell 类型配置 -->
@@ -347,10 +354,45 @@
               <label>二进制路径<span class="required">*</span></label>
               <input type="text" id="psPath" value="C:\Program Files\PowerShell\7\pwsh.exe" />
             </div>
-            <div class="info-box">
-              <span>ℹ</span>
-              <span>入参 / 出参的注入与提取由 APP 内部的包装脚本处理</span>
+          </div>
+
+          <!-- 环境变量：表格配置（变量名 / 变量值 / 变量说明），位于二进制路径之下、保存按钮之上 -->
+          <div class="field" style="margin-top:16px">
+            <label>环境变量</label>
+            <table class="env-table">
+              <thead>
+                <tr>
+                  <th style="width:26%">变量名</th>
+                  <th style="width:38%">变量值</th>
+                  <th style="width:26%">变量说明</th>
+                  <th style="width:10%"></th>
+                </tr>
+              </thead>
+              <tbody id="envRows"></tbody>
+            </table>
+            <div id="envEmpty" class="env-empty">暂无环境变量</div>
+            <div style="display:flex;align-items:center;gap:10px;margin-top:8px">
+              <button type="button" class="btn btn-sm" id="envAddBtn" onclick="addEnvRow()">+ 新增</button>
+              <span class="hint" style="margin:0">执行时注入到该 Client 的进程环境（四类通用）；与 OP 入参同名时以入参为准。变量说明可留空</span>
             </div>
+          </div>
+
+          <!-- 类型相关提示：位于环境变量之下，随类型切换显示 -->
+          <div class="info-box type-info active" id="info-prompt">
+            <span>ℹ</span>
+            <span>Client 不含超时字段，超时只属于 OP</span>
+          </div>
+          <div class="info-box type-info" id="info-bash">
+            <span>ℹ</span>
+            <span>入参 / 出参的注入与提取由 APP 内部的包装脚本处理</span>
+          </div>
+          <div class="info-box type-info" id="info-python">
+            <span>ℹ</span>
+            <span>入参 / 出参的注入与提取由 APP 内部的包装脚本处理</span>
+          </div>
+          <div class="info-box type-info" id="info-powershell">
+            <span>ℹ</span>
+            <span>入参 / 出参的注入与提取由 APP 内部的包装脚本处理</span>
           </div>
         </div>
 
@@ -529,6 +571,26 @@
       if (c.argsTemplate) {
         detailRows += '<tr><td class="dt-k">argsTemplate</td><td class="dt-v mono" colspan="5">' + escText(c.argsTemplate) + '</td></tr>';
       }
+      /* Client 级环境变量（数组 [{name,value,description}]）：详情底部以表格展示，一行一对；未配置则不展示该块 */
+      var envItems = (Array.isArray(c.clientEnv) ? c.clientEnv : []).filter(function (e) { return e && e.name; });
+      var envBlock = '';
+      if (envItems.length) {
+        envBlock = '<div class="env-detail">' +
+          '<div class="env-detail-title">环境变量</div>' +
+          '<table class="env-detail-table">' +
+            '<thead><tr><th style="width:26%">变量名</th><th style="width:40%">变量值</th><th style="width:34%">变量说明</th></tr></thead>' +
+            '<tbody>' +
+              envItems.map(function (e) {
+                return '<tr>' +
+                  '<td class="mono">' + escText(e.name) + '</td>' +
+                  '<td class="mono">' + escText(e.value == null ? '' : e.value) + '</td>' +
+                  '<td>' + escText(e.description || '-') + '</td>' +
+                '</tr>';
+              }).join('') +
+            '</tbody>' +
+          '</table>' +
+        '</div>';
+      }
       html += '<tr style="border-bottom:1px solid var(--border)">' +
         '<td style="padding:10px 8px;cursor:pointer" data-action="toggle-detail" data-client-id="' + escText(c.clientId) + '" data-type="' + escText(c.type) + '">' +
           '<span class="expand-arrow">▶</span> <span style="font-weight:500">' + escText(c.name) + '</span>' +
@@ -547,7 +609,7 @@
       '</tr>' +
       '<tr class="detail-row" style="display:none">' +
         '<td colspan="7" style="padding:0;background:var(--bg-hover, #f8f9fa)">' +
-          '<table class="detail-table" style="width:100%">' + detailRows + '</table>' +
+          '<table class="detail-table" style="width:100%">' + detailRows + '</table>' + envBlock +
         '</td>' +
       '</tr>';
     });
@@ -616,6 +678,72 @@
     }
   }
 
+  /* ---------- 环境变量表格：变量名 / 变量值 / 变量说明（说明可空）
+     —— 存储侧为 JSON 数组 [{name,value,description}]（clients.client_env），编辑侧按行编辑 */
+  function envRowHtml(item) {
+    var it = item || {};
+    return '<tr>' +
+      '<td><input type="text" class="env-name mono" placeholder="KEY" value="' + escText(it.name || '') + '" /></td>' +
+      '<td><input type="text" class="env-value mono" placeholder="VALUE" value="' + escText(it.value == null ? '' : it.value) + '" /></td>' +
+      '<td><input type="text" class="env-desc" placeholder="（可空）" value="' + escText(it.description || '') + '" /></td>' +
+      '<td><button type="button" class="env-del" title="删除该行" onclick="removeEnvRow(this)">✕</button></td>' +
+    '</tr>';
+  }
+
+  function renderEnvRows(env) {
+    var tbody = document.getElementById('envRows');
+    var items = Array.isArray(env) ? env : [];
+    tbody.innerHTML = items.map(envRowHtml).join('');
+    updateEnvEmpty();
+  }
+
+  function addEnvRow() {
+    document.getElementById('envRows').insertAdjacentHTML('beforeend', envRowHtml(null));
+    updateEnvEmpty();
+    var rows = document.querySelectorAll('#envRows tr');
+    if (rows.length) {
+      var input = rows[rows.length - 1].querySelector('input');
+      if (input) input.focus();
+    }
+  }
+
+  function removeEnvRow(btn) {
+    var tr = btn && btn.closest ? btn.closest('tr') : null;
+    if (tr) tr.remove();
+    updateEnvEmpty();
+  }
+
+  function updateEnvEmpty() {
+    var tbody = document.getElementById('envRows');
+    var empty = document.getElementById('envEmpty');
+    var has = tbody.querySelector('tr') !== null;
+    if (empty) empty.style.display = has ? 'none' : 'block';
+  }
+
+  /* 从表格读取环境变量：空行忽略、变量名必填且不含 '='、不允许重名；说明去空格后可为空串 */
+  function collectEnv() {
+    var out = [];
+    var seen = {};
+    var rows = document.querySelectorAll('#envRows tr');
+    for (var i = 0; i < rows.length; i++) {
+      var nameEl = rows[i].querySelector('.env-name');
+      var valueEl = rows[i].querySelector('.env-value');
+      var descEl = rows[i].querySelector('.env-desc');
+      var name = (nameEl.value || '').trim();
+      var value = valueEl.value || '';
+      var description = (descEl.value || '').trim();
+      if (!name) {
+        if (!value && !description) continue;   // 整行全空：视为未填写，忽略
+        throw new Error('第 ' + (i + 1) + ' 行环境变量缺少变量名');
+      }
+      if (name.indexOf('=') >= 0) throw new Error('环境变量名不能包含 "="：' + name);
+      if (seen[name]) throw new Error('环境变量名重复：' + name);
+      seen[name] = true;
+      out.push({ name: name, value: value, description: description });
+    }
+    return out;
+  }
+
   /* 新建 Client：命令 / 二进制路径均为空 */
   function openEditor() {
     isNewClient = true;
@@ -625,6 +753,7 @@
     editorTitle.textContent = '新建 Client';
     document.getElementById('clientName').value = '';
     document.getElementById('clientDesc').value = '';
+    renderEnvRows([]);   // 新建：环境变量表为空，点「+ 新增」逐行添加
     // 命令置空
     document.getElementById('promptCommand').value = '';
     // 参数模板置空
@@ -665,6 +794,8 @@
     /* 名称 / 描述 */
     document.getElementById('clientName').value = c.name || '';
     document.getElementById('clientDesc').value = c.description || '';
+    /* Client 级环境变量（数组 → 表格行） */
+    renderEnvRows(c.clientEnv);
 
     /* prompt 专用：command / argsTemplate / inputMode */
     document.getElementById('promptCommand').value = c.command || '';
@@ -692,25 +823,27 @@
     listView.classList.add('active');
   }
 
-  function saveClient() {
-    // 简易校验
+  /* 收集编辑界面当前配置（保存与测试共用：都以界面上实时填写的值为准，含未保存的环境变量行） */
+  function collectClientPayload(requireName) {
     var name = document.getElementById('clientName').value.trim();
-    if (!name) { alert('请填写名称'); return; }
-    if (name.length > 512) { alert('名称长度不能超过 512 字符'); return; }   // R6-G3：proposal-01:78 —— name ≤ 512 字符（后端同样校验）
+    if (requireName) {
+      if (!name) throw new Error('请填写名称');
+      if (name.length > 512) throw new Error('名称长度不能超过 512 字符');   // R6-G3：proposal-01:78 —— name ≤ 512 字符（后端同样校验）
+    }
     var type = document.querySelector('input[name="clientType"]:checked').value;
     if (type === 'prompt' && !document.getElementById('promptCommand').value.trim()) {
-      alert('请填写命令'); return;
+      throw new Error('请填写命令');
     }
     if (type !== 'prompt') {
-      var binId = { bash: 'bashPath', python: 'pythonPath', powershell: 'psPath' }[type];
-      if (!document.getElementById(binId).value.trim()) { alert('请填写二进制路径'); return; }
+      var binId0 = { bash: 'bashPath', python: 'pythonPath', powershell: 'psPath' }[type];
+      if (!document.getElementById(binId0).value.trim()) throw new Error('请填写二进制路径');
     }
 
     var binVal = { bash: 'bashPath', python: 'pythonPath', powershell: 'psPath' }[type];
     var exitCodes = document.getElementById('promptExitCode').value.split(',')
       .map(function (s) { return parseInt(s.trim(), 10); })
       .filter(function (n) { return !isNaN(n); });
-    var payload = {
+    return {
       name: name,
       description: document.getElementById('clientDesc').value || null,
       type: type,
@@ -720,8 +853,18 @@
       outputMode: type === 'prompt' ? (document.getElementById('promptOutputMode').value || 'text') : null,
       outputJsonPath: type === 'prompt' ? (document.getElementById('promptJsonPath').value || null) : null,
       exitCodeSuccess: exitCodes.length ? exitCodes : [0],
-      binaryPath: type === 'prompt' ? null : document.getElementById(binVal).value
+      binaryPath: type === 'prompt' ? null : document.getElementById(binVal).value,
+      clientEnv: collectEnv()
     };
+  }
+
+  function saveClient() {
+    var payload;
+    try {
+      payload = collectClientPayload(true);
+    } catch (err) {
+      alert(err.message); return;
+    }
 
     // 新建 → POST /api/clients；编辑 → PUT /api/clients/{clientId}（crud-01 3.1.4 / 3.1.5）
     var p = isNewClient
@@ -741,6 +884,7 @@
     if (!src) return;
     var copy = Object.assign({}, src, {
       clientId: __uid32(), name: src.name + '_copy',
+      clientEnv: JSON.parse(JSON.stringify(src.clientEnv || [])),   // 深拷贝，避免与原数组共享引用
       createdAtMs: String(Date.now()), updatedAtMs: String(Date.now())
     });
     mockFetch('/api/clients', { method: 'POST', body: JSON.stringify(copy) }).then(function (res) {
@@ -781,6 +925,13 @@
     // 显示对应配置
     var target = document.getElementById('config-' + type);
     if (target) target.classList.add('active');
+
+    // 类型相关提示（位于环境变量下方）：只显示当前类型的一条
+    document.querySelectorAll('.type-info').forEach(function (el) {
+      el.classList.remove('active');
+    });
+    var info = document.getElementById('info-' + type);
+    if (info) info.classList.add('active');
 
     // 更新测试按钮文案
     var testBtn = document.getElementById('testBtn');
@@ -833,7 +984,16 @@
     }
     result.className = 'test-result';
     result.textContent = '测试中...';
-    mockFetch('/api/clients/' + cid + '/test', { method: 'POST' }).then(function (r) {
+    // 以界面实时配置为准（含新增但未保存的环境变量行）：POST body 覆盖库中快照
+    var payload;
+    try {
+      payload = collectClientPayload(false);
+    } catch (err) {
+      result.className = 'test-result show fail';
+      result.textContent = '✗ ' + err.message;
+      return;
+    }
+    mockFetch('/api/clients/' + cid + '/test', { method: 'POST', body: JSON.stringify(payload) }).then(function (r) {
       if (r && r.success) {
         result.className = 'test-result show ok';
         result.textContent = '✓ 命令可用（exitCode=' + r.exitCode + '，' + r.durationMs + 'ms）';

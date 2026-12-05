@@ -6,11 +6,12 @@ use serde_json::{json, Value};
 
 
 pub fn step_json(row: &Row) -> Value {
-    let m = q_map(row, &["record_id", "run_id", "step_id", "activation_seq", "retry_seq", "op_id", "op_version", "op_name", "client_id", "source", "status", "inputs", "body_snapshot", "workspace", "outputs", "raw_output", "exit_code", "error", "timeout_ms", "timed_out", "not_before_ms", "created_at_ms", "started_at_ms", "finished_at_ms", "duration_ms"]);
+    let m = q_map(row, &["record_id", "run_id", "step_id", "activation_seq", "retry_seq", "op_id", "op_version", "op_name", "client_id", "client_name", "source", "status", "inputs", "body_snapshot", "workspace", "outputs", "raw_output", "exit_code", "error", "timeout_ms", "timed_out", "not_before_ms", "created_at_ms", "started_at_ms", "finished_at_ms", "duration_ms"]);
     json!({
         "recordId": m["record_id"], "runId": m["run_id"], "stepId": m["step_id"],
         "activationSeq": m["activation_seq"], "retrySeq": m["retry_seq"],
-        "opId": m["op_id"], "opVersion": m["op_version"], "opName": m["op_name"], "clientId": m["client_id"],
+        "opId": m["op_id"], "opVersion": m["op_version"], "opName": m["op_name"],
+        "clientId": m["client_id"], "clientName": m["client_name"],
         "source": m["source"], "status": m["status"],
         "inputs": m["inputs"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(json!({})),
         "bodySnapshot": m["body_snapshot"], "workspace": m["workspace"],
@@ -93,11 +94,15 @@ pub fn insert_step(conn: &Connection, run_id: &str, step_id: &str, activation: i
     let record_id = uuid32();
     let body = op["content"].as_str().unwrap_or("");
     let timeout_ms = op["timeoutSeconds"].as_i64().unwrap_or(60) * 1000;
+    // Client 名称快照：落库时按 client_id 查一次并固化，之后 Client 改名/删除都不影响历史展示
+    let client_name: Option<String> = client_id.and_then(|id| {
+        conn.query_row("SELECT name FROM clients WHERE client_id=?1", params![id], |r| r.get::<_, String>(0)).ok()
+    });
     conn.execute(
-        "INSERT INTO step_records(record_id,run_id,step_id,activation_seq,retry_seq,op_id,op_version,op_name,client_id,source,status,inputs,body_snapshot,workspace,timeout_ms,timed_out,created_at_ms)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,0,?16)",
+        "INSERT INTO step_records(record_id,run_id,step_id,activation_seq,retry_seq,op_id,op_version,op_name,client_id,client_name,source,status,inputs,body_snapshot,workspace,timeout_ms,timed_out,created_at_ms)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,0,?17)",
         params![record_id, run_id, step_id, activation, retry, stx(&op["opId"]), op["version"].as_i64().unwrap_or(1),
-                stx(&op["name"]), client_id, source, status, serde_json::to_string(inputs).unwrap(), body, workspace, timeout_ms, created],
+                stx(&op["name"]), client_id, client_name, source, status, serde_json::to_string(inputs).unwrap(), body, workspace, timeout_ms, created],
     ).unwrap();
     let _ = node;
     record_id

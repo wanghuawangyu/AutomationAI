@@ -8,7 +8,7 @@ import pytest
 import yaml as pyyaml
 
 from conftest import (FIXTURES, api_request, import_yaml, rows_text, wait_for, BASH_PATH, PY_PATH, PS_PATH,
-                      setup_export_dir, col_values, seed_prompt_client)
+                      setup_export_dir, col_values, seed_prompt_client, create_op, wait_terminal)
 
 TIME_RE = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$')
 
@@ -260,3 +260,110 @@ def test_tc_c2_client_list(page, server, ctx):
     wait_for(lambda: page.locator('.detail-row:visible').count() == 1, desc='expand one')
     page.locator('#clientList tbody tr', has_text='claude-deploy').first.locator('td').first.click()
     wait_for(lambda: page.locator('.detail-row:visible').count() == 1, desc='exclusive expand')
+
+# ============ TC-C3 Client 级环境变量（client_env，JSON 数组，元素含 description）============
+# 覆盖：API 往返（建/改/校验/重名/说明字段）、导出 YAML、UI 编辑器表格回显与新增、测试命令以实时配置为准、执行注入 + 入参覆盖
+def test_tc_c3_client_env(page, server, ctx):
+    env = [{'name': 'TC_ENV_A', 'value': 'alpha-1', 'description': '第一个变量'},
+           {'name': 'TC_ENV_B', 'value': 'beta-2', 'description': ''}]
+    base = {'name': 'tc_env_bash', 'type': 'bash', 'binaryPath': BASH_PATH,
+            'exitCodeSuccess': [0], 'clientEnv': env}
+
+    # 1. 新建：clientEnv 数组原样返回（顺序保持，description 原样）
+    st, c = ctx.api('/api/clients', 'POST', base)
+    assert st == 200, (st, c)
+    assert c['clientEnv'] == env, c.get('clientEnv')
+
+    # 2. 更新：整体替换为单项数组（改值 + 删键 + 说明可空）
+    upd = dict(base, clientEnv=[{'name': 'TC_ENV_A', 'value': 'alpha-9'}])
+    st, c2 = ctx.api('/api/clients/%s' % c['clientId'], 'PUT', upd)
+    assert st == 200 and c2['clientEnv'] == [{'name': 'TC_ENV_A', 'value': 'alpha-9', 'description': ''}], (st, c2)
+
+    # 3. 校验：非数组 / value 非字符串 / 缺 value / 名含 '=' / 重名 / description 非字符串 → 400 VALIDATION_ERROR
+    bad_envs = [
+        {'X': '1'},
+        [{'name': 'X', 'value': 1}],
+        [{'name': 'X'}],
+        [{'name': 'A=B', 'value': 'c'}],
+        [{'name': 'X', 'value': 'a'}, {'name': 'X', 'value': 'b'}],
+        [{'name': 'X', 'value': 'a', 'description': 3}],
+    ]
+    for bad_env in bad_envs:
+        st, r = ctx.api('/api/clients', 'POST', dict(base, name='tc_env_bad', clientEnv=bad_env))
+        assert st == 400 and (r.get('error') or {}).get('code') == 'VALIDATION_ERROR', (bad_env, st, r)
+
+    # 4. 导出 YAML 带 clientEnv（数组形态，说明字段一并导出）
+    st, exp = ctx.api('/api/clients/%s/export' % c['clientId'], 'POST', {})
+    assert st == 200 and 'TC_ENV_A' in exp['yaml'] and 'alpha-9' in exp['yaml'], exp
+
+    # 5. 测试命令以请求体实时配置为准：非法 live clientEnv → 400；合法 live clientEnv → 200
+    st, r = ctx.api('/api/clients/%s/test' % c['clientId'], 'POST',
+                    {'clientEnv': [{'name': 'BAD=NAME', 'value': 'x'}]})
+    assert st == 400 and (r.get('error') or {}).get('code') == 'VALIDATION_ERROR', (st, r)
+    st, r = ctx.api('/api/clients/%s/test' % c['clientId'], 'POST',
+                    {'clientEnv': [{'name': 'TC_ENV_NEW', 'value': 'unsaved', 'description': '未保存'}]})
+    assert st == 200 and r.get('success') is True, (st, r)
+    # 未保存的行不进库
+    st, c_after_test = ctx.api('/api/clients/%s' % c['clientId'], 'GET')
+    assert st == 200 and c_after_test['clientEnv'] == [{'name': 'TC_ENV_A', 'value': 'alpha-9', 'description': ''}], c_after_test
+
+    # 6. UI：编辑器以表格回显（变量名 / 变量值 / 变量说明）
+    page.goto(server.url('client.html'))
+    wait_for(lambda: page.locator('#clientList tbody tr', has_text='tc_env_bash').count() > 0, desc='client row')
+    page.locator('#clientList tbody tr', has_text='tc_env_bash').first.locator('button[data-action="edit"]').click()
+    wait_for(lambda: page.locator('#envRows tr').count() > 0, desc='env rows')
+    assert page.locator('#envRows .env-name').input_value() == 'TC_ENV_A'
+    assert page.locator('#envRows .env-value').input_value() == 'alpha-9'
+    assert page.locator('#envRows .env-desc').input_value() == ''
+
+    # 6.1 UI 新增一行（未保存）→ 点「测试命令」：实时配置生效，测试成功；库中仍无该行
+    page.click('#envAddBtn')
+    wait_for(lambda: page.locator('#envRows tr').count() == 2, desc='env row added')
+    page.locator('#envRows tr').nth(1).locator('.env-name').fill('TC_ENV_UI')
+    page.locator('#envRows tr').nth(1).locator('.env-value').fill('ui-live')
+    page.locator('#envRows tr').nth(1).locator('.env-desc').fill('界面新增未保存')
+    page.click('#testBtn')
+    wait_for(lambda: page.locator('#testModal').is_visible(), desc='test modal')
+    page.click('button:has-text("运行测试")')
+    wait_for(lambda: '✓' in page.locator('#testResult').inner_text(), desc='test ok with live env', timeout=15000)
+    page.click('#testModal button:has-text("关闭")')
+    st, c_live = ctx.api('/api/clients/%s' % c['clientId'], 'GET')
+    assert st == 200 and len(c_live['clientEnv']) == 1, c_live.get('clientEnv')
+
+    # 6.2 UI 保存：两行（含说明）→ 数组顺序保持，说明落库
+    assert page.locator('#envRows tr').count() == 2, 'editor keeps live rows before save'
+    page.click('button:has-text("保存")')
+    wait_for(lambda: not page.locator('#envRows tr').nth(1).is_visible(), desc='editor closed', timeout=5000)
+    st, c3 = ctx.api('/api/clients/%s' % c['clientId'], 'GET')
+    assert st == 200 and c3['clientEnv'] == [
+        {'name': 'TC_ENV_A', 'value': 'alpha-9', 'description': ''},
+        {'name': 'TC_ENV_UI', 'value': 'ui-live', 'description': '界面新增未保存'},
+    ], c3.get('clientEnv')
+
+    # 6.3 列表详情：底部以表格展示环境变量（一行一对，含说明）
+    page.locator('#clientList tbody tr', has_text='tc_env_bash').first.locator('td').first.click()
+    wait_for(lambda: page.locator('.detail-row:visible .env-detail-table tbody tr').count() == 2, desc='detail env table')
+    detail_txt = page.locator('.detail-row:visible .env-detail').inner_text()
+    assert 'TC_ENV_A' in detail_txt and 'alpha-9' in detail_txt, detail_txt
+    assert 'TC_ENV_UI' in detail_txt and '界面新增未保存' in detail_txt, detail_txt
+
+    # 7. 执行注入：bash 读到 clientEnv；已删除的键为空
+    op = create_op(ctx, 'tc_env_op', 'bash', 'echo "A=$TC_ENV_A B=$TC_ENV_B"', timeout_seconds=20)
+    st, run = ctx.api('/api/ops/%s/execute' % op['opId'], 'POST',
+                      {'clientId': c['clientId'], 'inputs': {}, 'workspace': '/path/to/workspace'})
+    assert st == 200, (st, run)
+    body = wait_terminal(page.context, server.base, run['runId'])
+    assert body['status'] == 'success', body
+    raw = body['steps'][-1]['rawOutput'] or ''
+    assert 'A=alpha-9' in raw, raw
+    assert 'B=' in raw and 'B=beta-2' not in raw, raw
+
+    # 8. 入参优先：同名入参覆盖 clientEnv
+    st, run2 = ctx.api('/api/ops/%s/execute' % op['opId'], 'POST',
+                       {'clientId': c['clientId'], 'inputs': {'TC_ENV_A': 'from-input'},
+                        'workspace': '/path/to/workspace'})
+    assert st == 200, (st, run2)
+    body2 = wait_terminal(page.context, server.base, run2['runId'])
+    assert body2['status'] == 'success', body2
+    raw2 = body2['steps'][-1]['rawOutput'] or ''
+    assert 'A=from-input' in raw2, raw2

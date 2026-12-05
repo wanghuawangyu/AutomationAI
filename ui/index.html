@@ -287,6 +287,7 @@
         <div class="info-item"><div class="info-k">状态</div><div class="info-v" id="opInfoStatus"><span class="badge badge-success">✓ 成功</span></div></div>
         <div class="info-item"><div class="info-k">耗时</div><div class="info-v" id="opInfoDuration">12.3s</div></div>
         <div class="info-item"><div class="info-k">工作区</div><div class="info-v mono" id="opInfoWorkspace">/path/to/workspace</div></div>
+        <div class="info-item"><div class="info-k">客户端</div><div class="info-v" id="opInfoClient">—</div></div>
         <div class="info-item"><div class="info-k">触发</div><div class="info-v" id="opInfoTrigger">虚拟 Job / 单次执行</div></div>
       </div>
 
@@ -963,6 +964,8 @@
     if (st) st.innerHTML = '<span style="color:var(--text-dim)">—</span>';
     var dur = document.getElementById('opInfoDuration');
     if (dur) dur.textContent = '—';
+    var cli = document.getElementById('opInfoClient');
+    if (cli) cli.textContent = '—';
     var body = document.getElementById('opBodyBlock');
     if (body) body.textContent = '—';
     var out = document.getElementById('opOutputBlock');
@@ -1043,6 +1046,7 @@
           status: h.status, statusBadge: badge, durationText: d,
           error: h.error || '', output: h.rawOutput || '',
           exitCode: h.exitCode == null ? '' : String(h.exitCode),
+          clientText: h.clientName ? h.clientName + '（快照）' : (h.clientId || '—'),
           inputs: h.inputs || {}, outputs: h.outputs || {},
           label: '第 ' + h.retrySeq + ' 次 · (a' + h.activationSeq + '/r' + h.retrySeq + ') · ' + d
         };
@@ -1126,6 +1130,8 @@
     // N13：改按 id 定位（原按 .info-v 序号取第 3/4 项；新增「当前版本」常驻行后序号漂移，会把状态写进错误元素）
     document.getElementById('opInfoStatus').innerHTML = h.statusBadge;
     document.getElementById('opInfoDuration').textContent = h.durationText;
+    var cliEl = document.getElementById('opInfoClient');
+    if (cliEl) cliEl.textContent = h.clientText || '—';
     var outputBlocks = document.querySelectorAll('#view-op-detail .pre-block');
     if (h.status === 'failed' || h.status === 'timeout') {
       outputBlocks[1].textContent = h.error;

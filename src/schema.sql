@@ -1,4 +1,4 @@
--- AI 自动化 —— SQLite 建表脚本（对应 docs/cli非交互式/schema.sql；差异：workflow_nodes.client_id 允许 NULL，
+-- AI 自动化 —— SQLite 建表脚本（对应 docs/202610/20261014-2008_设计CLI工作流编排器/schema.sql；差异：workflow_nodes.client_id 允许 NULL，
 -- 以支持导入自足包在未绑定 Client 时的默认排布场景；其余结构一致）
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS clients (
     output_json_path TEXT,
     exit_code_success TEXT,
     binary_path     TEXT,
+    -- 该 Client 执行时注入的环境变量：JSON 数组文本，元素 {"name":"K","value":"V"}；空数组 '[]' 表示不配置
+    client_env      TEXT NOT NULL DEFAULT '[]',
     created_at_ms   TEXT NOT NULL,
     updated_at_ms   TEXT NOT NULL
 );
@@ -129,6 +131,8 @@ CREATE TABLE IF NOT EXISTS step_records (
     op_version      INTEGER NOT NULL,
     op_name         TEXT NOT NULL,
     client_id       TEXT,
+    -- Client 名称快照：执行当时该 Client 的 name，供运行历史展示（Client 改名/删除后仍显示原名）
+    client_name     TEXT,
     source          TEXT NOT NULL DEFAULT 'job' CHECK (source IN ('job','step')),
     status          TEXT NOT NULL DEFAULT 'waiting'
                     CHECK (status IN ('waiting','running','success','failed','timeout','cancelled')),
@@ -190,7 +194,9 @@ CREATE TABLE IF NOT EXISTS run_node_state (
     activation_seq    INTEGER NOT NULL DEFAULT 1,
     pending_in_edges  INTEGER NOT NULL,
     activated_in_edges INTEGER NOT NULL DEFAULT 0,
-    status            TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','done','skipped')),
+    -- status: pending=待激活 / running=执行中 / done=已完成 / skipped=显式跳过（条件不满足等待） / dropped=被丢弃
+    -- dropped：全部入边均为 dropped 时节点不参与执行，与 skipped（节点自身被判跳过）区分
+    status            TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','done','skipped','dropped')),
     updated_at_ms     TEXT NOT NULL,
     PRIMARY KEY (run_id, workflow_node_id),
     FOREIGN KEY (run_id) REFERENCES job_runs(run_id) ON DELETE CASCADE

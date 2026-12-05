@@ -151,6 +151,14 @@ pub async fn execute(
         }
     };
 
+    // 注入 Client 级环境变量（定义期配置，四类通用；元素 {name, value}）；同名时以本次入参为准（先注入，后由入参覆盖）
+    if let Some(arr) = client["clientEnv"].as_array() {
+        for e in arr {
+            let name = e.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if name.is_empty() { continue; }
+            cmd.env(name, e.get("value").and_then(|v| v.as_str()).unwrap_or(""));
+        }
+    }
     // 注入执行上下文：入参以用户定义名为环境变量注入（bash/python/powershell/prompt 通用）
     if let Some(obj) = inputs.as_object() {
         for (k, v) in obj {
@@ -159,6 +167,8 @@ pub async fn execute(
     }
     cmd.env("W_AI_AUTO_RUN_ID", exec_id.as_str());
     cmd.env("W_AI_AUTO_OP_NAME", op["name"].as_str().unwrap_or(""));
+    // 编码强制：python 的 stdout 编码必须为 UTF-8（clientEnv/入参 同名时不允许覆盖，否则中文出参乱码）
+    if ctype == "python" { cmd.env("PYTHONIOENCODING", "utf-8"); }
     cmd.current_dir(&ws_abs);
 
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
