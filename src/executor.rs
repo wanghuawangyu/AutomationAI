@@ -253,16 +253,16 @@ pub async fn execute(
         Ok(Ok(out)) => {
             // 包装脚本自身的 stdout 只承载 OUTPUT_ARGS 协议行；用户/CLI stdout 在结果文件里
             let wrapper_stdout = String::from_utf8_lossy(&out.stdout).to_string();
-            let raw_output = tokio::fs::read_to_string(&stdout_file).await.unwrap_or_default();
+            let cli_stdout = tokio::fs::read_to_string(&stdout_file).await.unwrap_or_default();
             let err_text = tokio::fs::read_to_string(&stderr_file).await.unwrap_or_default();
             let rc_from_file: Option<i64> = tokio::fs::read_to_string(&rc_file).await.ok()
                 .and_then(|s| s.trim().parse::<i64>().ok());
-            // prompt 类出参由主线程从 CLI stdout（stdout_file）按 outputMode/jsonPath 解析，
-            // outputs.json（AI 写出）优先；脚本类从包装脚本 stdout 的 OUTPUT_ARGS 行解析
-            let outputs = if prompt_mode {
-                parse_prompt_outputs(client, op, &raw_output, &outputs_file)
+            // prompt 类：outputs = 声明出参的 K/V（JSON 对象）；rawOutput = stdout 按 jsonPath 的解析值，
+            // 解析不到才回退 CLI 原始 stdout。脚本类：outputs 来自 OUTPUT_ARGS，rawOutput = 脚本 stdout 全文。
+            let (outputs, raw_output) = if prompt_mode {
+                parse_prompt_result(client, op, &cli_stdout, &outputs_file)
             } else {
-                parse_outputs(&wrapper_stdout)
+                (parse_outputs(&wrapper_stdout), cli_stdout)
             };
             // 退出码统一取 rc_file（prompt 类由 run.prompt 写 CLI 的退出码）
             let code = rc_from_file.or_else(|| out.status.code().map(|c| c as i64));
@@ -367,25 +367,18 @@ fn resolve_json_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
     Some(cur)
 }
 
-/// prompt 类出参解析（crud-01 5.5）：按 outputMode/outputJsonPath 从 CLI stdout 解析 + outputs_file 优先级。
-/// 步骤 1（stdout 解析）：json=整体解析后按 jsonPath 提取；jsonl=逐行解析提取为数组；提取失败兜底 stdout 原文；text/未配置=null。
-/// 步骤 2（outputs_file 权威）：OP 声明了 outputs → 文件存在时按出参名取值（缺失键回退 stdout 解析值），文件缺失时出参全空（设计口径）。
-/// 未声明 outputs → 取 stdout 按 outputMode/jsonPath 的解析值（outputs_file 不参与）。
-fn parse_prompt_outputs(client: &Value, op: &Value, stdout: &str, outputs_file: &PathBuf) -> Value {
+/// prompt 类结果解析（crud-01 §5.5）：返回 `(outputs, raw_output)`。
+/// - outputs：出参 K/V JSON 对象。声明了 outputs → `outputs_file` 权威（缺失键回退解析值，文件缺失全空）；未声明 → `{}`。
+/// - raw_output：stdout 按 `outputMode`/`outputJsonPath` 的解析值（字符串直取，对象/数组序列化）；
+///   只有解析不到（非合法 JSON / 路径未命中 / text 或未配置）才回退 CLI 原始 stdout。
+fn parse_prompt_result(client: &Value, op: &Value, stdout: &str, outputs_file: &PathBuf) -> (Value, String) {
     let mode = client["outputMode"].as_str().unwrap_or("");
     let path = client["outputJsonPath"].as_str().unwrap_or("");
 
-    // 步骤 1：stdout 解析结果
-    let stdout_res: Value = match mode {
-        "json" => {
-            match serde_json::from_str::<Value>(stdout.trim()) {
-                Ok(root) => match resolve_json_path(&root, path) {
-                    Some(node) => node.clone(),
-                    None => json!(stdout),   // 路径不存在 → stdout 原文兜底
-                },
-                Err(_) => if stdout.trim().is_empty() { json!(null) } else { json!(stdout) },
-            }
-        }
+    // 步骤 1：stdout 按 outputMode/jsonPath 解析；None 表示没解析到 → rawOutput 回退 stdout 原文
+    let parsed: Option<Value> = match mode {
+        "json" => serde_json::from_str::<Value>(stdout.trim()).ok()
+            .and_then(|root| resolve_json_path(&root, path).cloned()),
         "jsonl" => {
             let mut arr = Vec::new();
             for line in stdout.lines() {
@@ -396,36 +389,38 @@ fn parse_prompt_outputs(client: &Value, op: &Value, stdout: &str, outputs_file: 
                     Err(_) => arr.push(json!(line)),
                 }
             }
-            if arr.is_empty() { json!(null) } else { json!(arr) }
+            if arr.is_empty() { None } else { Some(Value::Array(arr)) }
         }
-        _ => json!(null),
+        _ => None,
+    };
+    let structured = matches!(mode, "json" | "jsonl");
+
+    let raw_output = match &parsed {
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => serde_json::to_string(v).unwrap_or_default(),
+        None => stdout.to_string(),
     };
 
-    // 步骤 2：outputs_file（可选，AI 写出的出参结果 JSON）
-    let file_res: Option<Value> = std::fs::read_to_string(outputs_file).ok()
-        .and_then(|s| serde_json::from_str::<Value>(s.trim()).ok());
-
-    // OP 声明了出参 → 5.5 优先级：outputs_file 权威，缺失键回退 stdout 解析值，文件缺失出参全空
+    // 步骤 2：outputs = 声明出参的 K/V
     let declared: Vec<String> = op["outputs"].as_array().map(|a| {
         a.iter().filter_map(|o| o["name"].as_str().map(String::from)).collect()
     }).unwrap_or_default();
-    if !declared.is_empty() {
-        let mut map = serde_json::Map::new();
-        for name in &declared {
-            let v = match &file_res {
-                Some(f) => f.get(name).cloned().unwrap_or_else(|| {
-                    if stdout_res.is_null() { json!(String::new()) } else { stdout_res.clone() }
-                }),
-                None => json!(String::new()),
-            };
-            map.insert(name.clone(), v);
-        }
-        return Value::Object(map);
+    if declared.is_empty() {
+        return (json!({}), raw_output);   // 无出参定义 → 空对象；结果只在 rawOutput
     }
 
-    // 未声明出参：结果为 stdout 按 outputMode/jsonPath 解析出的值（jsonPath 命中即最终值）；
-    // outputs_file 只服务于"已声明出参"，此处不参与，避免 AI 自拟 {"result":...} 覆盖文本结果
-    stdout_res
+    let file_res: Option<Value> = std::fs::read_to_string(outputs_file).ok()
+        .and_then(|s| serde_json::from_str::<Value>(s.trim()).ok());
+    let fallback = parsed.unwrap_or_else(|| if structured { json!(stdout) } else { json!("") });
+    let mut map = serde_json::Map::new();
+    for name in &declared {
+        let v = match &file_res {
+            Some(f) => f.get(name).cloned().unwrap_or_else(|| fallback.clone()),
+            None => json!(String::new()),
+        };
+        map.insert(name.clone(), v);
+    }
+    (Value::Object(map), raw_output)
 }
 
 #[cfg(test)]

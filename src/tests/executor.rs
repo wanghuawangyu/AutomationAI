@@ -133,191 +133,207 @@ fn ut_009_path_miss_returns_none() {
     assert_eq!(resolve_json_path(&root, "$.arr.99"), None); // 下标越界 → None
 }
 
-// ---------- parse_prompt_outputs：json 模式 ----------
+// ---------- parse_prompt_result：json 模式 ----------
 
-/// json 模式路径命中时，输出值就是命中值本身，正常路径
+/// json 命中：rawOutput = jsonPath 命中值（text 字段），无出参声明时 outputs 为空对象，正常路径
 #[test]
-fn ut_010_json_hit_outputs_value_itself() {
-    let out = parse_prompt_outputs(
+fn ut_010_json_hit_raw_output_is_parsed_value() {
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("json", "$.text"),
         &op_no_outputs(),
         "{\"text\":\"hello word\"}",
         &PathBuf::new(),
     );
-    assert_eq!(out, json!("hello word"));
+    assert_eq!(outputs, json!({}));
+    assert_eq!(raw, "hello word");
 }
-/// json 模式命中对象节点时，整个对象作为 outputs，正常路径
+/// json 命中对象节点：rawOutput 为该节点的 JSON 序列化字符串，正常路径
 #[test]
-fn ut_011_json_hit_object_node() {
-    let out = parse_prompt_outputs(
+fn ut_011_json_hit_object_serialized_to_raw() {
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("json", "$.usage"),
         &op_no_outputs(),
         "{\"usage\":{\"input_tokens\":41}}",
         &PathBuf::new(),
     );
-    assert_eq!(out, json!({ "input_tokens": 41 }));
+    assert_eq!(outputs, json!({}));
+    assert_eq!(raw, "{\"input_tokens\":41}");
 }
-/// json 路径未命中时回退 stdout 原文（保留 CRLF），异常
+/// json 路径未命中：rawOutput 回退 stdout 原文（保留 CRLF），异常
 #[test]
 fn ut_012_json_miss_falls_back_to_stdout_raw() {
     let stdout = "{\"other\":\"x\"}\r\n";
-    let out = parse_prompt_outputs(
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("json", "$.text"),
         &op_no_outputs(),
         stdout,
         &PathBuf::new(),
     );
-    assert_eq!(out, json!(stdout));
+    assert_eq!(outputs, json!({}));
+    assert_eq!(raw, stdout);
 }
-/// stdout 不是合法 JSON 时回退原文，异常
+/// stdout 不是合法 JSON：rawOutput 回退原文，异常
 #[test]
 fn ut_013_json_invalid_stdout_falls_back_to_raw() {
     let stdout = "plain text output";
-    let out = parse_prompt_outputs(
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("json", "$.text"),
         &op_no_outputs(),
         stdout,
         &PathBuf::new(),
     );
-    assert_eq!(out, json!(stdout));
+    assert_eq!(outputs, json!({}));
+    assert_eq!(raw, stdout);
 }
-/// stdout 全空白时输出 null，边界
+/// stdout 全空白：解析不到，rawOutput 回退原文，边界
 #[test]
-fn ut_014_json_blank_stdout_yields_null() {
-    let out = parse_prompt_outputs(
+fn ut_014_json_blank_stdout_falls_back_to_blank_raw() {
+    let stdout = "  \r\n";
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("json", "$.text"),
         &op_no_outputs(),
-        "  \r\n",
+        stdout,
         &PathBuf::new(),
     );
-    assert_eq!(out, json!(null));
+    assert_eq!(outputs, json!({}));
+    assert_eq!(raw, stdout);
 }
 
-// ---------- parse_prompt_outputs：jsonl 模式 ----------
+// ---------- parse_prompt_result：jsonl 模式 ----------
 
-/// jsonl 模式逐行解析，各行路径值组成数组，正常路径
+/// jsonl 逐行解析：rawOutput 为各行路径值组成的 JSON 数组字符串，正常路径
 #[test]
 fn ut_015_jsonl_extracts_array_of_values() {
     let stdout = "{\"text\":\"line1\"}\n{\"text\":\"line2\"}\n";
-    let out = parse_prompt_outputs(
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("jsonl", "$.text"),
         &op_no_outputs(),
         stdout,
         &PathBuf::new(),
     );
-    assert_eq!(out, json!(["line1", "line2"]));
+    assert_eq!(outputs, json!({}));
+    assert_eq!(raw, "[\"line1\",\"line2\"]");
 }
-/// jsonl 中某行非 JSON 时该行原文入数组，异常
+/// jsonl 中某行非 JSON：该行原文入数组，异常
 #[test]
 fn ut_016_jsonl_broken_line_kept_as_raw() {
     let stdout = "{\"text\":\"ok\"}\nnot-json\n";
-    let out = parse_prompt_outputs(
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("jsonl", "$.text"),
         &op_no_outputs(),
         stdout,
         &PathBuf::new(),
     );
-    assert_eq!(out, json!(["ok", "not-json"]));
+    assert_eq!(outputs, json!({}));
+    assert_eq!(raw, "[\"ok\",\"not-json\"]");
 }
-/// jsonl 模式空输出返回 null，边界
+/// jsonl 空输出：解析不到，rawOutput 回退空原文，边界
 #[test]
-fn ut_017_jsonl_empty_output_yields_null() {
-    let out = parse_prompt_outputs(
+fn ut_017_jsonl_empty_output_falls_back_to_blank_raw() {
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("jsonl", "$.text"),
         &op_no_outputs(),
         "",
         &PathBuf::new(),
     );
-    assert_eq!(out, json!(null));
+    assert_eq!(outputs, json!({}));
+    assert_eq!(raw, "");
 }
 
-// ---------- parse_prompt_outputs：text / 未配置 ----------
+// ---------- parse_prompt_result：text / 未配置 ----------
 
-/// text 模式不做结构化解析，输出 null，正常路径
+/// text 模式不做结构化解析：rawOutput = stdout 原文，正常路径
 #[test]
-fn ut_018_text_mode_not_structured() {
-    let out = parse_prompt_outputs(
+fn ut_018_text_mode_raw_is_stdout() {
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("text", ""),
         &op_no_outputs(),
         "{\"text\":\"x\"}",
         &PathBuf::new(),
     );
-    assert_eq!(out, json!(null));
+    assert_eq!(outputs, json!({}));
+    assert_eq!(raw, "{\"text\":\"x\"}");
 }
-/// 未配置 `outputMode` 的 prompt Client 不解析，输出 null，边界
+/// 未配置 outputMode：rawOutput = stdout 原文，边界
 #[test]
-fn ut_019_no_output_mode_not_structured() {
-    let out = parse_prompt_outputs(
+fn ut_019_no_output_mode_raw_is_stdout() {
+    let (outputs, raw) = parse_prompt_result(
         &json!({ "type": "prompt" }),
         &op_no_outputs(),
         "{\"text\":\"x\"}",
         &PathBuf::new(),
     );
-    assert_eq!(out, json!(null));
+    assert_eq!(outputs, json!({}));
+    assert_eq!(raw, "{\"text\":\"x\"}");
 }
 
-// ---------- parse_prompt_outputs：outputs_file 优先级 ----------
+// ---------- parse_prompt_result：outputs_file 与声明出参 ----------
 
-/// 未声明出参时结果为 stdout 按 jsonPath 的解析值；即使 outputs_file 存在也不参与（避免 AI 自拟结果覆盖文本），正常路径
+/// 未声明出参：outputs 为空对象，rawOutput 取 jsonPath 解析值，outputs_file 不参与，正常路径
 #[test]
-fn ut_020_undeclared_outputs_use_stdout_parse() {
+fn ut_020_undeclared_outputs_ignore_file() {
     let f = temp_file("{\"text\":\"from-file\"}");
-    let out = parse_prompt_outputs(
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("json", "$.text"),
         &op_no_outputs(),
         "{\"text\":\"from-stdout\"}",
         &f,
     );
-    assert_eq!(out, json!("from-stdout"));
+    assert_eq!(outputs, json!({}));
+    assert_eq!(raw, "from-stdout");
     std::fs::remove_file(&f).ok();
 }
-/// 声明出参且文件存在时按出参名从文件取值，正常路径
+/// 声明出参且文件存在：outputs 按出参名从文件取值，正常路径
 #[test]
 fn ut_021_declared_outputs_take_from_file() {
     let f = temp_file("{\"answer\":\"A\",\"score\":9}");
-    let out = parse_prompt_outputs(
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("json", "$"),
         &op_with_outputs(&["answer", "score"]),
         "ignored",
         &f,
     );
-    assert_eq!(out, json!({ "answer": "A", "score": 9 }));
+    assert_eq!(outputs, json!({ "answer": "A", "score": 9 }));
+    assert_eq!(raw, "ignored");   // stdout 非合法 JSON → 回退原文
     std::fs::remove_file(&f).ok();
 }
-/// 文件中缺某出参键时，该键回退 stdout 解析值，异常
+/// 文件缺某出参键：该键回退 stdout 解析值，异常
 #[test]
 fn ut_022_declared_outputs_missing_key_falls_back_to_stdout_parse() {
     let f = temp_file("{\"answer\":\"A\"}");
-    let out = parse_prompt_outputs(
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("json", "$.text"),
         &op_with_outputs(&["answer", "text"]),
         "{\"text\":\"from-stdout\"}",
         &f,
     );
-    assert_eq!(out, json!({ "answer": "A", "text": "from-stdout" }));
+    assert_eq!(outputs, json!({ "answer": "A", "text": "from-stdout" }));
+    assert_eq!(raw, "from-stdout");
     std::fs::remove_file(&f).ok();
 }
-/// `outputs_file` 缺失时声明出参全部置空字符串，边界
+/// outputs_file 缺失：声明出参全部置空字符串，边界
 #[test]
 fn ut_023_declared_outputs_without_file_all_empty() {
-    let out = parse_prompt_outputs(
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("json", "$.text"),
         &op_with_outputs(&["a", "b"]),
         "{\"text\":\"x\"}",
         &PathBuf::new(),
     );
-    assert_eq!(out, json!({ "a": "", "b": "" }));
+    assert_eq!(outputs, json!({ "a": "", "b": "" }));
+    assert_eq!(raw, "x");
 }
-/// 文件缺键且 stdout 解析结果为 null（text 模式）时回退空字符串，边界
+/// 文件缺键且 text 模式无结构化解析：该键回退空字符串，边界
 #[test]
 fn ut_024_declared_outputs_fallback_null_stdout_parse_is_empty() {
     let f = temp_file("{\"answer\":\"A\"}");
-    let out = parse_prompt_outputs(
+    let (outputs, raw) = parse_prompt_result(
         &client_cfg("text", ""),
         &op_with_outputs(&["answer", "text"]),
         "raw",
         &f,
     );
-    assert_eq!(out, json!({ "answer": "A", "text": "" }));
+    assert_eq!(outputs, json!({ "answer": "A", "text": "" }));
+    assert_eq!(raw, "raw");
     std::fs::remove_file(&f).ok();
 }

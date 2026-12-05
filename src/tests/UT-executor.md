@@ -14,7 +14,7 @@
 
 ## 2. 被测范围
 
-executor 负责单次执行：落脚本文件 → 起子进程 → 收 stdout/stderr/退出码 → 按协议解析出参。本文件只覆盖纯函数层：脚本字节构造（PowerShell 中文编码防护）、JSON 路径解析、prompt 出参解析的四种模式与 `outputs_file` 优先级。异步子进程编排（超时 kill、stdin 注入）依赖真实进程与工作区，划归 `tests/ui/` 集成测试。
+executor 负责单次执行：落脚本文件 → 起子进程 → 收 stdout/stderr/退出码 → 按协议解析出参。本文件只覆盖纯函数层：脚本字节构造（PowerShell 中文编码防护）、JSON 路径解析、prompt 结果解析的四种模式（`outputs` 出参 K/V + `rawOutput` 解析值/回退）。异步子进程编排（超时 kill、stdin 注入）依赖真实进程与工作区，划归 `tests/ui/` 集成测试。
 
 ## 3. 依赖与环境
 
@@ -28,7 +28,7 @@ executor 负责单次执行：落脚本文件 → 起子进程 → 收 stdout/st
 |---|---|---|---|---|
 | I-1 | `build_script_bytes` | `fn(ctype: &str, content: &str) -> Vec<u8>` | 私有 | `ut_001` ~ `ut_003` |
 | I-2 | `resolve_json_path` | `fn(root: &Value, path: &str) -> Option<&Value>` | 私有 | `ut_004` ~ `ut_009` |
-| I-3 | `parse_prompt_outputs` | `fn(client: &Value, op: &Value, stdout: &str, outputs_file: &PathBuf) -> Value` | 私有 | `ut_010` ~ `ut_024` |
+| I-3 | `parse_prompt_result` | `fn(client: &Value, op: &Value, stdout: &str, outputs_file: &PathBuf) -> (Value, String)` | 私有 | `ut_010` ~ `ut_024` |
 
 ## 5. 用例明细
 
@@ -118,125 +118,125 @@ executor 负责单次执行：落脚本文件 → 起子进程 → 收 stdout/st
     4. 调用 `resolve_json_path(&root, "$.arr.99")`
         - 期望：`None`（下标越界）
 
-### ut_010_json_hit_outputs_value_itself
+### ut_010_json_hit_raw_output_is_parsed_value
 
-- 测试目标：json 模式路径命中时，输出值就是命中值本身，正常路径
+- 测试目标：json 模式路径命中时，`rawOutput` = 命中值；无出参声明时 `outputs` 为空对象，正常路径
 - 前置：client `{"type":"prompt","outputMode":"json","outputJsonPath":"$.text"}`，op 未声明出参
 - 步骤：
-    1. 以 stdout `{"text":"hello word"}`、空 `outputs_file` 调用 `parse_prompt_outputs`
-        - 期望：`json!("hello word")`（标量，不包对象）
+    1. 以 stdout `{"text":"hello word"}`、空 `outputs_file` 调用 `parse_prompt_result`
+        - 期望：`outputs == {}`，`raw == "hello word"`
 
-### ut_011_json_hit_object_node
+### ut_011_json_hit_object_serialized_to_raw
 
-- 测试目标：json 模式命中对象节点时，整个对象作为 outputs，正常路径
+- 测试目标：json 模式命中对象节点时，`rawOutput` 为该节点的 JSON 序列化字符串，正常路径
 - 前置：client 路径 `$.usage`
 - 步骤：
-    1. 以 stdout `{"usage":{"input_tokens":41}}` 调用 `parse_prompt_outputs`
-        - 期望：`json!({"input_tokens":41})`
+    1. 以 stdout `{"usage":{"input_tokens":41}}` 调用 `parse_prompt_result`
+        - 期望：`outputs == {}`，`raw == "{\"input_tokens\":41}"`
 
 ### ut_012_json_miss_falls_back_to_stdout_raw
 
-- 测试目标：json 路径未命中时回退 stdout 原文（保留 CRLF），异常
+- 测试目标：json 路径未命中时 `rawOutput` 回退 stdout 原文（保留 CRLF），异常
 - 前置：stdout `"{\"other\":\"x\"}\r\n"`
 - 步骤：
-    1. 以 client 路径 `$.text` 调用 `parse_prompt_outputs`
-        - 期望：`json!(stdout)`（含 `\r\n` 的原文）
+    1. 以 client 路径 `$.text` 调用 `parse_prompt_result`
+        - 期望：`outputs == {}`，`raw == stdout`（含 `\r\n` 的原文）
 
 ### ut_013_json_invalid_stdout_falls_back_to_raw
 
-- 测试目标：stdout 不是合法 JSON 时回退原文，异常
+- 测试目标：stdout 不是合法 JSON 时 `rawOutput` 回退原文，异常
 - 前置：stdout `"plain text output"`
 - 步骤：
-    1. 以 client 路径 `$.text` 调用 `parse_prompt_outputs`
-        - 期望：`json!("plain text output")`
+    1. 以 client 路径 `$.text` 调用 `parse_prompt_result`
+        - 期望：`outputs == {}`，`raw == "plain text output"`
 
-### ut_014_json_blank_stdout_yields_null
+### ut_014_json_blank_stdout_falls_back_to_blank_raw
 
-- 测试目标：stdout 全空白时输出 null，边界
+- 测试目标：stdout 全空白时解析不到，`rawOutput` 回退原文，边界
 - 前置：stdout `"  \r\n"`
 - 步骤：
-    1. 以 client 路径 `$.text` 调用 `parse_prompt_outputs`
-        - 期望：`json!(null)`
+    1. 以 client 路径 `$.text` 调用 `parse_prompt_result`
+        - 期望：`outputs == {}`，`raw == "  \r\n"`
 
 ### ut_015_jsonl_extracts_array_of_values
 
-- 测试目标：jsonl 模式逐行解析，各行路径值组成数组，正常路径
+- 测试目标：jsonl 模式逐行解析，`rawOutput` 为各行路径值组成的 JSON 数组字符串，正常路径
 - 前置：stdout `"{\"text\":\"line1\"}\n{\"text\":\"line2\"}\n"`，client 路径 `$.text`
 - 步骤：
-    1. 调用 `parse_prompt_outputs`
-        - 期望：`json!(["line1", "line2"])`
+    1. 调用 `parse_prompt_result`
+        - 期望：`outputs == {}`，`raw == "[\"line1\",\"line2\"]"`
 
 ### ut_016_jsonl_broken_line_kept_as_raw
 
 - 测试目标：jsonl 中某行非 JSON 时该行原文入数组，异常
 - 前置：stdout `"{\"text\":\"ok\"}\nnot-json\n"`
 - 步骤：
-    1. 以 client 路径 `$.text` 调用 `parse_prompt_outputs`
-        - 期望：`json!(["ok", "not-json"])`
+    1. 以 client 路径 `$.text` 调用 `parse_prompt_result`
+        - 期望：`outputs == {}`，`raw == "[\"ok\",\"not-json\"]"`
 
-### ut_017_jsonl_empty_output_yields_null
+### ut_017_jsonl_empty_output_falls_back_to_blank_raw
 
-- 测试目标：jsonl 模式空输出返回 null，边界
+- 测试目标：jsonl 模式空输出解析不到，`rawOutput` 回退空原文，边界
 - 前置：stdout `""`
 - 步骤：
-    1. 以 client 路径 `$.text` 调用 `parse_prompt_outputs`
-        - 期望：`json!(null)`
+    1. 以 client 路径 `$.text` 调用 `parse_prompt_result`
+        - 期望：`outputs == {}`，`raw == ""`
 
-### ut_018_text_mode_not_structured
+### ut_018_text_mode_raw_is_stdout
 
-- 测试目标：text 模式不做结构化解析，输出 null，正常路径
+- 测试目标：text 模式不做结构化解析，`rawOutput` = stdout 原文，正常路径
 - 前置：client `{"type":"prompt","outputMode":"text"}`，stdout `{"text":"x"}`
 - 步骤：
-    1. 调用 `parse_prompt_outputs`
-        - 期望：`json!(null)`
+    1. 调用 `parse_prompt_result`
+        - 期望：`outputs == {}`，`raw == "{\"text\":\"x\"}"`
 
-### ut_019_no_output_mode_not_structured
+### ut_019_no_output_mode_raw_is_stdout
 
-- 测试目标：未配置 `outputMode` 的 prompt Client 不解析，输出 null，边界
+- 测试目标：未配置 `outputMode` 的 prompt Client 不解析，`rawOutput` = stdout 原文，边界
 - 前置：client `{"type":"prompt"}`，stdout `{"text":"x"}`
 - 步骤：
-    1. 调用 `parse_prompt_outputs`
-        - 期望：`json!(null)`
+    1. 调用 `parse_prompt_result`
+        - 期望：`outputs == {}`，`raw == "{\"text\":\"x\"}"`
 
-### ut_020_undeclared_outputs_file_present_wins
+### ut_020_undeclared_outputs_ignore_file
 
-- 测试目标：`outputs_file` 存在时优先于 stdout，即使 op 未声明出参，正常路径
+- 测试目标：未声明出参时 `outputs` 为空对象，`rawOutput` 取 jsonPath 解析值，`outputs_file` 不参与，正常路径
 - 前置：临时文件内容 `{"text":"from-file"}`，stdout `{"text":"from-stdout"}`
 - 步骤：
-    1. 以 client 路径 `$.text`、未声明出参调用 `parse_prompt_outputs`
-        - 期望：`json!({"text":"from-file"})`（整个文件对象）
+    1. 以 client 路径 `$.text`、未声明出参调用 `parse_prompt_result`
+        - 期望：`outputs == {}`，`raw == "from-stdout"`（文件被忽略）
 
 ### ut_021_declared_outputs_take_from_file
 
 - 测试目标：声明出参且文件存在时按出参名从文件取值，正常路径
 - 前置：op 声明 `["answer","score"]`，文件 `{"answer":"A","score":9}`，client 路径 `$`
 - 步骤：
-    1. 调用 `parse_prompt_outputs`
-        - 期望：`json!({"answer":"A","score":9})`
+    1. 调用 `parse_prompt_result`
+        - 期望：`outputs == {"answer":"A","score":9}`，`raw == "ignored"`（stdout 非 JSON 回退原文）
 
 ### ut_022_declared_outputs_missing_key_falls_back_to_stdout_parse
 
 - 测试目标：文件中缺某出参键时，该键回退 stdout 解析值，异常
 - 前置：op 声明 `["answer","text"]`，文件 `{"answer":"A"}`，stdout `{"text":"from-stdout"}`
 - 步骤：
-    1. 以 client 路径 `$.text` 调用 `parse_prompt_outputs`
-        - 期望：`json!({"answer":"A","text":"from-stdout"})`
+    1. 以 client 路径 `$.text` 调用 `parse_prompt_result`
+        - 期望：`outputs == {"answer":"A","text":"from-stdout"}`，`raw == "from-stdout"`
 
 ### ut_023_declared_outputs_without_file_all_empty
 
 - 测试目标：`outputs_file` 缺失时声明出参全部置空字符串，边界
 - 前置：op 声明 `["a","b"]`，`outputs_file` 为空路径
 - 步骤：
-    1. 以 stdout `{"text":"x"}` 调用 `parse_prompt_outputs`
-        - 期望：`json!({"a":"","b":""})`
+    1. 以 stdout `{"text":"x"}` 调用 `parse_prompt_result`
+        - 期望：`outputs == {"a":"","b":""}`，`raw == "x"`
 
 ### ut_024_declared_outputs_fallback_null_stdout_parse_is_empty
 
-- 测试目标：文件缺键且 stdout 解析结果为 null（text 模式）时回退空字符串，边界
+- 测试目标：文件缺键且 text 模式无结构化解析时回退空字符串，边界
 - 前置：op 声明 `["answer","text"]`，文件 `{"answer":"A"}`，client 为 text 模式
 - 步骤：
-    1. 以 stdout `"raw"` 调用 `parse_prompt_outputs`
-        - 期望：`json!({"answer":"A","text":""})`
+    1. 以 stdout `"raw"` 调用 `parse_prompt_result`
+        - 期望：`outputs == {"answer":"A","text":""}`，`raw == "raw"`
 
 ## 6. 覆盖矩阵
 
@@ -244,10 +244,10 @@ executor 负责单次执行：落脚本文件 → 起子进程 → 收 stdout/st
 |---|---|---|---|
 | `build_script_bytes` | PS BOM/前导顺序/正文保留、空正文、非 PS 三类型 | `ut_001` ~ `ut_003` | 已覆盖 |
 | `resolve_json_path` | 顶层/嵌套/数组/根路径/裸名/四类未命中 | `ut_004` ~ `ut_009` | 已覆盖 |
-| `parse_prompt_outputs`（json） | 命中标量/对象、未命中兜底、非法 JSON、空白 | `ut_010` ~ `ut_014` | 已覆盖 |
-| `parse_prompt_outputs`（jsonl） | 数组提取、坏行兜底、空输出 | `ut_015` ~ `ut_017` | 已覆盖 |
-| `parse_prompt_outputs`（text/缺省） | 不做结构化解析 | `ut_018` ~ `ut_019` | 已覆盖 |
-| `parse_prompt_outputs`（outputs_file） | 文件优先/按名取值/缺键回退/无文件全空/null 回退 | `ut_020` ~ `ut_024` | 已覆盖 |
+| `parse_prompt_result`（json） | raw=命中标量/对象序列化、未命中兜底、非法 JSON、空白 | `ut_010` ~ `ut_014` | 已覆盖 |
+| `parse_prompt_result`（jsonl） | 数组提取、坏行兜底、空输出 | `ut_015` ~ `ut_017` | 已覆盖 |
+| `parse_prompt_result`（text/缺省） | raw=stdout 原文 | `ut_018` ~ `ut_019` | 已覆盖 |
+| `parse_prompt_result`（outputs_file） | 未声明→空对象且忽略文件/按名取值/缺键回退/无文件全空/text 回退空串 | `ut_020` ~ `ut_024` | 已覆盖 |
 
 ## 7. 未覆盖项与风险
 

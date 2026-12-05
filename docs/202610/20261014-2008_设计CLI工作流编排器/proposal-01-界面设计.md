@@ -1686,7 +1686,7 @@ interface StepRecord {
  *  =="workflow" 时填 outputs（Workflow 出参）+ durationMs，其余字段省略。 */
 interface RunResult {
   outputs: Record<string, string>;   // 出参名值对（op = 该 OP 声明的出参；workflow = Workflow 声明的出参）
-  rawOutput?: string;                // op：main / CLI 原始输出
+  rawOutput?: string;                // op：最终输出。prompt 类 = stdout 按 outputJsonPath 的解析值（解析不到才回退 CLI 原始输出）；脚本类 = 脚本 stdout 全文
   error?: string;                    // op：错误信息
   exitCode?: number;                 // op：子进程退出码
   durationMs?: number;               // 耗时（毫秒）

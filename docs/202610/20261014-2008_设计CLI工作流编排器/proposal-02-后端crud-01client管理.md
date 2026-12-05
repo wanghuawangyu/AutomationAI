@@ -511,8 +511,8 @@ pub struct ExecuteResult {
     pub activation_seq: u32,                  // 回填自 ExecuteRequest.activation_seq
     pub retry_seq:      u32,                  // 回填自 ExecuteRequest.retry_seq
     pub status:      ExecuteStatus,           // success | failed | timeout
-    pub outputs:     HashMap<String, String>, // 出参 (脚本类: 读 OUTPUT_ARGS 回传; prompt 类: 主函数解析 stdout_file/outputs_file)
-    pub raw_output:  String,                  // main/CLI 原始输出 (读 stdout_file)
+    pub outputs:     HashMap<String, String>, // 出参 K/V (脚本类: 读 OUTPUT_ARGS 回传; prompt 类: 声明出参取 outputs_file，未声明为 {})
+    pub raw_output:  String,                  // prompt 类: stdout 按 jsonPath 的解析值(解析不到才回退 CLI 原文)；脚本类: 脚本 stdout 全文
     pub error:       String,                  // 错误信息 (读 stderr_file)
     pub exit_code:   i32,                     // 用户脚本/CLI 退出码 (读 rc_file)
     pub duration_ms: u64,                     // 执行耗时
@@ -941,20 +941,22 @@ Remove-Item $innerPath -Force -ErrorAction SilentlyContinue
 | json | 解析 CLI 输出为 JSON，按 `outputJsonPath` 提取出参节点 |
 | jsonl | 逐行解析（每行一个 JSON 对象） |
 
-**prompt 类出参解析优先级（`outputs_file` 与 stdout 解析并存时的判定；Executor 主函数在脚本退出后统一执行）**：
+**prompt 类结果解析（`outputs` 与 `rawOutput` 各自的口径；Executor 主函数在脚本退出后统一执行）**：
 
-解析输入：`stdout_file`（CLI 原始输出）、`outputs_file`（AI 写出的出参结果 JSON，可选，键=出参名；见下方 final prompt 组装指令）。判定规则（按 OP 是否声明出参分流）：
+解析输入：`stdout_file`（CLI 原始输出）、`outputs_file`（AI 写出的出参结果 JSON，可选，键=出参名；见下方 final prompt 组装指令）。
 
-**A. OP 未声明 outputs（`outputs` 为空）**：最终结果 = **stdout 按 `outputMode` + `outputJsonPath` 的解析值**（jsonPath 命中即最终输出），`outputs_file` **不参与解析**（AI 自拟的 `{"result":...}` 不得覆盖）。此时 final prompt 的 meta **不包含【出参定义】【输出要求】**，不要求 AI 另写结果文件。
+**统一先行步骤（决定 `rawOutput`）**：按 `outputMode` + `outputJsonPath` 从 stdout 解析结果节点——
+- **解析命中** → `rawOutput` = **该节点的值**（字符串直取；对象/数组序列化为 JSON 字符串）。**此时不保留 CLI 原始输出**。
+- **解析不到**（stdout 非合法 JSON / jsonPath 未命中 / `text` 或未配置 `outputMode`）→ `rawOutput` = **CLI 原始 stdout 全文**（这是唯一保留原始输出的场景）。
 
-**B. OP 声明了 outputs**：
+**A. OP 未声明 outputs（`outputs` 为空）**：`outputs` = **空对象 `{}`**（没有出参 K/V）；结果只体现在 `rawOutput`（即上面的解析值，解析不到才回退原文）。`outputs_file` **不参与解析**（AI 自拟的 `{"result":...}` 不得覆盖）。此时 final prompt 的 meta **不包含【出参定义】【输出要求】**，不要求 AI 另写结果文件。
 
-1. **先解析 stdout**：`rawOutput` = `stdout_file` 全文（展示用）；按 `outputMode` + `outputJsonPath` 从 stdout 定位结果节点（`text`=整段文本；`json`/`jsonl` 按 jsonPath 提取）。
-   - **jsonPath 提取失败**（stdout 非合法 JSON / 路径不存在）→ **将 stdout 原始值作为该出参的值**（兜底：jsonPath 提取不到时，出参直接取 stdout 原文）。
-2. **再通过 outputs 解析出参（优先级高于步骤 1 的结果）**：`outputs_file` **存在** → 按出参名逐项从该 JSON 取值作为**最终出参值**（键=出参名）；某出参名在 JSON 中缺失 → 该出参值回退取步骤 1 的 stdout 解析结果（jsonPath 失败则为其兜底值 stdout 原文；无结果 → 空字符串）。
-3. **outputs 缺失（`outputs_file` 不存在）** → **认为没有出参值，所有出参值置空字符串 `""`**（此时 stdout 解析结果仅保留为 `rawOutput` 展示，不作为出参值）。
+**B. OP 声明了 outputs**：`outputs` = **出参名字 → 值的 JSON 对象**：
 
-> 一句话口径：**声明了 outputs → `outputs_file` 是出参权威（缺失键回退 stdout 解析值，jsonPath 失败回退 stdout 原文）；未声明 outputs → 直接取 stdout 的 jsonPath 解析值，`outputs_file` 不参与。**
+1. `outputs_file` **存在** → 按出参名逐项从该 JSON 取值作为**最终出参值**；某出参名在 JSON 中缺失 → 该出参值回退取上面的 stdout 解析值（jsonPath 失败则回退 stdout 原文；`text`/未配置 → 空字符串）。
+2. `outputs_file` **不存在** → **认为没有出参值，所有出参值置空字符串 `""`**（stdout 解析值仅保留在 `rawOutput`，不作为出参值）。
+
+> 一句话口径：**`outputs` 只装声明出参的 K/V（未声明就是 `{}`）；`rawOutput` 是 stdout 按 jsonPath 的解析值，解析不到才回退 CLI 原始输出。**
 
 **argsTemplate 占位符约定（prompt 类，按 inputMode 区分）**：
 
