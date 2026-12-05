@@ -1,6 +1,8 @@
-// 单次执行器（Executor，crud-01 第 5 章 简化实现）：
-// 启动可执行二进制，注入入参（环境变量 + stdin 协议），捕获 stdout/stderr/退出码，按 OUTPUT_ARGS 协议解析出参，超时按进程 kill。
-use crate::util::{b64_decode, now_ms, uuid32};
+// 单次执行器（Executor，crud-01 第 5 章）：
+// 按设计生成 main 文件 → 以固定 5 参数调用 APP 自带的包装脚本 `<runDir>/scripts/run.xxx` →
+// 入参经 stdin（INPUT_ARGS）+ W_AI_AUTO_* 环境变量注入 → 从 `.ai_auto_result-<executionId>/` 回收
+// stdout/stderr/rc，包装脚本 stdout 上的 `OUTPUT_ARGS:` 行解析为出参；超时按进程 kill。
+use crate::util::{b64_decode, b64_encode, now_ms};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -10,15 +12,25 @@ use tokio::process::Command;
 static RUN_DIR: OnceLock<PathBuf> = OnceLock::new();
 pub fn set_run_dir(p: PathBuf) { let _ = RUN_DIR.set(p); }
 
+fn run_dir() -> PathBuf { RUN_DIR.get().cloned().unwrap_or_else(|| PathBuf::from(".")) }
+
 /// 工作区归一化：盘符路径原样；POSIX 风格 `/x/y` → `<run_dir>/workspaces/x/y`（Windows 落地）
 fn normalize_workspace(w: &PathBuf) -> PathBuf {
     let s = w.to_string_lossy();
     if s.len() >= 2 && s.as_bytes()[1] == b':' {
         return w.clone();
     }
-    let root = RUN_DIR.get().cloned().unwrap_or_else(|| PathBuf::from("."));
+    let root = run_dir();
     let rel = s.trim_start_matches(|c| c == '/' || c == '\\');
     if rel.is_empty() { root.join("workspaces") } else { root.join("workspaces").join(rel) }
+}
+
+/// 执行实例标识（crud-01 §5.1）：executionId = {run_id}_{step_id}_{activation_seq}_{retry_seq}
+pub struct ExecIds<'a> {
+    pub run_id: &'a str,
+    pub step_id: &'a str,
+    pub activation: i64,
+    pub retry: i64,
 }
 
 pub struct ExecOutcome {
@@ -36,7 +48,6 @@ pub struct ExecOutcome {
 /// PYTHONIOENCODING 环境变量控制）。
 fn build_script_bytes(ctype: &str, content: &str) -> Vec<u8> {
     if ctype == "powershell" {
-        // [Console]::OutputEncoding=UTF8 使重定向 stdout 为 UTF-8；$OutputEncoding 管本进程写出的管道编码
         let prologue = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\n";
         let mut v = vec![0xEF, 0xBB, 0xBF];
         v.extend_from_slice(prologue.as_bytes());
@@ -47,44 +58,21 @@ fn build_script_bytes(ctype: &str, content: &str) -> Vec<u8> {
     }
 }
 
-/// shell 风格分词（尊重 "..." / '...'）；{{prompt}} / {{prompt-file}} 占位符按 input_mode 替换
-fn tokenize_args(tpl: &str, prompt: &str, prompt_file: &str, input_mode: &str) -> Vec<String> {
-    let mut toks = Vec::new();
-    let mut cur = String::new();
-    let mut in_q: Option<char> = None;
-    let mut chars = tpl.chars().peekable();
-    while let Some(c) = chars.next() {
-        if in_q.is_none() && c.is_whitespace() {
-            if !cur.is_empty() { toks.push(cur.clone()); cur.clear(); }
-            continue;
-        }
-        if Some(c) == in_q {
-            in_q = None;
-            continue;
-        }
-        if in_q.is_none() && (c == '"' || c == '\'') {
-            in_q = Some(c);
-            continue;
-        }
-        if c == '{' && chars.peek() == Some(&'{') {
-            chars.next();
-            let mut ph = String::new();
-            for pc in chars.by_ref() {
-                if pc == '}' { break; }
-                ph.push(pc);
-            }
-            let rep = match ph.trim() {
-                "prompt" => match input_mode { "arg" => prompt.to_string(), _ => String::new() },
-                "prompt-file" => prompt_file.to_string(),
-                _ => format!("{{{{{}}}}}", ph),
-            };
-            cur.push_str(&rep);
-            continue;
-        }
-        cur.push(c);
+/// 入参值转字符串（环境变量/stdin 协议均为文本；非字符串按 JSON 文本传递）
+fn input_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
     }
-    if !cur.is_empty() { toks.push(cur); }
-    toks
+}
+
+/// 退出码是否判定为成功（client.exitCodeSuccess，默认仅 0）
+fn exit_ok(client: &Value, code: i64) -> bool {
+    match client["exitCodeSuccess"].as_array() {
+        Some(a) if !a.is_empty() => a.iter().any(|v| v.as_i64() == Some(code)),
+        _ => code == 0,
+    }
 }
 
 pub async fn execute(
@@ -93,9 +81,10 @@ pub async fn execute(
     inputs: &Value,
     workspace: &PathBuf,
     timeout_ms: i64,
+    ids: &ExecIds<'_>,
 ) -> ExecOutcome {
     let started = now_ms();
-    let exec_id = uuid32();
+    let exec_id = format!("{}_{}_{}_{}", ids.run_id, ids.step_id, ids.activation, ids.retry);
     let op_id = op["opId"].as_str().unwrap_or("op");
     let ctype = client["type"].as_str().unwrap_or("bash");
     let content = op["content"].as_str().unwrap_or("");
@@ -111,47 +100,92 @@ pub async fn execute(
     let ws_abs = PathBuf::from(ws_str);
     let ext = match ctype { "bash" => "bash", "python" => "py", "powershell" => "ps1", _ => "prompt" };
     let main_file = ws_abs.join(format!(".main-{}-{}.{}", exec_id, op_id, ext));
-    let _ = tokio::fs::write(&main_file, &build_script_bytes(ctype, content)).await;
-    let main_path = main_file.to_string_lossy().replace('/', "\\");
-    // outputs_file（crud-01 5.5）：AI 写出的出参结果 JSON（可选协议），prompt 类注入路径供 CLI 写出；运行后清理
-    let outputs_file = ws_abs.join(format!(".outputs-{}-{}.json", exec_id, op_id));
+    // prompt 类：原始 OP.content 另存 .origin（仅主线程组装 final prompt 时用），main_file 写入组装后的 final prompt
+    let origin_file = ws_abs.join(format!(".origin-{}-{}.prompt", exec_id, op_id));
+    if prompt_mode {
+        let _ = tokio::fs::write(&origin_file, content.as_bytes()).await;
+    }
 
-    // 构造命令（bash/python/powershell/prompt 四类；prompt 的 argsTemplate 占位符按 input_mode 替换）
+    // 包装脚本目录（启动时已从二进制内嵌资源还原到 <exe 同级>/.automation/scripts）
+    let scripts_dir = crate::scripts::ensure_scripts();
+    // 运行结果目录：.ai_auto_result-<executionId>/{stdout,stderr,rc,outputs.json}，运行后清理
+    let result_dir = run_dir().join(format!(".ai_auto_result-{}", exec_id));
+    let _ = tokio::fs::create_dir_all(&result_dir).await;
+    let stdout_file = result_dir.join("stdout");
+    let stderr_file = result_dir.join("stderr");
+    let rc_file = result_dir.join("rc");
+    let outputs_file = result_dir.join("outputs.json");
+
+    if prompt_mode {
+        // final prompt = OP.content + meta 指令（主线程组装，大内容不进环境变量），写入 main_file
+        let final_prompt = build_final_prompt(content, &ws_abs, &main_file, inputs, op, &outputs_file);
+        let _ = tokio::fs::write(&main_file, final_prompt.as_bytes()).await;
+    } else {
+        let _ = tokio::fs::write(&main_file, &build_script_bytes(ctype, content)).await;
+    }
+
+    // 出参名（OP 声明顺序）
+    let out_names: Vec<String> = op["outputs"].as_array().map(|a| a.iter()
+        .filter_map(|o| o.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .collect()).unwrap_or_default();
+    let input_count = inputs.as_object().map(|o| o.len()).unwrap_or(0);
+
+    // stdin 协议（crud-01 §5.2）：每行 INPUT_ARGS: <key>: <base64(value)>；随后 OUTPUT_NAMES 行。
+    // prompt 类照常写入（协议不变），run.prompt 内部忽略不读取。
+    let mut buf = String::new();
+    if let Some(obj) = inputs.as_object() {
+        for (k, v) in obj {
+            buf.push_str(&format!("INPUT_ARGS: {}: {}\n", k, b64_encode(input_text(v).as_bytes())));
+        }
+    }
+    if !out_names.is_empty() {
+        buf.push_str(&format!("OUTPUT_NAMES: {}\n", out_names.join(",")));
+    }
+    stdin_data = Some(buf);
+
+    // 构造命令：脚本类一律经包装脚本执行（固定 5 参数）；prompt 类由主线程直启外部 CLI
     let mut cmd = match ctype {
         "bash" => {
             let mut c = Command::new(client["binaryPath"].as_str().unwrap_or("bash"));
-            c.arg(&main_file);
+            c.arg(scripts_dir.join("run.bash"))
+                .arg(&ws_abs).arg(&main_file).arg(&stdout_file).arg(&stderr_file).arg(&rc_file);
             c
         }
         "python" => {
             let mut c = Command::new(client["binaryPath"].as_str().unwrap_or("python"));
-            c.arg(&main_file);
-            // Windows 重定向 stdio 默认跟随 ANSI 代码页（GBK）→ 强制 UTF-8，中文出参/日志不乱码
+            c.arg(scripts_dir.join("run.py"))
+                .arg(&ws_abs).arg(&main_file).arg(&stdout_file).arg(&stderr_file).arg(&rc_file);
+            // Windows 重定向 stdio 默认跟随 ANSI 代码页（GBK）→ 强制 UTF-8，中文输出/出参不乱码
             c.env("PYTHONIOENCODING", "utf-8");
             c
         }
         "powershell" => {
             let mut c = Command::new(client["binaryPath"].as_str().unwrap_or("powershell"));
-            c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&main_file);
+            c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(scripts_dir.join("run.ps1"))
+                .arg(&ws_abs).arg(&main_file).arg(&stdout_file).arg(&stderr_file).arg(&rc_file);
             c
         }
         _ => {
-            // prompt：command + argsTemplate；inputMode: arg={{prompt}} 文本 / file={{prompt-file}} 路径 / stdin=经 stdin
-            let mut c = Command::new(client["command"].as_str().unwrap_or("cmd"));
-            let mode = client["inputMode"].as_str().unwrap_or("arg");
-            let tpl = client["argsTemplate"].as_str().unwrap_or("");
-            let toks = tokenize_args(tpl, content, &main_path, mode);
-            if !toks.is_empty() { c.args(toks); }
-            if mode == "stdin" { stdin_data = Some(content.to_string()); }
-            // 输出解析配置注入（crud-01 5.5，轻量）：OUTPUTS_FILE 供 AI 写出出参 JSON；MODE/JSON_PATH 供参考
-            c.env("W_AI_AUTO_OP_OUTPUTS_FILE", &outputs_file);
-            c.env("W_AI_AUTO_OP_OUTPUT_MODE", client["outputMode"].as_str().unwrap_or(""));
-            c.env("W_AI_AUTO_OP_OUTPUT_JSON_PATH", client["outputJsonPath"].as_str().unwrap_or(""));
-            c
+            // prompt：主线程已把 final prompt 写入 main_file；这里只起 run.prompt 包装脚本，由它按
+            // inputMode/argsTemplate 调外部 CLI，并把 CLI 的 stdout/stderr 落文件（结果解析仍在主线程）
+            if cfg!(windows) {
+                let shell = client["binaryPath"].as_str().filter(|s| !s.is_empty()).unwrap_or("powershell");
+                let mut c = Command::new(shell);
+                c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+                    .arg(scripts_dir.join("run.prompt.ps1"))
+                    .arg(&ws_abs).arg(&main_file).arg(&stdout_file).arg(&stderr_file).arg(&rc_file);
+                c
+            } else {
+                let mut c = Command::new("bash");
+                c.arg(scripts_dir.join("run.prompt.bash"))
+                    .arg(&ws_abs).arg(&main_file).arg(&stdout_file).arg(&stderr_file).arg(&rc_file);
+                c
+            }
         }
     };
 
-    // 注入 Client 级环境变量（定义期配置，四类通用；元素 {name, value}）；同名时以本次入参为准（先注入，后由入参覆盖）
+    // 注入 Client 级环境变量（定义期配置；元素 {name, value, description}，description 不注入）
     if let Some(arr) = client["clientEnv"].as_array() {
         for e in arr {
             let name = e.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -159,23 +193,36 @@ pub async fn execute(
             cmd.env(name, e.get("value").and_then(|v| v.as_str()).unwrap_or(""));
         }
     }
-    // 注入执行上下文：入参以用户定义名为环境变量注入（bash/python/powershell/prompt 通用）
-    if let Some(obj) = inputs.as_object() {
-        for (k, v) in obj {
-            cmd.env(k, v.as_str().unwrap_or(""));
-        }
-    }
-    cmd.env("W_AI_AUTO_RUN_ID", exec_id.as_str());
+    // 执行上下文环境变量（crud-01 §5.2）：后注入，保留名不允许被 clientEnv 覆盖
+    cmd.env("W_AI_AUTO_WORKSPACE", &ws_abs);
+    cmd.env("W_AI_AUTO_RUN_ID", ids.run_id);
+    cmd.env("W_AI_AUTO_STEP_ID", ids.step_id);
+    cmd.env("W_AI_AUTO_EXECUTION_ID", &exec_id);
     cmd.env("W_AI_AUTO_OP_NAME", op["name"].as_str().unwrap_or(""));
-    // 编码强制：python 的 stdout 编码必须为 UTF-8（clientEnv/入参 同名时不允许覆盖，否则中文出参乱码）
+    cmd.env("W_AI_AUTO_OP_VERSION", op["version"].to_string());
+    cmd.env("W_AI_AUTO_TIMEOUT_MS", timeout_ms.to_string());
+    cmd.env("W_AI_AUTO_OP_INPUT_COUNT", input_count.to_string());
+    cmd.env("W_AI_AUTO_OP_OUTPUT_COUNT", out_names.len().to_string());
+    cmd.env("W_AI_AUTO_OP_OUTPUT_MODE", client["outputMode"].as_str().unwrap_or(""));
+    cmd.env("W_AI_AUTO_OP_OUTPUT_JSON_PATH", client["outputJsonPath"].as_str().unwrap_or(""));
+    cmd.env("W_AI_AUTO_OP_OUTPUTS_DEF_JSON", op["outputs"].to_string());
+    if prompt_mode {
+        cmd.env("W_AI_AUTO_OP_COMMAND", client["command"].as_str().unwrap_or(""));
+        cmd.env("W_AI_AUTO_OP_ARGS_TEMPLATE", client["argsTemplate"].as_str().unwrap_or(""));
+        cmd.env("W_AI_AUTO_OP_INPUT_MODE", client["inputMode"].as_str().unwrap_or(""));
+        cmd.env("W_AI_AUTO_OP_OUTPUTS_FILE", &outputs_file);
+    }
     if ctype == "python" { cmd.env("PYTHONIOENCODING", "utf-8"); }
-    cmd.current_dir(&ws_abs);
+    // 第一层子进程工作目录：一律 = 包装脚本目录（脚本内部再 cd 到 workspace）
+    cmd.current_dir(&scripts_dir);
 
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
+            let _ = tokio::fs::remove_file(&main_file).await;
+            let _ = tokio::fs::remove_dir_all(&result_dir).await;
             return ExecOutcome {
                 status: "failed", outputs: json!(null), raw_output: String::new(),
                 error: Some(format!("spawn 失败: {}", e)), exit_code: None, timed_out: false,
@@ -189,6 +236,7 @@ pub async fn execute(
             let _ = si.shutdown().await;
         }
     }
+
     let wait = child.wait_with_output();
     let outcome = match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms.max(1) as u64), wait).await {
         Err(_) => ExecOutcome {
@@ -203,32 +251,88 @@ pub async fn execute(
             duration_ms: now_ms() - started,
         },
         Ok(Ok(out)) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-            let code = out.status.code().map(|c| c as i64);
-            // prompt 类按 outputMode/outputJsonPath/outputs_file 解析（crud-01 5.5）；脚本类按 OUTPUT_ARGS 协议
+            // 包装脚本自身的 stdout 只承载 OUTPUT_ARGS 协议行；用户/CLI stdout 在结果文件里
+            let wrapper_stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            let raw_output = tokio::fs::read_to_string(&stdout_file).await.unwrap_or_default();
+            let err_text = tokio::fs::read_to_string(&stderr_file).await.unwrap_or_default();
+            let rc_from_file: Option<i64> = tokio::fs::read_to_string(&rc_file).await.ok()
+                .and_then(|s| s.trim().parse::<i64>().ok());
+            // prompt 类出参由主线程从 CLI stdout（stdout_file）按 outputMode/jsonPath 解析，
+            // outputs.json（AI 写出）优先；脚本类从包装脚本 stdout 的 OUTPUT_ARGS 行解析
             let outputs = if prompt_mode {
-                parse_prompt_outputs(client, op, &stdout, &outputs_file)
+                parse_prompt_outputs(client, op, &raw_output, &outputs_file)
             } else {
-                parse_outputs(&stdout)
+                parse_outputs(&wrapper_stdout)
             };
-            let success = code.unwrap_or(1) == 0;
+            // 退出码统一取 rc_file（prompt 类由 run.prompt 写 CLI 的退出码）
+            let code = rc_from_file.or_else(|| out.status.code().map(|c| c as i64));
+            let success = code.map(|c| exit_ok(client, c)).unwrap_or(false);
             ExecOutcome {
                 status: if success { "success" } else { "failed" },
-                outputs, raw_output: stdout,
-                error: if stderr.trim().is_empty() { None } else { Some(stderr.trim().to_string()) },
+                outputs, raw_output,
+                error: if err_text.trim().is_empty() { None } else { Some(err_text.trim().to_string()) },
                 exit_code: code, timed_out: false,
                 duration_ms: now_ms() - started,
             }
         }
     };
 
-    let _ = tokio::fs::remove_file(&main_file).await;   // 运行后清理 main 文件
-    if prompt_mode { let _ = tokio::fs::remove_file(&outputs_file).await; }   // 运行后清理 outputs_file
+    let _ = tokio::fs::remove_file(&main_file).await;      // 运行后清理 main 文件
+    if prompt_mode { let _ = tokio::fs::remove_file(&origin_file).await; }   // prompt 原始输入
+    let _ = tokio::fs::remove_dir_all(&result_dir).await;  // 运行后清理临时结果目录
     outcome
 }
 
-/// OUTPUT_ARGS: <name>: <base64Value> 出参协议（crud-01 5.4）
+/// prompt 类 final prompt 组装（crud-01 §5.5④）：用户 OP.content + meta 指令（入参 K:V、出参定义含描述、
+/// 输出要求、main file 指引）。大内容不进环境变量/stdin，统一写在 main_file 里交给 run.prompt。
+fn build_final_prompt(
+    content: &str,
+    workspace: &PathBuf,
+    main_file: &PathBuf,
+    inputs: &Value,
+    op: &Value,
+    outputs_file: &PathBuf,
+) -> String {
+    let mut s = String::new();
+    s.push_str(content);
+    s.push_str("\n\n本次运行的环境与任务要求如下：\n\n");
+    s.push_str(&format!("【工作目录】{}\n", workspace.display()));
+    s.push_str(&format!(
+        "【main file】{}：请阅读该文件内容，并依据下方入参与出参要求处理其内容。\n",
+        main_file.display()
+    ));
+    s.push_str("\n【入参（K:V 格式，每行一组）】\n");
+    if let Some(obj) = inputs.as_object() {
+        if obj.is_empty() { s.push_str("（无）\n"); }
+        for (k, v) in obj {
+            s.push_str(&format!("{}: {}\n", k, input_text(v)));
+        }
+    } else {
+        s.push_str("（无）\n");
+    }
+    let outs = op["outputs"].as_array().cloned().unwrap_or_default();
+    if outs.is_empty() {
+        // 无出参要求：不提示写 outputs.json（否则 AI 会自拟 {"result":...} 干扰结果解析），
+        // 最终输出仍由主线程按 outputMode/jsonPath 从 CLI stdout 解析
+        s.push_str("\n【出参定义】\n（本次任务无出参要求，无需另写结果文件。）\n");
+        return s;
+    }
+    s.push_str("\n【出参定义（请将结果填入对应字段）】\n");
+    for o in &outs {
+        let name = o["name"].as_str().unwrap_or("");
+        let desc = o["description"].as_str().unwrap_or("");
+        s.push_str(&format!("{}: {}\n", name, desc));
+    }
+    s.push_str("\n【输出要求】\n");
+    s.push_str("处理完成后，请将上述出参字段的值组装成一个 JSON 对象（字段名=出参名，值=结果），\n");
+    s.push_str(&format!(
+        "将该 JSON 保存到文件：{}，并把该 JSON 原样打印到标准输出。\n",
+        outputs_file.display()
+    ));
+    s
+}
+
+/// OUTPUT_ARGS: <name>: <base64Value> 出参协议（crud-01 §5.4）
 fn parse_outputs(stdout: &str) -> Value {
     let mut map = serde_json::Map::new();
     for line in stdout.lines() {
@@ -266,7 +370,7 @@ fn resolve_json_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
 /// prompt 类出参解析（crud-01 5.5）：按 outputMode/outputJsonPath 从 CLI stdout 解析 + outputs_file 优先级。
 /// 步骤 1（stdout 解析）：json=整体解析后按 jsonPath 提取；jsonl=逐行解析提取为数组；提取失败兜底 stdout 原文；text/未配置=null。
 /// 步骤 2（outputs_file 权威）：OP 声明了 outputs → 文件存在时按出参名取值（缺失键回退 stdout 解析值），文件缺失时出参全空（设计口径）。
-/// 未声明 outputs → outputs_file 存在则取文件 JSON，否则直接取 stdout 解析值（jsonPath 命中即最终值）。
+/// 未声明 outputs → 取 stdout 按 outputMode/jsonPath 的解析值（outputs_file 不参与）。
 fn parse_prompt_outputs(client: &Value, op: &Value, stdout: &str, outputs_file: &PathBuf) -> Value {
     let mode = client["outputMode"].as_str().unwrap_or("");
     let path = client["outputJsonPath"].as_str().unwrap_or("");
@@ -319,11 +423,9 @@ fn parse_prompt_outputs(client: &Value, op: &Value, stdout: &str, outputs_file: 
         return Value::Object(map);
     }
 
-    // 未声明出参：outputs_file 存在 → 文件 JSON；否则 stdout 解析值（jsonPath 命中即最终值）
-    match file_res {
-        Some(f) => f,
-        None => stdout_res,
-    }
+    // 未声明出参：结果为 stdout 按 outputMode/jsonPath 解析出的值（jsonPath 命中即最终值）；
+    // outputs_file 只服务于"已声明出参"，此处不参与，避免 AI 自拟 {"result":...} 覆盖文本结果
+    stdout_res
 }
 
 #[cfg(test)]

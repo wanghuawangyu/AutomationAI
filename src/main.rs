@@ -4,6 +4,7 @@ mod executor;
 mod api;
 mod io;
 mod repo;
+mod scripts;
 mod settings;
 mod util;
 
@@ -12,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-const SCHEMA: &str = include_str!("schema.sql");
+const SCHEMA: &str = include_str!("../resource/schema.sql");
 
 #[tokio::main]
 async fn main() {
@@ -73,16 +74,15 @@ async fn main() {
 
     let static_dir = static_dir.unwrap_or_else(|| {
         // 默认顺序：
-        // 1) 当前工作目录下的 .automation-ui/ 或 ui/（开发态：改完页面直接刷新即生效，无需重新编译）；
-        // 2) exe 所在目录下的 .automation-ui/（部署约定：ui 与 exe 同级，build.rs 也会把 ui/ 同步到产物目录）；
+        // 1) 当前工作目录下的 .automation/ui、resource/ui 或 ui/（开发态：改完页面直接刷新即生效，无需重新编译）；
+        // 2) exe 所在目录下的 .automation/ui（部署约定：ui 在 exe 同级 .automation 下，build.rs 也会把 resource/ui 同步到产物目录）；
         // 3) 兼容页面文件直接铺在 exe 旁的布局。
         let cwd = std::env::current_dir().unwrap_or_default();
-        for name in [".automation-ui", "ui"] {
-            let cand = cwd.join(name);
+        for cand in [cwd.join(".automation").join("ui"), cwd.join("resource").join("ui"), cwd.join("ui")] {
             if cand.join("index.html").exists() { return cand; }
         }
         if let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
-            let ui = exe_dir.join(".automation-ui");
+            let ui = exe_dir.join(".automation").join("ui");
             if ui.join("index.html").exists() { return ui; }
             if exe_dir.join("index.html").exists() { return exe_dir; }
         }
@@ -91,12 +91,24 @@ async fn main() {
     // 静态目录不可用时明确告警：否则 GET / 会直接 404
     if !static_dir.join("index.html").exists() {
         eprintln!(
-            "warn: 静态目录缺少 index.html（{}）——页面将返回 404；请把 .automation-ui/ 放到 exe 同级目录，或用 --static <目录> 指定",
+            "warn: 静态目录缺少 index.html（{}）——页面将返回 404；请把 .automation/ui/ 放到 exe 同级目录，或用 --static <目录> 指定",
             static_dir.display()
         );
     }
 
     executor::set_run_dir(run_dir.clone());
+    // 包装脚本（crud-01 §5.5）：启动时把内嵌脚本还原到 <exe 同级>/.automation/scripts
+    let scripts_dir = scripts::ensure_scripts();
+    println!("scripts_dir={}", scripts_dir.display());
+    // 启动清理：上一次进程遗留的 .ai_auto_result-<executionId>/ 临时结果目录
+    if let Ok(ents) = std::fs::read_dir(&run_dir) {
+        for e in ents.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with(".ai_auto_result-") {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
     let app = Arc::new(App {
         db: Mutex::new(conn),
         settings: Mutex::new(st),

@@ -21,7 +21,7 @@ from playwright.sync_api import sync_playwright, expect
 HERE = os.path.dirname(os.path.abspath(__file__))
 TESTS_DIR = os.path.dirname(HERE)
 ROOT = os.path.dirname(TESTS_DIR)
-PROTOTYPE = os.path.join(ROOT, 'ui')
+PROTOTYPE = os.path.join(ROOT, 'resource', 'ui')
 FIXTURES = os.path.join(TESTS_DIR, 'fixtures')
 BACKEND = ROOT  # 后端 Cargo 工程位于项目根目录
 

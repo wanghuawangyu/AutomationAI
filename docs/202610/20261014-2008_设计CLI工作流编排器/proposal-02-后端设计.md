@@ -23,7 +23,7 @@
 | DB 访问 | sqlx（或 rusqlite） | SQLite 访问层（Repository，§2 模块 9） |
 | 压缩 / 解包 | zip | Workflow / Job 的 ZIP 导入导出 |
 | Excel 生成 | rust_xlsxwriter | 运行历史导出 `.xlsx`（两个 Sheet，base64 返回，crud-05 3.5.10） |
-| 前端静态资源 | rust-embed（或 include_dir） | 构建时内嵌 `ui/`，启动时释放到二进制所在目录（§2 模块 13 / §9.3） |
+| 前端静态资源 | rust-embed（或 include_dir） | 构建时内嵌 `resource/ui/`，启动时释放到二进制所在目录的 `.automation/ui/`（§2 模块 13 / §9.3） |
 | Windows 服务 | windows-service | Windows 下可注册为系统服务（§9.8） |
 
 ### 1.2 进程模型
@@ -108,14 +108,14 @@
 | 10 | 日志管理 | 结构化日志、Run 级日志文件 | （文件系统） |
 | 11 | 配置管理 | `ai-automation.json` 读写、实时写回、启动参数（`-c`） | ai-automation.json |
 | 12 | CLI 入口 | 命令行：start / run / export / import / version / install-service / uninstall-service / service（§9） | — |
-| 13 | 前端静态资源服务 | 构建时内嵌 `ui/`（rust-embed），**启动时释放到二进制所在目录的 `ui/`**；`/`（首页）与静态资源路由由 HTTP 服务对外提供（`/api` 之外的路由，见 §9.3 / tasks.md T1.6 / T2.2） | （内嵌资源 + 文件系统） |
+| 13 | 前端静态资源服务 | 构建时内嵌 `resource/ui/`（rust-embed），**启动时释放到二进制所在目录的 `.automation/ui/`**；`/`（首页）与静态资源路由由 HTTP 服务对外提供（`/api` 之外的路由，见 §9.3 / tasks.md T1.6 / T2.2） | （内嵌资源 + 文件系统） |
 
 ---
 
 ## 三、接口设计
 
 > 基础路径 `/api`，全部 JSON 请求/响应。
-> **`/api` 之外**：`/`（首页）与静态资源路由返回内嵌并在启动时释放到 `<exe_dir>/ui/` 的前端文件（见 §2 模块 13 / §9.3），不参与 JSON 接口约定。
+> **`/api` 之外**：`/`（首页）与静态资源路由返回内嵌并在启动时释放到 `<exe_dir>/.automation/ui/` 的前端文件（见 §2 模块 13 / §9.3），不参与 JSON 接口约定。
 > 列表接口统一支持 `?page=1&page_size=10&keyword=&sort=` 等查询参数。
 > 时间字段 JSON 中为 string（毫秒时间戳）。
 
@@ -248,7 +248,7 @@ ai-automation version
 
 ### 9.3 `start` —— 启动 daemon
 
-**启动流程**：初始化运行目录（首次自动创建 `{run}/ai-automation.json`、`data/`、`logs/`、`logs/runs/`、`workspaces/`、`scripts/`，见 tasks.md T1.5）→ **释放内嵌前端**（把构建时嵌入的 `ui/` 写到**二进制所在目录**的 `ui/`，同名文件覆盖；失败不阻断启动、记 WARN 并回退用内嵌资源直接响应，见 tasks.md T2.2）→ 读配置（缺失写默认；**解析失败自动恢复**：原文件备份为 `.bak` → 按内置默认重建并加载 → 启动 Banner / 日志 ERROR 显式告警，见 crud-06 〇）→ 初始化日志（`tracing`，早于 HTTP）→ 打开 DB → 按序初始化全局单例（`store / Executor / WORKER_POOL / ENGINE / RUNNER / SCHEDULER`，§1.2）→ 绑定端口 → 启动 HTTP 服务与 Scheduler。
+**启动流程**：初始化运行目录（首次自动创建 `{run}/ai-automation.json`、`data/`、`logs/`、`logs/runs/`、`workspaces/`，见 tasks.md T1.5）→ **释放内嵌前端**（把构建时嵌入的 `resource/ui/` 写到**二进制所在目录**的 `.automation/ui/`，同名文件覆盖；失败不阻断启动、记 WARN 并回退用内嵌资源直接响应，见 tasks.md T2.2）→ 读配置（缺失写默认；**解析失败自动恢复**：原文件备份为 `.bak` → 按内置默认重建并加载 → 启动 Banner / 日志 ERROR 显式告警，见 crud-06 〇）→ 初始化日志（`tracing`，早于 HTTP）→ 打开 DB → 按序初始化全局单例（`store / Executor / WORKER_POOL / ENGINE / RUNNER / SCHEDULER`，§1.2）→ 绑定端口 → 启动 HTTP 服务与 Scheduler。
 
 | 选项 | 默认 | 说明 |
 |-|-|-|

@@ -1,7 +1,7 @@
 # 开发任务拆解 —— AI 自动化（Rust 单体二进制 + 内嵌前端）
 
 > 依据：`proposal-01-界面设计.md`、`proposal-02-后端设计.md`、`proposal-02-后端crud-01..06`、`schema.sql`
-> 形态：**普通 Rust 单体二进制**（非 Tauri）。HTTP 服务（axum）与 Task Runner / Engine / WorkerPool / Scheduler 同进程；**前端全部静态文件（HTML/JS/CSS）在构建时嵌入二进制**，运行时由二进制**释放到自身所在目录**（如 `<exe_dir>/ui/`）并由 HTTP 服务对外提供——浏览器访问首页与接口时读取的就是这份磁盘前端资源 + `/api` 接口。
+> 形态：**普通 Rust 单体二进制**（非 Tauri）。HTTP 服务（axum）与 Task Runner / Engine / WorkerPool / Scheduler 同进程；**前端全部静态文件（HTML/JS/CSS）在构建时嵌入二进制**，运行时由二进制**释放到自身所在目录的 `.automation/ui/`**并由 HTTP 服务对外提供——浏览器访问首页与接口时读取的就是这份磁盘前端资源 + `/api` 接口。
 > 说明：每个主干步骤下的子任务均带 **ID、参考章节、产出、验收要点**。ID 形如 `T{步骤号}.{序号}`，便于引用与排期。
 
 ---
@@ -43,7 +43,7 @@ T1 项目骨架
 | T1.3 | 选定依赖并锁定版本 | proposal-02 §1.1 | `Cargo.toml`：`axum`、`tokio`、`sqlx`(或 rusqlite)、`serde`/`serde_json`、`serde_yaml`、`clap`、`tokio-cron-scheduler`、`tracing`/`tracing-subscriber`、`zip`、`rust_xlsxwriter`、`uuid`、**`rust-embed`（或 include_dir，内嵌前端静态资源）**、**`windows-service`（Windows 系统服务，T1.4 `install-service`）** |
 | T1.4 | CLI 入口骨架（clap）：`start / run / export / import / version / install-service / uninstall-service / service`，全局 `-c/--config-dir`；`start` 默认端口 `7878`、默认不开浏览器 | proposal-02 §9 | `ai-automation --help` 输出全部子命令；`install-service` 可注册为 Windows 服务 |
 | T1.5 | 运行目录初始化（`{run}/ai-automation.json`、`data/`、`logs/`、`logs/runs/`、`workspaces/`、`scripts/`） | crud-06 〇 | 首次启动自动建目录；`-c` 生效 |
-| T1.6 | axum HTTP 骨架：`/api` 前缀、统一 JSON、CORS、健康探测；**静态资源路由**（`/` → 释放出的 `ui/`） | proposal-02 §3/§10 | `curl /api/system/version` 返回 `{version}`；浏览器可打开首页 |
+| T1.6 | axum HTTP 骨架：`/api` 前缀、统一 JSON、CORS、健康探测；**静态资源路由**（`/` → 释放出的 `.automation/ui/`） | proposal-02 §3/§10 | `curl /api/system/version` 返回 `{version}`；浏览器可打开首页 |
 | T1.7 | 统一错误响应与错误码基座（`{error:{code,message}}`） | proposal-02 §10 | 400/404/409/500 结构一致 |
 | T1.8 | 统一分页/筛选/排序基座（`page/page_size/keyword/sort`） | proposal-02 §11 | 所有列表接口复用 |
 | T1.9 | 全局单例骨架：`store / Executor / WORKER_POOL / ENGINE / RUNNER / SCHEDULER`（`OnceLock<Arc>`） + `init()` 顺序 | proposal-02 §1.2 | 启动按序初始化、`recover()` 挂点预留 |
@@ -67,10 +67,11 @@ src/
   runner/                  # TaskRunner + 队列
   scheduler/               # cron 调度
   logmgr/                  # 日志 + 绕接
-  webui/                   # 内嵌/释放前端静态资源（rust-embed + 释放到 <exe_dir>/ui）
+  webui/                   # 内嵌/释放前端静态资源（rust-embed + 释放到 <exe_dir>/.automation/ui）
   errors.rs util.rs
-ui/                        # 前端静态资源（HTML/JS/CSS，构建时嵌入）
-scripts-tpl/               # 包装脚本模板（run.bash/run.py/run.ps1/run.prompt.*）
+resource/ui/               # 前端静态资源（HTML/JS/CSS，构建时嵌入，运行时释放到 <exe_dir>/.automation/ui）
+resource/scripts/          # 包装脚本源码（run.bash/run.py/run.ps1/run.prompt.*，构建时嵌入，运行时释放到 <exe_dir>/.automation/scripts）
+resource/schema.sql        # 建表脚本（include_str! 编译期嵌入）
 docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文档与 tasks.md
 ```
 
@@ -89,8 +90,8 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 
 | ID | 子任务 | 参考 | 产出 / 验收 |
 |-|-|-|-|
-| T2.1 | 前端资源组织与构建：以 `原型图/*` 为基线，整理为可嵌入的静态资源目录 | proposal-01 §4 | 产出 `ui/`（HTML/JS/CSS），无外部依赖 |
-| T2.2 | **构建内嵌 + 运行时释放**：`build.rs`/`rust-embed` 将 `ui/` 编入二进制；启动时在**二进制所在目录**把静态文件重写到磁盘（目录名待定，如 `<exe_dir>/ui/`） | 需求（构建打包进二进制、运行写到二进制目录） | 双击二进制即得完整前端，无需外部文件 |
+| T2.1 | 前端资源组织与构建：以 `原型图/*` 为基线，整理为可嵌入的静态资源目录 | proposal-01 §4 | 产出 `resource/ui/`（HTML/JS/CSS），无外部依赖 |
+| T2.2 | **构建内嵌 + 运行时释放**：`build.rs`/`rust-embed` 将 `resource/ui/` 编入二进制；启动时在**二进制所在目录**把静态文件重写到磁盘（`<exe_dir>/.automation/ui/`） | 需求（构建打包进二进制、运行写到二进制目录） | 双击二进制即得完整前端，无需外部文件 |
 | T2.3 | 两栏布局 + 左侧固定菜单（五一级项 + 左下角设置）+ 路由 | proposal-01 §4.1 | 启动默认进入运行历史 |
 | T2.4 | 通用组件：分页条、搜索框、筛选 chip、二次确认、版本确认对话框、自动刷新开关 | proposal-01 §18.0.1~18.0.3（分页）/§18.1（搜索与筛选）/§19.6（通用组件） | 组件复用 |
 | T2.5 | 前端 API 客户端层（base `/api`、分页/筛选参数、错误提示） | proposal-01 §18.1.3 | 统一 fetch 封装；**全部请求走后端 HTTP API、不引入 mock 联调（数据源约定）** |

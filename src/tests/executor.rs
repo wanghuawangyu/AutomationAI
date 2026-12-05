@@ -258,9 +258,9 @@ fn ut_019_no_output_mode_not_structured() {
 
 // ---------- parse_prompt_outputs：outputs_file 优先级 ----------
 
-/// `outputs_file` 存在时优先于 stdout，即使 op 未声明出参，正常路径
+/// 未声明出参时结果为 stdout 按 jsonPath 的解析值；即使 outputs_file 存在也不参与（避免 AI 自拟结果覆盖文本），正常路径
 #[test]
-fn ut_020_undeclared_outputs_file_present_wins() {
+fn ut_020_undeclared_outputs_use_stdout_parse() {
     let f = temp_file("{\"text\":\"from-file\"}");
     let out = parse_prompt_outputs(
         &client_cfg("json", "$.text"),
@@ -268,7 +268,7 @@ fn ut_020_undeclared_outputs_file_present_wins() {
         "{\"text\":\"from-stdout\"}",
         &f,
     );
-    assert_eq!(out, json!({ "text": "from-file" }));
+    assert_eq!(out, json!("from-stdout"));
     std::fs::remove_file(&f).ok();
 }
 /// 声明出参且文件存在时按出参名从文件取值，正常路径

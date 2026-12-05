@@ -160,7 +160,11 @@ async fn drive_op(app: Arc<App>, run_id: String) {
         repo::update_step_status(c, &record_id, "running", Some(now), None);
         repo::flip_run_running(c, &run_id, &now.to_string());
     });
-    let out = executor::execute(&client, &op, &run["inputs"], &workspace, timeout_ms).await;
+    let step_id = rec["stepId"].as_str().unwrap_or("op").to_string();
+    let activation = rec["activationSeq"].as_i64().unwrap_or(1);
+    let retry = rec["retrySeq"].as_i64().unwrap_or(1);
+    let out = executor::execute(&client, &op, &run["inputs"], &workspace, timeout_ms,
+        &executor::ExecIds { run_id: &run_id, step_id: &step_id, activation, retry }).await;
     db(&app, |c| repo::finish_step(c, &record_id, out.status, &out.outputs, &out.raw_output,
         out.exit_code, out.error.as_deref(), out.timed_out, now, out.duration_ms));
     match out.status {
@@ -401,7 +405,8 @@ async fn run_node_once(app: Arc<App>, run_id: String, node: Value) -> (String, S
         let timeout_ms = op["timeoutSeconds"].as_i64().unwrap_or(60) * 1000;
         // 未绑定/不存在 Client：该步直接失败，绝不静默回退为 bash 执行
         let out = match &client {
-            Some(c) => executor::execute(c, &op, &inputs, &workspace, timeout_ms).await,
+            Some(c) => executor::execute(c, &op, &inputs, &workspace, timeout_ms,
+                &executor::ExecIds { run_id: &run_id, step_id: &nid, activation, retry: retry_seq }).await,
             None => executor::ExecOutcome {
                 status: "failed", outputs: Value::Null, raw_output: String::new(),
                 error: Some("op 节点未绑定 Client 或 Client 不存在，无法执行".into()),

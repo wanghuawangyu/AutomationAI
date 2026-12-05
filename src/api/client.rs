@@ -135,7 +135,8 @@ pub async fn client_test(State(app): State<std::sync::Arc<App>>, Path(id): Path<
     let op = json!({"opId":"test","name":"client-test","content":content,"timeoutSeconds":15});
     let ws = app.run_dir.join("tmp-client-test");
     let started = now_ms();
-    let out = crate::executor::execute(&client, &op, &json!({}), &ws, 15000).await;
+    let out = crate::executor::execute(&client, &op, &json!({}), &ws, 15000,
+        &crate::executor::ExecIds { run_id: "client-test", step_id: "test", activation: 1, retry: 1 }).await;
     ok(json!({
         "success": out.status == "success",
         "exitCode": out.exit_code,

@@ -525,12 +525,8 @@ pub struct ExecuteResult {
 **运行目录约定**：Executor 运行所需文件统一放在 **APP 统一运行时目录**（即 crud-06 的 `runDir`）下，与前端生成的中间文件同处一个根目录；**仅 main / origin 文件例外——它们写入各次执行的「工作区根目录」（`<runDir>/workspaces/<name>`，见 5.5），不在 runDir 根目录**：
 
 ```text
-<APP 统一运行时目录>
+<APP 统一运行时目录>                     # runDir (-c)，存配置/DB/日志/工作区/临时结果
 ├── <前端生成的中间文件 ...>
-├── scripts/                          # 包装脚本目录 (APP 临时生成)
-    ├── run.bash   run.py   run.ps1
-    ├── run.prompt.ps1                # run.prompt 的 Windows 变体
-    └── run.prompt.bash               # run.prompt 的 Linux 变体
 ├── <workspace>/.main-<executionId>-<opId>.{bash|py|ps1|prompt}  # main 文件 (位于各次执行的工作区根目录 <runDir>/workspaces/<name>, 不在 runDir 根目录; 传给 run.xxx 的入口; prompt 类 = 组装后的 final prompt)
 ├── <workspace>/.origin-<executionId>-<opId>.prompt       # 仅 prompt 类: 用户原始 OP.content (同在工作区根目录; 组装 final prompt 时读取)
 └── .ai_auto_result-<executionId>/          # 单次运行临时结果目录 (以 .ai_auto_result 开头)
@@ -540,7 +536,18 @@ pub struct ExecuteResult {
     └── outputs.json    # outputs_file (仅 prompt 类): 出参结果 JSON, 即 W_AI_AUTO_OP_OUTPUTS_FILE
 ```
 
-- **scripts 目录**：包装脚本 `run.xxx` 由 APP **在启动时临时生成**到 `<根>/scripts/` 目录。它与前端文件生成的目录同处统一根目录之下——只是专门放在 `scripts` 子目录。
+```text
+<exe 所在目录>/                          # 二进制自带资源：构建期嵌入、启动期还原
+└── .automation/
+    ├── ui/                             # 前端静态页面 (由内嵌 resource/ui/ 还原; 在 exe 同级 .automation 下)
+    └── scripts/                        # 包装脚本 (由内嵌 resource/scripts/ 还原)
+        ├── run.bash   run.py   run.ps1
+        ├── run.prompt.ps1              # run.prompt 的 Windows 变体
+        └── run.prompt.bash             # run.prompt 的 Linux 变体
+```
+
+- **脚本来源与还原**：包装脚本源码在仓库 `resource/scripts/`，**编译期嵌入二进制**（`include_str!`）；APP 启动时还原到 **`<exe 所在目录>/.automation/scripts/`**（同名覆盖，失败不阻断启动但记 WARN）。与前端 `.automation/ui/` 同处 `.automation` 目录，二进制外层不额外散落运行时目录。
+- **进程工作目录**：启动 `run.xxx` 时**第一层子进程 cwd = `.automation/scripts/`**；脚本拿到 5 个固定参数后**先 `cd` 到 `workspace`**，再执行用户脚本（用户脚本的 cwd 与相对路径语义因此仍以工作区为准）。
 - **临时结果目录**：每次运行创建 `<根>/.ai_auto_result-<executionId>/`，存放本次的 stdout_file / stderr_file / rc_file，以及（仅 prompt 类）出参结果 JSON 文件 `outputs.json`——即 `W_AI_AUTO_OP_OUTPUTS_FILE` 指向该路径。**程序启动时主动清理所有以 `.ai_auto_result` 开头的残留目录**，防止程序中断导致文件大量残留。
   **创建归属**：临时目录与 main 文件由 `execute` 内部创建、运行结束由 `execute` 清理；调用方仅保证四元标识（`run_id` + `step_id` + `activation_seq` + `retry_seq`）唯一，不参与临时文件创建/清理。全局残留清理（启动时清 `.ai_auto_result*`）由 APP 启动流程负责。
 - **main / origin 文件的生命周期与残留（M20）**：workspace 根目录下的 `.main-<executionId>-<opId>.{bash|py|ps1|prompt}` 与（仅 prompt 类的）`.origin-<executionId>-<opId>.prompt` 均由 `execute` 在本次运行结束时删除。**崩溃残留不做跨启动扫描清理**（启动清理只覆盖 `.ai_auto_result*` 临时目录，不动用户 workspace）：因文件名含 executionId（四元标识唯一）与 opId，残留不会与后续执行冲突（同名即同一执行，不会并行发生），可在该 workspace 下次执行同名文件时被覆盖或被用户手工清理。
@@ -556,7 +563,7 @@ Executor.execute(req: ExecuteRequest)   # req = {run_id, step_id, activation_seq
   │     (命名含 executionId + opId, 避免多运行/多 OP 间 main 文件冲突)
   │     运行完成后清理该 main 文件
   │
-  ├─ 3. 选定包装脚本 run.xxx (见 5.5), 位于 <根>/scripts/:
+  ├─ 3. 选定包装脚本 run.xxx (见 5.5), 位于 <exe 同级>/.automation/scripts/:
   │     bash→run.bash, python→run.py, powershell→run.ps1
   │     prompt→run.prompt (Windows 变体 run.prompt.ps1 / Linux 变体 run.prompt.bash)
   │
@@ -615,8 +622,10 @@ Executor.execute(req: ExecuteRequest)   # req = {run_id, step_id, activation_seq
 **Client 级环境变量（`clientEnv`）**：定义在 Client 上（`clients.client_env`，JSON 数组 `[{name,value,description}]`），**不加 `W_AI_AUTO_` 前缀**，按用户定义名原样注入，四类通用；`description` 仅为界面上的变量说明，**不参与注入**。注入顺序与优先级：
 
 1. 先注入 `clientEnv` 各项（`name` 为空的项跳过）；
-2. 再注入 OP 入参（同名时**入参覆盖 clientEnv**）；
-3. 最后强制 `PYTHONIOENCODING=utf-8`（仅 python 类），保证中文出参不乱码，**不允许被 clientEnv / 入参覆盖**。
+2. 再注入框架级 `W_AI_AUTO_*` 执行上下文（保留名，不允许被 `clientEnv` 覆盖）；
+3. 最后强制 `PYTHONIOENCODING=utf-8`（**仅 python 类型 Client**），保证该 Client 的 python 子进程中文输出/出参不乱码，不允许被 `clientEnv` 覆盖。它是 python 客户的客户端级编码配置，prompt 类（外部 agent CLI）不适用，也不应套用。
+
+> OP 入参**不再注入环境变量**：脚本类经 stdin 协议注入脚本变量（`INPUT_ARGS`），prompt 类拼进 final prompt 的 meta 指令（见 5.2 / 5.5④），因此不存在"入参覆盖 clientEnv"的情况。
 
 > 语义边界：只做「覆盖注入」，不支持删除父进程继承的同名环境变量；空数组 `[]` 表示不注入。
 
@@ -703,7 +712,7 @@ OUTPUT_ARGS: <name2>: <base64Value2>
 
 ### 5.5 包装脚本（run.xxx）
 
-> `run.xxx` 是 Executor **运行时自带**的固定包装脚本，非用户内容，由 APP 在启动时临时生成到 `<根>/scripts/` 目录（与前端文件生成同处统一根目录、位于 scripts 子目录）；四类脚本的**固定入参一致**（5 个）：
+> `run.xxx` 是 Executor **运行时自带**的固定包装脚本，非用户内容：源码位于仓库 `resource/scripts/`，**构建期嵌入二进制**，APP 启动时还原到 **`<exe 所在目录>/.automation/scripts/`**（与前端 `.automation/ui/` 同处 `.automation` 目录）。执行时**第一层子进程 cwd 即为该脚本目录**，脚本取得固定参数后再 `cd` 到 `workspace`。四类脚本的**固定入参一致**（5 个）：
 > `workspace main_file stdout_file stderr_file rc_file`
 > - `workspace`：当前工作目录（脚本内 `cd` 到这里）
 > - `main_file`：用户 OP.content 按类型保存在 workspace 根目录的 `.main-<executionId>-<opId>.{bash|py|ps1|prompt}` 路径（命名含 executionId + opId 避免冲突；运行完成后清理）
@@ -909,6 +918,7 @@ Remove-Item $innerPath -Force -ErrorAction SilentlyContinue
 > 1. **入参**：按 `K:V` 格式换行写出，每行一组——`key1: value1`、`key2: value2`……（值由主线程从本次运行入参填入）。
 > 2. **出参定义**：逐行列出**出参名与说明（description）**——`name: description`，来自 OP.outputs。**描述必须带上**——只给名字时 AI 无法理解该出参的含义，也就无法正确产出。
 > 3. **输出要求**：处理完成后，把出参值组装成一个 JSON 对象（字段名=出参名，值=结果），**保存到文件 `W_AI_AUTO_OP_OUTPUTS_FILE`**（= `<根>/.ai_auto_result-<executionId>/outputs.json`，见 5.1 结果目录约定），并把该 JSON **原样打印到 stdout**。**若 AI 未写出该文件（outputs 缺失）→ 视为无出参值，所有出参值置空字符串 `""`**（解析优先级见 5.5「prompt 类出参解析优先级」）。
+>    - **例外（OP 未声明 outputs）**：**不输出【出参定义】【输出要求】两节**，只提示"本次任务无出参要求，无需另写结果文件"；最终结果由主线程按 `outputMode`/`outputJsonPath` 从 CLI stdout 解析（见 5.5-A），避免 AI 自拟 `{"result":...}` 干扰解析。
 > 4. **main file 指引**：告知 AI 依据以上入参与出参要求，执行/参考 main file（给出路径）。
 >
 > **两个 main file（区分原始输入与组装产物）**：prompt 类在组装前后存在两个"main 文件"概念，不要混淆——
@@ -921,6 +931,8 @@ Remove-Item $innerPath -Force -ErrorAction SilentlyContinue
 >
 > 环境变量由 Executor 注入（仅轻量配置）：`W_AI_AUTO_OP_COMMAND`（外部 CLI）、`W_AI_AUTO_OP_ARGS_TEMPLATE`（额外参数模板，按 inputMode 使用占位符：arg=`{{prompt}}`=final prompt 文本 / file=`{{prompt-file}}`=final prompt 文件路径 / stdin=无，可选——可不使用、用纯固定参数）、`W_AI_AUTO_OP_INPUT_MODE`（arg/stdin/file）、`W_AI_AUTO_OP_OUTPUTS_FILE`（出参结果 JSON 文件路径，可选）、`W_AI_AUTO_OP_OUTPUT_MODE` / `W_AI_AUTO_OP_OUTPUT_JSON_PATH`（出参解析配置）。**入参值（INPUT_ARGS）与出参名（OUTPUT_NAMES）走 stdin 协议，与其他 run.xxx 一致**；**大内容（出参定义 JSON 含描述）不进环境变量，由主线程拼进 final prompt 文件**。**出参来源**：脚本类从"脚本变量作用域"取值，prompt 类由 **Executor 主函数统一解析**（读 CLI 输出 stdout_file，按 outputMode/jsonPath 定位结果节点、按出参名取值；outputs_file 为 AI 写出的出参结果文件）——脚本只执行命令、不做 JSON 解析，避免 jq 依赖、逻辑统一。
 
+> **实现落点**：`run.prompt.ps1` / `run.prompt.bash` 源码在仓库 `resource/scripts/`，构建期嵌入、启动时还原到 `<exe 同级>/.automation/scripts/`（与其它 run.xxx 同目录），第一层子进程 cwd = 该目录、脚本内再 `cd` 到 workspace。`run.prompt.ps1` 用 .NET Process 直接起 CLI：argsTemplate **按引号/转义分词**（`-c "..."` 不会被拆散），prompt 与 CLI 输出均按 UTF-8 读写（stdout_file/stderr_file 无 BOM），避免 PS 重定向的 UTF-16 问题。
+
 **prompt 类出参提取方式（Executor 主函数按 `outputMode` 从 CLI 输出解析）**：
 
 | outputMode | 提取方式 |
@@ -931,14 +943,18 @@ Remove-Item $innerPath -Force -ErrorAction SilentlyContinue
 
 **prompt 类出参解析优先级（`outputs_file` 与 stdout 解析并存时的判定；Executor 主函数在脚本退出后统一执行）**：
 
-解析输入：`stdout_file`（CLI 原始输出）、`outputs_file`（AI 写出的出参结果 JSON，可选，键=出参名；见下方 final prompt 组装指令）。判定规则：
+解析输入：`stdout_file`（CLI 原始输出）、`outputs_file`（AI 写出的出参结果 JSON，可选，键=出参名；见下方 final prompt 组装指令）。判定规则（按 OP 是否声明出参分流）：
+
+**A. OP 未声明 outputs（`outputs` 为空）**：最终结果 = **stdout 按 `outputMode` + `outputJsonPath` 的解析值**（jsonPath 命中即最终输出），`outputs_file` **不参与解析**（AI 自拟的 `{"result":...}` 不得覆盖）。此时 final prompt 的 meta **不包含【出参定义】【输出要求】**，不要求 AI 另写结果文件。
+
+**B. OP 声明了 outputs**：
 
 1. **先解析 stdout**：`rawOutput` = `stdout_file` 全文（展示用）；按 `outputMode` + `outputJsonPath` 从 stdout 定位结果节点（`text`=整段文本；`json`/`jsonl` 按 jsonPath 提取）。
    - **jsonPath 提取失败**（stdout 非合法 JSON / 路径不存在）→ **将 stdout 原始值作为该出参的值**（兜底：jsonPath 提取不到时，出参直接取 stdout 原文）。
 2. **再通过 outputs 解析出参（优先级高于步骤 1 的结果）**：`outputs_file` **存在** → 按出参名逐项从该 JSON 取值作为**最终出参值**（键=出参名）；某出参名在 JSON 中缺失 → 该出参值回退取步骤 1 的 stdout 解析结果（jsonPath 失败则为其兜底值 stdout 原文；无结果 → 空字符串）。
 3. **outputs 缺失（`outputs_file` 不存在）** → **认为没有出参值，所有出参值置空字符串 `""`**（此时 stdout 解析结果仅保留为 `rawOutput` 展示，不作为出参值）。
 
-> 一句话口径：**`outputs_file` 存在 → 以它为出参权威（缺失键回退 stdout 解析值，jsonPath 失败回退 stdout 原文）；`outputs_file` 缺失 → 无出参值，全部为空字符串。**
+> 一句话口径：**声明了 outputs → `outputs_file` 是出参权威（缺失键回退 stdout 解析值，jsonPath 失败回退 stdout 原文）；未声明 outputs → 直接取 stdout 的 jsonPath 解析值，`outputs_file` 不参与。**
 
 **argsTemplate 占位符约定（prompt 类，按 inputMode 区分）**：
 
