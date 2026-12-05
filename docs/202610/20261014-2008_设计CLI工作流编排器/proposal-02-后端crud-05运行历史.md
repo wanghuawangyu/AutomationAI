@@ -60,6 +60,7 @@
   "opVersion": 2,
   "opName": "check_tests",
   "clientId": "...",
+  "clientName": "claude-review",  // 快照：执行当时 Client 名称（改名/删除不影响历史展示）
   "source": "step",  // job=单次 OP/Job / step=workflow 步骤（完成钩子分流）
   "status": "failed",
   "inputs": {"env":"prod"},
@@ -83,7 +84,7 @@
 
 **导出 Excel（`POST /api/runs/export` 生成，前端落盘）**：
 - Sheet1 "运行历史"：runId, name, jobId, jobKind, jobVersion, triggeredBy, workspace, status, terminatedBy, startedAtMs, finishedAtMs, durationMs（name 为 JobRun 名称快照，见字段说明）
-- Sheet2 "运行明细"：recordId, jobId, stepId, activationSeq, retrySeq, opId, opVersion, opName, clientId, status, exitCode, inputs(JSON), bodySnapshot, outputs(JSON), rawOutput, timedOut, startedAtMs, finishedAtMs, durationMs
+- Sheet2 "运行明细"：recordId, jobId, stepId, activationSeq, retrySeq, opId, opVersion, opName, clientId, clientName, status, exitCode, inputs(JSON), bodySnapshot, outputs(JSON), rawOutput, timedOut, startedAtMs, finishedAtMs, durationMs
 - 文件名：`job_result-{yyyyMMddHHmmssSSS}-{jobResultCount}.xlsx`；时间戳在前（便于按导出时序排序）、`jobResultCount` = 接口返回的 `count`（本次导出的运行历史条数 = Sheet1 行数，见 3.5.10）
 - **`POST /api/runs/export` 由后端按上述两 Sheet 生成 `.xlsx`，以 base64 二进制返回（`{xlsx, count}`），不落盘**；前端解码后写入用户所选目录（详见 3.5.10）。
 
@@ -152,6 +153,7 @@
 | `StepRecord.opVersion` | `step_records.op_version` | 快照 |
 | `StepRecord.opName` | `step_records.op_name` | 快照：OP 名称 |
 | `StepRecord.clientId` | `step_records.client_id` | 执行时加载 Client |
+| `StepRecord.clientName` | `step_records.client_name` | **快照**：执行当时 Client 的 name；Client 改名 / 删除后历史仍展示原名（插入 step 时按 client_id 查一次固化） |
 | `StepRecord.source` | `step_records.source` | job=单次 OP/Job / step=workflow 步骤（完成钩子分流） |
 | `StepRecord.status` | `step_records.status` | waiting/running/success/failed/timeout/cancelled |
 | `StepRecord.inputs` | `step_records.inputs` | JSON object |

@@ -359,10 +359,15 @@ interface CliProfile {
   // bash / python / powershell 类型专用
   binaryPath?: string;
 
+  // 四类通用：Client 级环境变量（JSON 数组，元素 {name, value, description}；空数组/省略 = 未配置）
+  clientEnv?: Array<{ name: string; value: string; description?: string }>;
+
   createdAtMs: bigint;
   updatedAtMs: bigint;
 }
 ```
+
+> **Client 编辑器「环境变量」输入方式**：位于类型配置的「二进制路径」之下、编辑页底部「保存」按钮之上，以**表格**呈现，三列——变量名 / 变量值 / 变量说明（说明可留空，默认空串），右下「+ 新增」逐行添加，行尾 ✕ 删除该行；新建时表格为空，编辑时按数组顺序渲染已有项。保存与「测试命令」都以界面上实时填写的值为准（**新增但未保存的行也参与测试**，见 crud-01 3.1.6）。校验：变量名非空、不含 `=`、不重复；变量值允许为空串；整行全空自动忽略。执行时注入子进程，**与 OP 入参同名时以入参为准**（见 crud-01 5.2）。Client 列表展开详情时，在详情最后以同样三列的表格逐行展示环境变量。
 
 ### 8.3 类型与执行器匹配
 
@@ -1769,6 +1774,7 @@ interface RunResult {
 │  ├ 状态: ✓ 成功                                          │
 │  ├ 耗时: 12.3s                                           │
 │  ├ 工作区: /path/to/workspace                            │
+│  ├ 客户端: claude-review ← 快照（改名/删除后仍显示原名）    │
 │  └ 触发: 虚拟 Job / 单次执行                              │
 │                                                          │
 │  【执行历史】                                             │

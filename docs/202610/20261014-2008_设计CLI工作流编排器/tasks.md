@@ -71,7 +71,7 @@ src/
   errors.rs util.rs
 ui/                        # 前端静态资源（HTML/JS/CSS，构建时嵌入）
 scripts-tpl/               # 包装脚本模板（run.bash/run.py/run.ps1/run.prompt.*）
-docs/cli非交互式/           # 本设计文档与 tasks.md
+docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文档与 tasks.md
 ```
 
 ---

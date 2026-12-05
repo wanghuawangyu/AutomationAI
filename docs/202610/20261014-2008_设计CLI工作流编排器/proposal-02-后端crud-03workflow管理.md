@@ -714,7 +714,7 @@ edge_state ∈ { pending, activated, dropped }
 | 节点 | 就绪（可 dispatch）条件 | 说明 |
 |-|-|-|
 | op 节点 / Start 后继 | 该节点**所有入边** ∈ {activated, dropped}，且**至少一条 activated** | AND-join，等所有入边「决定」 |
-| （所有入边均 dropped） | 视为 skipped，不产生执行 / 不落 step_record | 条件分流后被排除 |
+| （所有入边均 dropped） | 节点状态置 **`dropped`**（被丢弃），不产生执行 / 不落 step_record | 条件分流后被排除；与 `skipped`（节点自身被判跳过）区分，见 4.3.3 `run_node_state.status` |
 | End | **所有入边均已决定**（activated / dropped）且**至少一条 activated**；并等所有在飞（running / waiting）步骤收敛后完成 | 与 op 节点同 join；并行多边需全部结束；互斥条件（on_success / on_failure）天然只一条 activated、其余 dropped，故「达到任一条件」即完成 |
 
 - 只有「**实际会激活的边**」参与 join：一个节点同时挂 `on_success` 与 `on_failure` 入边时，只需其中一条 activated，不会死等另一条永远不来的边。
@@ -1158,7 +1158,7 @@ for 每条 activated 边的目标节点 N:
 | | `activation_seq` | INTEGER NOT NULL DEFAULT 1 | 当前 activation（回跳重入时 +1 并重置计数） |
 | | `pending_in_edges` | INTEGER NOT NULL | 尚未决定的入边数（0 = 已全部决定） |
 | | `activated_in_edges` | INTEGER NOT NULL DEFAULT 0 | 已 activated 的入边数（≥1 且 pending=0 即就绪） |
-| | `status` | TEXT NOT NULL DEFAULT 'pending' | `pending` / `running` / `done` / `skipped` |
+| | `status` | TEXT NOT NULL DEFAULT 'pending' | `pending` / `running` / `done` / `skipped` / `dropped`。**`dropped`** 与 `skipped` 区分：`skipped` = 该节点自身被判跳过（如条件不满足的显式跳过）；`dropped` = 全部入边均为 `dropped`（上游被丢弃）导致节点不参与执行，属 skipped 传播的结果态 |
 | | `updated_at_ms` | TEXT NOT NULL | 毫秒时间戳（快照写入时间） |
 
 > 说明：两张表均为**可选快照**（恢复加速 / 运维诊断用）；即便建表，**`engine_events` 仍是唯一事实来源**，快照丢失或陈旧时可重放事件重建。

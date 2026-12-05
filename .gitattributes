@@ -1,0 +1,16 @@
+# 换行符统一规则（与 ~/.dsh/AGENTS.md 一致）
+# 文本文件入库与检出统一 LF；Windows 脚本保持 CRLF，.ps1 另需 UTF-8 BOM
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.zip binary
+*.xlsx binary
+*.dll binary
+*.lib binary
+*.a binary
+*.exe binary
+*.png binary
+*.ico binary

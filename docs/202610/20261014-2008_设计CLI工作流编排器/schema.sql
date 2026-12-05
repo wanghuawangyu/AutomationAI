@@ -36,6 +36,10 @@ CREATE TABLE IF NOT EXISTS clients (
     -- bash/python/powershell 专用
     binary_path     TEXT,
 
+    -- 该 Client 执行时注入的环境变量：JSON 数组文本，元素 {"name":"K","value":"V"}
+    -- 空数组 '[]' 表示不配置；注入优先级（入参同名覆盖 clientEnv）见 backend crud-01 5.2
+    client_env      TEXT NOT NULL DEFAULT '[]',
+
     created_at_ms   TEXT NOT NULL,
     updated_at_ms   TEXT NOT NULL
 );
@@ -227,6 +231,7 @@ CREATE TABLE IF NOT EXISTS step_records (
     op_version      INTEGER NOT NULL,
     op_name         TEXT NOT NULL,                       -- 快照: OP 名称
     client_id       TEXT,                                -- 执行时按 client_id 加载 Client（或存配置快照）
+    client_name     TEXT,                                -- 快照: 执行当时 Client 的 name（供运行历史展示，改名/删除后仍显示原名）
     source          TEXT NOT NULL DEFAULT 'job'
                     CHECK (source IN ('job','step')),    -- 任务来源: job=单次 OP/Job (Runner 触发, 完成调 job_complete 钩子)
                                                          --            step=workflow 步骤 (Engine 触发, 完成调 step_complete 钩子)
@@ -338,7 +343,9 @@ CREATE TABLE IF NOT EXISTS run_node_state (
     pending_in_edges  INTEGER NOT NULL,                 -- 尚未决定的入边数（0 = 已全部决定）
     activated_in_edges INTEGER NOT NULL DEFAULT 0,      -- 已 activated 的入边数（>=1 且 pending=0 即就绪）
     status            TEXT NOT NULL DEFAULT 'pending'
-                      CHECK (status IN ('pending','running','done','skipped')),
+                      CHECK (status IN ('pending','running','done','skipped','dropped')),
+                      -- pending=待激活 / running=执行中 / done=已完成 / skipped=节点自身被判跳过
+                      -- dropped=被丢弃：全部入边均为 dropped 时不参与执行（与 skipped 区分）
     updated_at_ms     TEXT NOT NULL,
 
     PRIMARY KEY (run_id, workflow_node_id),

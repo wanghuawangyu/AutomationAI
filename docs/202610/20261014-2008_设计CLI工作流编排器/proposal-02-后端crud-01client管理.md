@@ -15,7 +15,7 @@
 | POST   | `/api/clients`           | Client    | Client                                     | 创建, id 由后端生成          |
 | PUT    | `/api/clients/{clientId}`      | Client    | Client                                     | 更新                         |
 | DELETE | `/api/clients/{clientId}`      | —         | `{ok:true}`                                | 删除                         |
-| POST   | `/api/clients/{clientId}/test` | —         | `{success, exitCode, rawOutput, error, durationMs}` | 测试 Client 执行能力（封装 Executor::execute） |
+| POST   | `/api/clients/{clientId}/test` | `ClientTestRequest`（可选） | `{success, exitCode, rawOutput, error, durationMs}` | 测试 Client 执行能力（封装 Executor::execute；请求体可选，用界面实时配置覆盖库中配置） |
 | POST   | `/api/clients/{clientId}/export` | —         | `{yaml}`                                   | 导出 Client 为 YAML（后端返回内容，前端落盘） |
 | POST   | `/api/clients/import`    | `{yaml}`  | Client                                     | 从 YAML 导入 Client（同名 409） |
 
@@ -33,6 +33,7 @@
   "outputJsonPath": null,
   "exitCodeSuccess": null,
   "binaryPath": "/bin/bash",
+  "clientEnv": [],
   "createdAtMs": "1728000000000",
   "updatedAtMs": "1728000000000"
 }
@@ -58,6 +59,7 @@
 | outputJsonPath  | string \| null     | **仅 prompt 类**：outputMode=json 时提取出参的 JSON 路径（脚本类恒为 null）                                  |
 | exitCodeSuccess | number[] \| null   | 视为成功的退出码集合，如 `[0]`                                          |
 | binaryPath      | string \| null     | bash/python/powershell 类型专用：可执行文件路径                         |
+| clientEnv       | array \| null      | Client 级环境变量：`[{"name":"KEY","value":"VALUE","description":"说明（可空）"}]`，四类通用；省略/null 等同未配置（返回 `[]`）；执行时注入子进程，与 OP 入参同名时以入参为准。`description` 为界面上的变量说明，可省略/空串，不参与注入 |
 | createdAtMs     | string             | 创建时间（毫秒时间戳字符串）                                            |
 | updatedAtMs     | string             | 更新时间（毫秒时间戳字符串）                                            |
 
@@ -87,6 +89,7 @@
 | `Client.outputJsonPath` | `clients.output_json_path` | prompt 类型专用 |
 | `Client.exitCodeSuccess` | `clients.exit_code_success` | JSON 数组（如 `[0]`），通用可选配置 |
 | `Client.binaryPath` | `clients.binary_path` | bash/python/powershell 专用 |
+| `Client.clientEnv` | `clients.client_env` | JSON **数组**文本，元素 `{name, value, description}`；空数组 `[]` 表示未配置；`description` 缺省补空串 |
 | `Client.createdAtMs` | `clients.created_at_ms` | 毫秒时间戳 |
 | `Client.updatedAtMs` | `clients.updated_at_ms` | 毫秒时间戳 |
 
@@ -198,7 +201,11 @@
   "outputMode": null,
   "outputJsonPath": null,
   "exitCodeSuccess": null,
-  "binaryPath": "/bin/bash"
+  "binaryPath": "/bin/bash",
+  "clientEnv": [
+    {"name": "HTTP_PROXY", "value": "http://127.0.0.1:7890", "description": "公司代理"},
+    {"name": "ANTHROPIC_BASE_URL", "value": "https://api.example.com", "description": ""}
+  ]
 }
 ```
 
@@ -214,6 +221,7 @@
 | outputJsonPath  | string \| null   | 否   | **仅 prompt 类**：JSON 提取路径（脚本类恒为 null）                      |
 | exitCodeSuccess | number[] \| null | 否   | 成功退出码，默认 `[0]`             |
 | binaryPath      | string \| null   | 条件 | type=bash/python/powershell 时必填 |
+| clientEnv       | array \| null    | 否   | 元素 `{name, value, description}`：name 非空、不含 `=`、不重复；value 必须为字符串；description 可省略/null/字符串（缺省补空串）；非数组 / 元素非法 → 400 |
 
 **成功响应 `200 OK`**：返回已创建的完整 Client 对象（含后端生成的 `clientId`、`createdAtMs`、`updatedAtMs`）。
 
@@ -221,7 +229,7 @@
 
 | 状态码 | code                 | 场景                                                                                    |
 | ------ | -------------------- | --------------------------------------------------------------------------------------- |
-| 400    | `VALIDATION_ERROR`   | name 为空或超 512 字符、type 非法、type=prompt 缺 command、type=bash/python/powershell 缺 binaryPath |
+| 400    | `VALIDATION_ERROR`   | name 为空或超 512 字符、type 非法、type=prompt 缺 command、type=bash/python/powershell 缺 binaryPath、**clientEnv 非数组 / 元素缺 name 或 value / name 为空或含 `=` / name 重复 / value 非字符串 / description 非字符串** |
 | 409    | `CLIENT_NAME_EXISTS` | name 已存在（唯一约束冲突）                                                             |
 
 ---
@@ -251,7 +259,8 @@
   "outputMode": null,
   "outputJsonPath": null,
   "exitCodeSuccess": null,
-  "binaryPath": "/usr/bin/bash"
+  "binaryPath": "/usr/bin/bash",
+  "clientEnv": [{"name": "HTTP_PROXY", "value": "http://10.0.0.2:7890"}]
 }
 ```
 
@@ -267,6 +276,7 @@
 | outputJsonPath  | string \| null   | 否   | **仅 prompt 类**：JSON 提取路径（脚本类恒为 null）                      |
 | exitCodeSuccess | number[] \| null | 否   | 成功退出码                         |
 | binaryPath      | string \| null   | 条件 | type=bash/python/powershell 时必填 |
+| clientEnv       | array \| null    | 否   | 元素 `{name, value, description}`：name 非空、不含 `=`、不重复；value 必须为字符串；description 可省略/null/字符串（缺省补空串）；非数组 / 元素非法 → 400 |
 
 > **审计字段规则**：请求若携带 `clientId` / `createdAtMs` / `updatedAtMs`，后端一律忽略（或返回 400，按实现约定）；`createdAtMs` 保持首次创建值不变，`updatedAtMs` 由后端刷新为当前时间戳。
 
@@ -286,7 +296,7 @@
 
 | 状态码 | code                 | 场景                                             |
 | ------ | -------------------- | ------------------------------------------------ |
-| 400    | `VALIDATION_ERROR`   | 请求体字段非法（含请求携带审计字段时按约定拒绝） |
+| 400    | `VALIDATION_ERROR`   | 请求体字段非法（含请求携带审计字段时按约定拒绝；clientEnv 校验规则同 POST） |
 | 404    | `CLIENT_NOT_FOUND`   | clientId 不存在                                        |
 | 409    | `CLIENT_NAME_EXISTS` | 修改后的 name 与其他 Client 冲突                 |
 
@@ -324,7 +334,9 @@
 
 ### 3.1.6 POST /api/clients/{clientId}/test —— 测试 Client 执行能力
 
-**功能说明**：对 4 种类型（prompt / bash / python / powershell）均可执行测试，用于验证该 Client 在**第5章 Executor 体系下的完整执行能力**——不是仅探测命令是否可用，而是按 `client.type` 构造一个最小测试用例，**完整走一遍 `Executor.execute` 流程**（生成 main 文件 → 选定 run.xxx → 注入执行上下文 → 启动子进程并重定向 → 回收 stdout/stderr/rc）。**测试内容由后端根据 `client.type` 决定，前端不感知测试细节**，因此本接口**无请求体**（前端仅发起测试请求即可）。
+**功能说明**：对 4 种类型（prompt / bash / python / powershell）均可执行测试，用于验证该 Client 在**第5章 Executor 体系下的完整执行能力**——不是仅探测命令是否可用，而是按 `client.type` 构造一个最小测试用例，**完整走一遍 `Executor.execute` 流程**（生成 main 文件 → 选定 run.xxx → 注入执行上下文 → 启动子进程并重定向 → 回收 stdout/stderr/rc）。**测试内容由后端根据 `client.type` 决定，前端不感知测试细节**；请求体可选，只用于**以界面上的实时配置为准**（见下）。
+
+> **以界面实时配置为准**：请求体可选，给出时用其中字段覆盖库中快照（`type` / `command` / `argsTemplate` / `inputMode` / `outputMode` / `outputJsonPath` / `exitCodeSuccess` / `binaryPath` / `clientEnv`，`name` 不参与覆盖），因此**「新增但尚未保存」的环境变量行也能被测试感知**；覆盖后再按 3.1.3 的字段规则校验，非法返回 400 `VALIDATION_ERROR`。不传请求体时按库中已保存配置测试。
 
 > **实时返回（在同一 Worker 任务内 `await`）**：本接口直接调用 `Executor::execute`——**在同一 Worker 任务内 `await`（对该 Worker 语义上阻塞，不占用额外线程）**其 `ExecuteResult`，请求结束即返回测试结果——前端点击「测试」可立即看到成败，**不走异步任务队列**。
 > **不写入运行历史**：test 是验证 Client 执行能力的动作，**不创建 JobRun / step_record、不进入运行历史**——它是一次即时探测（不排队、不占队列）而非一次真实运行，避免污染运行历史。
@@ -335,7 +347,7 @@
 | ---- | ------------------ | ---- | ------------------ |
 | clientId | string(32 位 UUID) | 是   | 待测试 Client 标识 |
 
-**查询参数**：无　**请求体**：无
+**查询参数**：无　**请求体**：可选（`ClientTestRequest`，字段同 3.1.3，用于覆盖库中配置；不传则按已保存配置测试）
 
 **后端实现**：本接口**直接调用 `Executor::execute`（在同一 Worker 任务内 `await`，对该 Worker 语义上阻塞，不占用额外线程）**——test 已具备该 `client` 的全部执行能力，**无需异步队列、也无需一个正式 OP**：按 `client.type` **自组装一个测试用最小执行描述**（结构类似 OP，仅含测试所需字段：`content`=下方最小测试内容、默认 `timeoutSeconds`、空 `inputs`、空 `outputs`），连同该 Client 实例组装成 `ExecuteRequest`（`run_id` 由后端生成）`await` `Executor::execute`，返回其 `ExecuteResult`。**不重复实现执行细节**（写 main 文件、选 run.xxx、注入上下文、启动子进程、重定向、回收出参与退出码，均由 Executor 内部完成）。
 
@@ -441,6 +453,7 @@
 | inputMode / outputMode / outputJsonPath | 否 | prompt 类型专用（输出解析配置见 5.4/5.5）；脚本类恒为空 |
 | exitCodeSuccess | 否 | 视为成功的退出码集合，如 `[0]` |
 | binaryPath | 条件 | bash / python / powershell 类型专用：可执行文件路径 |
+| clientEnv | 否 | Client 级环境变量数组：`[{name: HTTP_PROXY, value: "http://127.0.0.1:7890", description: "公司代理"}]`；**仅非空数组才写入 YAML**（空数组等同于未配置，保持导出简洁）；description 可空 |
 
 > `clientId` / `createdAtMs` / `updatedAtMs` 不入 YAML——导入时后端重新生成，导出时后端剔除（与 OP/Workflow/Job 导出同口径，见 crud-02 3.2.7、crud-03 3.3.8、crud-04 3.4.9）。
 
@@ -598,6 +611,14 @@ Executor.execute(req: ExecuteRequest)   # req = {run_id, step_id, activation_seq
 | `W_AI_AUTO_OP_COMMAND` / `W_AI_AUTO_OP_ARGS_TEMPLATE` / `W_AI_AUTO_OP_INPUT_MODE` / `W_AI_AUTO_OP_OUTPUTS_FILE` | 仅 prompt：外部 CLI、额外参数模板（按 inputMode 使用占位符：arg=`{{prompt}}`=final prompt 文本 / file=`{{prompt-file}}`=final prompt 文件路径 / stdin=无占位符）、喂入方式（arg=命令行参数 / stdin=final prompt 经 stdin / file=final prompt 文件路径）、出参结果 JSON 文件路径（可选）。主进程照常按协议写入入参值/出参名 stdin（run.prompt 脚本内忽略不使用）；出参定义（含描述）等大内容由主线程拼进 final prompt（main_file），不进环境变量 |
 
 > **脚本内部中转变量（非 Executor 注入，不在上表）**：`run.ps1` 因需在 dot-source 子进程内还原上下文，会在**自身进程内**设置 `W_AI_AUTO_MAIN_FILE` / `W_AI_AUTO_STDOUT_FILE` / `W_AI_AUTO_STDERR_FILE` / `W_AI_AUTO_OP_INPUT_NAMES` / `W_AI_AUTO_OP_OUTPUT_NAMES` 供 inner 子进程读取（见 5.5③）；它们不参与对外协议、不出现在其它脚本中（bash / python 不需要子进程中转）。
+
+**Client 级环境变量（`clientEnv`）**：定义在 Client 上（`clients.client_env`，JSON 数组 `[{name,value,description}]`），**不加 `W_AI_AUTO_` 前缀**，按用户定义名原样注入，四类通用；`description` 仅为界面上的变量说明，**不参与注入**。注入顺序与优先级：
+
+1. 先注入 `clientEnv` 各项（`name` 为空的项跳过）；
+2. 再注入 OP 入参（同名时**入参覆盖 clientEnv**）；
+3. 最后强制 `PYTHONIOENCODING=utf-8`（仅 python 类），保证中文出参不乱码，**不允许被 clientEnv / 入参覆盖**。
+
+> 语义边界：只做「覆盖注入」，不支持删除父进程继承的同名环境变量；空数组 `[]` 表示不注入。
 
 **stdin 注入协议**：入参与出参名**不通过环境变量注入**，而是经 stdin 逐行喂给 run.xxx，避免占用环境变量空间、并与系统变量隔离：
 
