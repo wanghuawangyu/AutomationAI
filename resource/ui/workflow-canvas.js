@@ -28,7 +28,7 @@
 var WFCanvas = (function () {
   'use strict';
 
-  var NODE_W = 130, NODE_H = 46;
+  var NODE_W = 130, NODE_H = 46, NODE_MAX_W = 260;
   var ANCHOR_Y = { on_failure: 11.5, on_success: 21.5, always: 31.5 };
   var EDGE_COLOR = { on_success: '#16a34a', on_failure: '#dc2626', always: '#3b6ef6' };
   var EDGE_MARKER = { on_success: 'wf-arr-g', on_failure: 'wf-arr-r', always: 'wf-arr-b' };
@@ -37,8 +37,22 @@ var WFCanvas = (function () {
    * （查看画布 + 编辑画布共存）因 marker id 重名导致箭头引用到
    * 隐藏容器中的 marker 而不渲染 */
   var canvasSeq = 0;
+  var measureCanvas = null;
 
   function isSysNode(n) { return n.kind === 'start' || n.kind === 'end'; }
+
+  function nodeWidth(n) { return (n && n._w) || NODE_W; }
+
+  /* OP 名称自适应节点宽度：按标题实际像素宽计算，限制在 130~260 之间 */
+  function fitNodeWidth(title) {
+    var text = String(title == null ? '' : title);
+    if (!measureCanvas) measureCanvas = document.createElement('canvas');
+    var ctx = measureCanvas.getContext('2d');
+    if (!ctx) return NODE_W;
+    ctx.font = '600 12.5px "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif';
+    var textW = ctx.measureText(text).width;
+    return Math.max(NODE_W, Math.min(NODE_MAX_W, Math.ceil(textW) + 24));
+  }
 
   /* 边归一化：一律为 API 对象形态 [{from,to,condition}]（旧三元组兼容已移除，A5） */
   function normalizeEdges(edges) {
@@ -84,8 +98,8 @@ var WFCanvas = (function () {
      X 轴：出点贴锚点中心（节点右边缘外 1.5px，锚点 right:-6px 宽 9px 的中心），
            入点贴节点左边缘内侧 1px，使线头/箭头贴近 OP 块 */
   function getOutPoint(n, condition) {
-    if (n.kind === 'start') return { x: n.position.x + NODE_W + 1.5, y: n.position.y + NODE_H / 2 };
-    return { x: n.position.x + NODE_W + 1.5, y: n.position.y + (ANCHOR_Y[condition] || ANCHOR_Y.on_success) };
+    if (n.kind === 'start') return { x: n.position.x + nodeWidth(n) + 1.5, y: n.position.y + NODE_H / 2 };
+    return { x: n.position.x + nodeWidth(n) + 1.5, y: n.position.y + (ANCHOR_Y[condition] || ANCHOR_Y.on_success) };
   }
   function getInPoint(n) { return { x: n.position.x + 1, y: n.position.y + NODE_H / 2 }; }
 
@@ -149,7 +163,6 @@ var WFCanvas = (function () {
     if (st && st.cls) cls += ' ' + st.cls;
     if (n.outdated) cls += ' outdated';
     if (n.noRecord) cls += ' no-record';
-    if (n.noRecord) el.title = '该节点无执行记录';
     if (opts.editable && opts.selectedId === id) cls += ' selected';
     if (!opts.editable && opts.highlightId === id) cls += ' selected';
     el.className = cls;
@@ -158,6 +171,8 @@ var WFCanvas = (function () {
     el.style.top = n.position.y + 'px';
 
     var html = '';
+    var nodeW = NODE_W;
+    var fullTitle = '';
     if (n.kind === 'start') {
       html += '<div class="dn-title">▶ Start</div><div class="dn-meta">开始节点</div>';
       if (st && st.text) html += '<div class="dn-state">' + escText(st.text) + '</div>';
@@ -166,16 +181,21 @@ var WFCanvas = (function () {
       if (st && st.text) html += '<div class="dn-state">' + escText(st.text) + '</div>';
     } else {
       var opDef = n.opId && (typeof OP_BY_ID !== 'undefined') ? OP_BY_ID[n.opId] : null;
-      // M4：标题可由调用方覆盖（opts.nodeTitle）——运行态展示 OP 名称（§12.6），编辑态仍用 label（§12.2）
+      // 画布统一展示关联 OP 名称；找不到 OP 时明确提示已删除，不回退到 label / workflowNodeId
       var title = opts.nodeTitle ? opts.nodeTitle(id, n) : null;
-      if (title == null) title = n.label || (opDef ? opDef.name : '') || id;
-      // R6-S1：标题 / 元信息可来自实体名称（运行态标题 = OP 名）→ 拼 HTML 前转义（escText 由 api.js 提供，恒先于本模块加载）
-      html += '<div class="dn-title">' + escText(title) + '</div>';
+      if (title == null) title = opDef ? opDef.name : 'OP 已删除';
+      fullTitle = String(title);
+      nodeW = fitNodeWidth(fullTitle);
+      html += '<div class="dn-title">' + escText(fullTitle) + '</div>';
       var meta = opts.nodeMeta ? opts.nodeMeta(id, n) : ('v' + (n.opVersion || ''));
       html += '<div class="dn-meta">' + escText(meta || '') + '</div>';
       if (st && st.text) html += '<div class="dn-state">' + escText(st.text) + '</div>';
       if (n.outdated) html += '<span class="dn-warn">⚠</span>';
     }
+
+    n._w = nodeW;
+    el.style.width = nodeW + 'px';
+    if (fullTitle) el.title = n.noRecord ? (fullTitle + '（无执行记录）') : fullTitle;
 
     /* 编辑模式：渲染锚点 */
     if (opts.editable) {
@@ -226,7 +246,7 @@ var WFCanvas = (function () {
           if (!dragState.moved) return;
           var n = nodes[id];
           if (!n) return;
-          n.position.x = Math.max(0, Math.min(dragState.ox + dx, canvas.offsetWidth - NODE_W));
+          n.position.x = Math.max(0, Math.min(dragState.ox + dx, canvas.offsetWidth - nodeWidth(n)));
           n.position.y = Math.max(0, Math.min(dragState.oy + dy, canvas.offsetHeight - NODE_H));
           el.style.left = n.position.x + 'px';
           el.style.top = n.position.y + 'px';
@@ -322,21 +342,29 @@ var WFCanvas = (function () {
     var svg = createSvg(W, H, seq);
     canvas.appendChild(svg);
 
+    /* 先构建节点并计算各自实际宽度，再按实际宽度画边，最后挂载节点：
+     * 1) 节点自适应宽度必须参与锚点/连线坐标计算；
+     * 2) 节点仍保持在 SVG 上层（z-index）。 */
+    var frag = document.createDocumentFragment();
+    Object.keys(nodes).forEach(function (id) {
+      frag.appendChild(buildNodeEl(id, nodes[id], opts));
+    });
+
     var norm = normalizeEdges(edges);
     norm.forEach(function (e, i) {
       drawEdge(svg, e, nodes, opts, edges[i]);   // 传宿主数组原始对象（右键删除按对象定位）
     });
-    
-    Object.keys(nodes).forEach(function (id) {
-      canvas.appendChild(buildNodeEl(id, nodes[id], opts));
-    });
+
+    canvas.appendChild(frag);
 
     if (opts.editable) bindEditable(canvas, nodes, edges, opts);
   }
 
   return {
     NODE_W: NODE_W,
+    NODE_MAX_W: NODE_MAX_W,
     NODE_H: NODE_H,
+    measureNodeWidth: fitNodeWidth,
     ANCHOR_Y: ANCHOR_Y,
     EDGE_COLOR: EDGE_COLOR,
     EDGE_MARKER: EDGE_MARKER,

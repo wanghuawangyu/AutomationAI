@@ -12,7 +12,7 @@ import yaml as pyyaml
 
 from conftest import (FIXTURES, import_zip, import_yaml, rows_text, wait_for,
                       setup_export_dir, col_values, next_minute_wait, seed_prompt_client,
-                      seed_ops, api_request)
+                      seed_ops, api_request, create_workflow, node, op_id_of)
 
 TIME_RE = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$')
 
@@ -91,12 +91,136 @@ def test_tc_w3_workflow_list(page, server, ctx):
     page.locator('tbody tr', has_text='wf_deploy_prod').first.locator('td').first.click()
     wait_for(lambda: page.locator('.detail-row:visible').count() == 1)
     assert page.locator('.detail-row:visible .dag-node').count() == 3
-    page.locator('.detail-row:visible .dag-node', has_text='node_op').click()
+    page.locator('.detail-row:visible .dag-node', has_text='op_prompt_review').click()
     wait_for(lambda: '节点配置' in page.locator('.detail-row:visible .dc-right').first.inner_text())
+    assert 'node_op' not in page.locator('.detail-row:visible .dag-canvas').inner_text()
     page.locator('tbody tr', has_text='wf_deploy_stage').first.locator('td').first.click()
     wait_for(lambda: page.locator('.detail-row:visible').count() == 1)
     stroke = page.locator('.detail-row:visible .dag-edges path[stroke]').first.get_attribute('stroke')
     assert stroke == '#16a34a'
+
+
+def test_tc_w4_workflow_canvas_op_title_and_dynamic_size(page, server, ctx):
+    """节点标题展示 OP 名称；查看画布按最下节点坐标扩展，容器内可滚动"""
+    seed_ops(ctx)
+    op_id = op_id_of(ctx, 'op_prompt_review')
+    sid = 'a4' + '0' * 30
+    oid = 'a4' + '1' + '0' * 29
+    eid = 'a4' + '2' + '0' * 29
+    create_workflow(ctx, 'wf_canvas_dynamic', [
+        node(sid, 'node_start', 'start', 20, 120),
+        node(oid, 'node_101', 'op', 300, 700, opId=op_id, opVersion=1),
+        node(eid, 'node_end', 'end', 800, 760),
+    ], [
+        {'from': sid, 'to': oid, 'condition': 'on_success'},
+        {'from': oid, 'to': eid, 'condition': 'on_success'},
+    ])
+
+    page.goto(server.url('workflow.html'))
+    page.locator('#pageSize').first.select_option('50')
+    page.wait_for_timeout(300)
+    page.locator('tbody tr', has_text='wf_canvas_dynamic').first.locator('td').first.click()
+    wait_for(lambda: page.locator('.detail-row:visible .dag-node').count() == 3, desc='dynamic canvas nodes')
+
+    canvas = page.locator('.detail-row:visible .dag-canvas')
+    canvas_text = canvas.inner_text()
+    assert 'node_101' not in canvas_text
+    assert 'op_prompt_review' in canvas_text
+    assert canvas.evaluate('el => el.offsetHeight') >= 760 + 46
+
+    box = page.locator('.detail-row:visible .detail-canvas')
+    assert box.evaluate('el => el.offsetHeight') == 400
+    left = page.locator('.detail-row:visible .dc-scroll')
+    assert left.evaluate('el => el.scrollHeight') > left.evaluate('el => el.clientHeight')
+    assert page.locator('.detail-row:visible .dc-vbar').is_visible()
+    right = page.locator('.detail-row:visible .dc-right')
+    assert right.evaluate('el => el.offsetWidth') == 260
+    assert left.bounding_box()['x'] + left.bounding_box()['width'] <= right.bounding_box()['x']
+
+
+def test_tc_w4b_workflow_detail_canvas_horizontal_scroll(page, server, ctx):
+    """查看画布宽度至少覆盖全部节点；超出 .dc-left 可用宽度时横向滚动，且不挤占右侧节点详情面板"""
+    seed_ops(ctx)
+    op_id = op_id_of(ctx, 'op_prompt_review')
+    sid = 'a5' + '0' * 30
+    oid = 'a5' + '1' + '0' * 29
+    eid = 'a5' + '2' + '0' * 29
+    create_workflow(ctx, 'wf_canvas_hscroll', [
+        node(sid, 'node_start', 'start', 20, 120),
+        node(oid, 'node_101', 'op', 300, 120, opId=op_id, opVersion=1),
+        node(eid, 'node_end', 'end', 1400, 120),
+    ], [
+        {'from': sid, 'to': oid, 'condition': 'on_success'},
+        {'from': oid, 'to': eid, 'condition': 'on_success'},
+    ])
+
+    page.goto(server.url('workflow.html'))
+    page.locator('#pageSize').first.select_option('50')
+    page.wait_for_timeout(300)
+    page.locator('tbody tr', has_text='wf_canvas_hscroll').first.locator('td').first.click()
+    wait_for(lambda: page.locator('.detail-row:visible .dag-node').count() == 3, desc='hscroll canvas nodes')
+
+    canvas = page.locator('.detail-row:visible .dag-canvas')
+    scroller = page.locator('.detail-row:visible .dc-scroll')
+    right = page.locator('.detail-row:visible .dc-right')
+    assert canvas.evaluate('el => el.offsetWidth') >= 1400 + 130
+    assert scroller.evaluate('el => el.scrollWidth') > scroller.evaluate('el => el.clientWidth')
+    assert page.locator('.detail-row:visible .dc-hbar').is_visible()
+    assert page.locator('.detail-row:visible .dc-vbar').is_visible()
+    assert right.evaluate('el => el.offsetWidth') == 260
+    sb = scroller.bounding_box()
+    rb = right.bounding_box()
+    assert sb['x'] + sb['width'] <= rb['x']
+
+
+def test_tc_w1b_workflow_editor_canvas_adaptive(page, server, ctx):
+    """编辑画布铺满中间容器；窄窗口下画布覆盖全部节点并横向滚动，右侧节点详情面板宽度保持不变"""
+    seed_ops(ctx)
+    op_id = op_id_of(ctx, 'op_prompt_review')
+    sid = 'a6' + '0' * 30
+    oid = 'a6' + '1' + '0' * 29
+    eid = 'a6' + '2' + '0' * 29
+    create_workflow(ctx, 'wf_editor_adaptive', [
+        node(sid, 'node_start', 'start', 20, 120),
+        node(oid, 'node_101', 'op', 300, 120, opId=op_id, opVersion=1),
+        node(eid, 'node_end', 'end', 700, 120),
+    ], [
+        {'from': sid, 'to': oid, 'condition': 'on_success'},
+        {'from': oid, 'to': eid, 'condition': 'on_success'},
+    ])
+
+    page.goto(server.url('workflow.html'))
+    page.locator('#pageSize').first.select_option('50')
+    page.wait_for_timeout(300)
+    page.locator('tbody tr', has_text='wf_editor_adaptive').first.locator('button:has-text("编辑")').click()
+    wait_for(lambda: page.locator('#dagCanvas .dag-node').count() == 3, desc='editor adaptive nodes')
+
+    canvas = page.locator('#dagCanvas')
+    scroller = page.locator('.dag-scroll')
+    panel = page.locator('#nodePanel')
+
+    # 宽屏：中间容器比节点总宽更宽 → 画布铺满容器，不显示横向滚动条
+    page.set_viewport_size({'width': 1920, 'height': 950})
+    page.wait_for_timeout(300)
+    assert canvas.evaluate('el => el.offsetWidth') == scroller.evaluate('el => el.clientWidth')
+    assert not page.locator('#dagHBar').is_visible()
+    assert panel.evaluate('el => el.offsetWidth') == 320
+    sb = scroller.bounding_box()
+    pb = panel.bounding_box()
+    assert sb['x'] + sb['width'] <= pb['x']
+
+    # 窄屏：画布至少覆盖全部节点，超出中间容器 → 横向滚动；右侧面板仍完整保留
+    page.set_viewport_size({'width': 1000, 'height': 950})
+    page.wait_for_timeout(400)
+    assert canvas.evaluate('el => el.offsetWidth') >= 700 + 130
+    assert scroller.evaluate('el => el.scrollWidth') > scroller.evaluate('el => el.clientWidth')
+    assert page.locator('#dagHBar').is_visible()
+    assert panel.evaluate('el => el.offsetWidth') == 320
+    sb = scroller.bounding_box()
+    pb = panel.bounding_box()
+    assert sb['x'] + sb['width'] <= pb['x']
+
+    page.set_viewport_size({'width': 1680, 'height': 950})
 
 
 def test_tc_w2_workflow_lifecycle(page, server, ctx):
@@ -217,6 +341,7 @@ def test_tc_w1_workflow_editor(page, server, ctx):
     }""", {'tx': tx, 'ty': ty})
     wait_for(lambda: page.locator('#dagCanvas .dag-node').count() == 3, desc='node created')
     wait_for(lambda: 'op_prompt_review' in page.locator('#nodePanelBody').inner_text(), desc='panel shows node')
+    assert 'node_101' not in page.locator('#dagCanvas').inner_text()
 
     # 3. 锚点连线（Start→OP、OP→End）
     def anchor_center(label_from):
@@ -239,9 +364,9 @@ def test_tc_w1_workflow_editor(page, server, ctx):
         page.mouse.up()
         page.wait_for_timeout(150)
 
-    connect('Start', 'node_101')
+    connect('Start', 'op_prompt_review')
     wait_for(lambda: page.locator('#dagCanvas .dag-edges path[stroke]').count() == 1, desc='edge start->op')
-    connect('node_101', 'End')
+    connect('op_prompt_review', 'End')
     wait_for(lambda: page.locator('#dagCanvas .dag-edges path[stroke]').count() == 2, desc='edge op->end')
     assert page.locator('#dagCanvas .dag-edges path[stroke]').first.get_attribute('stroke') == '#16a34a'
 
@@ -262,11 +387,11 @@ def test_tc_w1_workflow_editor(page, server, ctx):
     wait_for(lambda: page.locator('#dagCanvas .dag-edges path[stroke]').count() == 1, desc='edge removed')
 
     # 5. 重建连线
-    connect('node_101', 'End')
+    connect('op_prompt_review', 'End')
     wait_for(lambda: page.locator('#dagCanvas .dag-edges path[stroke]').count() == 2)
 
     # 6. 节点详情配置（Client + 字面量绑定）→ 保存
-    page.locator('#dagCanvas .dag-node', has_text='node_101').click()
+    page.locator('#dagCanvas .dag-node', has_text='op_prompt_review').click()
     wait_for(lambda: page.locator('#nodePanelBody select').count() > 0)
     # Client 下拉选择 Claude Code
     page.locator('#nodePanelBody select').first.select_option(label='Claude Code')

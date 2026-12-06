@@ -324,6 +324,51 @@ def test_op_detail_layout(page, ctx, history_seed):
     assert page.locator('#opDetailRunName').inner_text() == '(—)'
 
 
+def test_workflow_detail_canvas_adaptive_width(page, ctx, history_seed):
+    """执行详情容器自适应；画布至少覆盖全部节点，节点使用持久化坐标"""
+    page.goto(ctx.url('index.html') + '?runId=r00')
+    wait_for(lambda: page.locator('#view-wf-detail.active').count() == 1)
+    wait_for(lambda: page.locator('#execCanvas .dag-node').count() >= 3)
+
+    canvas = page.locator('#execCanvas')
+    canvas_box = canvas.bounding_box()
+    scroll_width = page.locator('.exec-dag-scroll').evaluate('el => el.clientWidth')
+    assert canvas_box['width'] == max(scroll_width, 854)
+
+    systems = page.locator('#execCanvas .dag-node.node-system')
+    start_box = systems.first.bounding_box()
+    end_box = systems.last.bounding_box()
+    assert abs((start_box['x'] - canvas_box['x']) - 40) <= 1
+    assert abs(((end_box['x'] + end_box['width']) - canvas_box['x']) - 830) <= 1
+    assert page.locator('#execDagHBar').evaluate('el => getComputedStyle(el).display') == 'none'
+
+
+def test_workflow_detail_canvas_horizontal_scroll(page, ctx, history_seed):
+    """窗口收窄后，画布宽度不裁切节点并出现横向滚动"""
+    page.goto(ctx.url('index.html') + '?runId=r00')
+    wait_for(lambda: page.locator('#view-wf-detail.active').count() == 1)
+    wait_for(lambda: page.locator('#execCanvas .dag-node').count() >= 3)
+
+    page.set_viewport_size({'width': 1000, 'height': 900})
+    wait_for(lambda: page.locator('#execCanvas').evaluate('el => el.offsetWidth') == 854)
+
+    scroller = page.locator('.exec-dag-scroll')
+    metrics = scroller.evaluate('el => ({client: el.clientWidth, scroll: el.scrollWidth, overflowX: getComputedStyle(el).overflowX})')
+    canvas_box = page.locator('#execCanvas').bounding_box()
+    assert canvas_box['width'] == 854
+    assert canvas_box['width'] > metrics['client']
+    assert metrics['scroll'] > metrics['client']
+    assert metrics['overflowX'] == 'auto'
+
+    bar = page.locator('#execDagHBar')
+    wait_for(lambda: bar.evaluate('el => getComputedStyle(el).display') == 'block')
+    thumb = page.locator('#execDagHThumb')
+    before = thumb.evaluate('el => el.style.transform')
+    scroller.evaluate('el => { el.scrollLeft = el.scrollWidth - el.clientWidth; el.dispatchEvent(new Event("scroll")); }')
+    wait_for(lambda: thumb.evaluate('el => el.style.transform') != before)
+    assert scroller.evaluate('el => el.scrollLeft') > 0
+
+
 def test_workflow_detail_times(page, ctx, history_seed):
     page.goto(ctx.url('index.html') + '?runId=r00')
     wait_for(lambda: page.locator('#view-wf-detail.active').count() == 1)

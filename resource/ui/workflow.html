@@ -80,10 +80,20 @@
   .expand-arrow{display:inline-block;font-size:10px;color:var(--text-3);transition:transform .15s;width:14px}
   .row.expanded .expand-arrow{transform:rotate(90deg)}
   .detail-panel{width:100%;padding:12px 16px 16px 40px;background:var(--bg-soft,#f9fafc);border-bottom:1px solid var(--border-soft)}
-  .detail-canvas{display:flex;flex-direction:column;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:#fff;height:420px}
-  .detail-canvas .dc-body{display:flex;flex:1;overflow:hidden}
-  .detail-canvas .dc-left{flex:1;overflow:auto;position:relative}
-  .detail-canvas .dc-right{width:260px;border-left:1px solid var(--border);overflow:auto;padding:14px 16px}
+  .detail-canvas{display:flex;flex-direction:column;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:#fff;height:400px}
+  .detail-canvas .dc-body{display:flex;flex:1;min-height:0;overflow:hidden}
+  .detail-canvas .dc-left{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;position:relative}
+  .detail-canvas .dc-scroll{flex:1;min-height:0;overflow-x:auto;overflow-y:auto;scrollbar-width:none;-ms-overflow-style:none}
+  .detail-canvas .dc-scroll::-webkit-scrollbar{display:none}
+  .detail-canvas .dc-right{width:260px;flex:0 0 260px;border-left:1px solid var(--border);overflow:auto;padding:14px 16px}
+  .dc-hbar,.dag-hbar{display:none;height:12px;margin:0 12px 10px;position:relative;background:#f1f3f7;border-radius:6px;cursor:pointer;touch-action:none;user-select:none;flex:0 0 12px}
+  .dc-hbar.show,.dag-hbar.show{display:block}
+  .dc-vbar{display:none;position:absolute;right:0;top:0;bottom:22px;width:12px;background:#f1f3f7;border-radius:6px;cursor:pointer;touch-action:none;user-select:none;z-index:4}
+  .dc-vbar.show{display:block}
+  .dc-vthumb{position:absolute;left:2px;right:2px;top:0;min-height:40px;background:#c3c8d0;border-radius:5px}
+  .dc-vthumb:hover{background:#aab1bd}
+  .dc-hthumb,.dag-hthumb{position:absolute;top:2px;bottom:2px;left:0;min-width:40px;background:#c3c8d0;border-radius:5px}
+  .dc-hthumb:hover,.dag-hthumb:hover{background:#aab1bd}
   .dc-left .dag-node.dc-highlight{border-color:#f59e0b;box-shadow:0 0 0 3px rgba(245,158,11,.3)}
   .row:last-child{border-bottom:0}
   .row:hover{background:#fafbfd}
@@ -162,7 +172,8 @@
   .legend-dot{width:9px;height:9px;border-radius:50%;display:inline-block}
   .ld-fail{background:#dc2626}.ld-success{background:#16a34a}.ld-always{background:#3b6ef6}.ld-system{background:#16a34a}
 
-  .dag-scroll{flex:1;overflow:auto;background:var(--bg)}
+  .dag-scroll{flex:1;min-width:0;overflow-x:auto;overflow-y:hidden;background:var(--bg);scrollbar-width:none;-ms-overflow-style:none}
+  .dag-scroll::-webkit-scrollbar{display:none}
 
   /* 画布节点/连线/锚点样式统一由 workflow-canvas.css 提供 */
 
@@ -333,7 +344,7 @@
 
       <div class="warn-bar" id="warnBar">
         <span>⚠</span>
-        <span>该 Workflow 有 2 个节点需要手动修改 OP 配置（node_check、node_review）</span>
+        <span>该 Workflow 的节点需要更新，请检查 OP 版本与配置</span>
       </div>
 
       <!-- 基础信息 + 入参 / 出参 -->
@@ -414,6 +425,9 @@
               </svg>
               <!-- 节点由 JS 渲染 -->
             </div>
+          </div>
+          <div class="dag-hbar" id="dagHBar" aria-hidden="true">
+            <div class="dag-hthumb" id="dagHThumb"></div>
           </div>
         </div>
 
@@ -864,6 +878,99 @@
   });
 
   /* ==================== 行内展开详情（列表） ==================== */
+  /* 横向滚动条：原生滚动条在部分 Chromium 中为悬浮隐藏样式，这里始终渲染一条细滚动条 */
+  function syncHScroll(scroller, bar, thumb) {
+    if (!scroller || !bar || !thumb) return;
+    var max = scroller.scrollWidth - scroller.clientWidth;
+    if (max <= 1 || scroller.clientWidth <= 0) {
+      bar.classList.remove('show');
+      return;
+    }
+    bar.classList.add('show');
+    var track = bar.clientWidth;
+    var thumbW = Math.max(40, Math.round(track * scroller.clientWidth / scroller.scrollWidth));
+    thumbW = Math.min(track, thumbW);
+    thumb.style.width = thumbW + 'px';
+    thumb.style.left = Math.round((track - thumbW) * (scroller.scrollLeft / max)) + 'px';
+  }
+
+  function bindHScroll(scroller, bar, thumb) {
+    if (!scroller || !bar || !thumb || scroller.dataset.hbound === '1') return;
+    scroller.dataset.hbound = '1';
+    scroller.addEventListener('scroll', function () { syncHScroll(scroller, bar, thumb); });
+    bar.addEventListener('mousedown', function (e) {
+      if (e.target === thumb) return;
+      var rect = bar.getBoundingClientRect();
+      var ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      scroller.scrollLeft = ratio * (scroller.scrollWidth - scroller.clientWidth);
+      syncHScroll(scroller, bar, thumb);
+    });
+    thumb.addEventListener('mousedown', function (e) {
+      e.preventDefault();
+      var startX = e.clientX;
+      var startLeft = scroller.scrollLeft;
+      var max = scroller.scrollWidth - scroller.clientWidth;
+      var maxThumbLeft = Math.max(1, bar.clientWidth - thumb.offsetWidth);
+      function onMove(ev) {
+        scroller.scrollLeft = startLeft + (ev.clientX - startX) / maxThumbLeft * max;
+        syncHScroll(scroller, bar, thumb);
+      }
+      function onUp() {
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+      }
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+  }
+
+  function syncVScroll(scroller, bar, thumb) {
+    if (!scroller || !bar || !thumb) return;
+    var max = scroller.scrollHeight - scroller.clientHeight;
+    if (max <= 1 || scroller.clientHeight <= 0) {
+      bar.classList.remove('show');
+      return;
+    }
+    bar.classList.add('show');
+    var track = bar.clientHeight;
+    var thumbH = Math.max(40, Math.round(track * scroller.clientHeight / scroller.scrollHeight));
+    thumbH = Math.min(track, thumbH);
+    thumb.style.height = thumbH + 'px';
+    thumb.style.top = Math.round((track - thumbH) * (scroller.scrollTop / max)) + 'px';
+  }
+
+  function bindVScroll(scroller, bar, thumb) {
+    if (!scroller || !bar || !thumb || scroller.dataset.vbound === '1') return;
+    scroller.dataset.vbound = '1';
+    scroller.addEventListener('scroll', function () { syncVScroll(scroller, bar, thumb); });
+    bar.addEventListener('mousedown', function (e) {
+      if (e.target === thumb) return;
+      var rect = bar.getBoundingClientRect();
+      var ratio = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      scroller.scrollTop = ratio * (scroller.scrollHeight - scroller.clientHeight);
+      syncVScroll(scroller, bar, thumb);
+    });
+    thumb.addEventListener('mousedown', function (e) {
+      e.preventDefault();
+      var startY = e.clientY;
+      var startTop = scroller.scrollTop;
+      var max = scroller.scrollHeight - scroller.clientHeight;
+      var maxThumbTop = Math.max(1, bar.clientHeight - thumb.offsetHeight);
+      function onMove(ev) {
+        scroller.scrollTop = startTop + (ev.clientY - startY) / maxThumbTop * max;
+        syncVScroll(scroller, bar, thumb);
+      }
+      function onUp() {
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+      }
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+  }
+
+  var dcViews = {};
+
   /* G2：行内展开画布的容器 id 必须与名称无关（名称允许任意 UTF-8 字符，含 `"` 时拼进 HTML 属性会被截断 → 画布不渲染） */
   var dcViewSeq = 0;
   function toggleDetail(el, name, version) {
@@ -882,6 +989,9 @@
     if (!isOpen && detailRow) {
       var panel = detailRow.querySelector('.detail-panel');
       panel.id = 'panel_' + name;
+      // 先显示再渲染：画布宽度依赖 .dc-scroll 的实际可用宽度，隐藏状态下量到的是 0
+      detailRow.style.display = 'table-row';
+      panel.style.display = 'block';
       if (!panel.dataset.loaded) {
         var wf = WORKFLOW_BY_NAME[name];
         var canvasId = 'dcView' + (++dcViewSeq);   // G2：自增序号生成容器 id，不再用名称拼接
@@ -910,8 +1020,6 @@
       } else if (panel._historyTabs) {
         panel._historyTabs.showDetail();
       }
-      panel.style.display = 'block';
-      detailRow.style.display = 'table-row';
       el.querySelector('.expand-arrow').textContent = '▼';
     }
   }
@@ -942,7 +1050,11 @@
     html += '</div>';
     html += '<div class="dc-body">';
     var dcId = escText(canvasId);   // G2：id 值本身也经 escText 输出（画布容器不再依赖名称）
-    html += '<div class="dc-left" id="' + dcId + '"></div>';
+    html += '<div class="dc-left" id="' + dcId + '">';
+    html += '<div class="dc-scroll" id="' + dcId + '_scroll"><div class="dc-canvas-host" id="' + dcId + '_canvas"></div></div>';
+    html += '<div class="dc-vbar" id="' + dcId + '_vbar" aria-hidden="true"><div class="dc-vthumb" id="' + dcId + '_vthumb"></div></div>';
+    html += '<div class="dc-hbar" id="' + dcId + '_hbar" aria-hidden="true"><div class="dc-hthumb" id="' + dcId + '_hthumb"></div></div>';
+    html += '</div>';
     html += '<div class="dc-right" id="' + dcId + '_right">';
     html += '<div style="color:var(--text-3);font-size:13px;text-align:center;padding:40px 0">点击左侧节点<br>查看节点配置</div>';
     html += '</div>';
@@ -951,19 +1063,49 @@
     return html;
   }
 
+  /* OP 节点标题统一取关联 OP 名称；OP 已被删除时给出明确文案 */
+  function nodeOpTitle(n) {
+    var def = n && n.opId && typeof OP_BY_ID !== 'undefined' ? OP_BY_ID[n.opId] : null;
+    return def ? def.name : 'OP 已删除';
+  }
+
+  /* 查看画布：宽度至少覆盖容器，节点更宽时画布随之扩展并出现横向滚动 */
+  function dcCanvasSize(nodes, scroller) {
+    var maxRight = 0, maxY = 0;
+    Object.keys(nodes).forEach(function (id) {
+      var n = nodes[id];
+      if (!n || !n.position) return;
+      var w = n.kind === 'op' ? WFCanvas.measureNodeWidth(nodeOpTitle(n)) : WFCanvas.NODE_W;
+      maxRight = Math.max(maxRight, (n.position.x || 0) + w);
+      maxY = Math.max(maxY, n.position.y || 0);
+    });
+    return {
+      width: Math.max((scroller && scroller.clientWidth) || 0, maxRight + 24, 1),
+      height: Math.max(400, maxY + WFCanvas.NODE_H + 24)
+    };
+  }
+
   /* 查看界面画布：由 workflow-canvas.js 统一渲染（只读模式） */
   function renderDcCanvas(name, canvasId) {
     var wf = WORKFLOW_BY_NAME[name];
     if (!wf) return;
     var container = document.getElementById(canvasId);   // G2：与 buildDetailPanel 的 dcId 同一来源
     if (!container) return;
+    var canvasHost = document.getElementById(canvasId + '_canvas');
+    if (!canvasHost) return;
+    var scroller = document.getElementById(canvasId + '_scroll');
+    var hbar = document.getElementById(canvasId + '_hbar');
+    var hthumb = document.getElementById(canvasId + '_hthumb');
+    var vbar = document.getElementById(canvasId + '_vbar');
+    var vthumb = document.getElementById(canvasId + '_vthumb');
+    if (scroller && hbar && hthumb) bindHScroll(scroller, hbar, hthumb);
+    if (scroller && vbar && vthumb) bindVScroll(scroller, vbar, vthumb);
 
     var nodes = {};
     (wf.nodes || []).forEach(function (n) {
       nodes[n.workflowNodeId] = {
         workflowNodeId: n.workflowNodeId,
         kind: n.kind,
-        label: n.label,
         position: { x: (n.position ? n.position.x : 0) || 0, y: (n.position ? n.position.y : 0) || 0 },
         opId: n.opId,
         opVersion: n.opVersion,
@@ -972,11 +1114,20 @@
     });
 
     function draw() {
-      WFCanvas.render(container, nodes, wf.edges, {
+      var size = dcCanvasSize(nodes, scroller);
+      WFCanvas.render(canvasHost, nodes, wf.edges, {
+        width: size.width,
+        height: size.height,
         onNodeClick: function (id) { showDcNode(id, name); },
+        nodeTitle: function (id, n) { return nodeOpTitle(n); },
         nodeMeta: function (id, n) { return 'v' + (n.opVersion || '1'); }
       });
+      requestAnimationFrame(function () {
+        syncHScroll(scroller, hbar, hthumb);
+        syncVScroll(scroller, vbar, vthumb);
+      });
     }
+    dcViews[canvasId] = draw;
     draw();
 
     // N11（§13.3）：列表加载时同样调用 outdated-nodes，画布节点打 ⚠（与编辑器一致）
@@ -1009,9 +1160,8 @@
       }
     }
     if (!n) return;
-    var opDef = n.opId ? OP_BY_ID[n.opId] : null;
-    var opName = opDef ? opDef.name : '-';
-    var label = n.kind === 'start' ? 'Start' : n.kind === 'end' ? 'End' : (n.label || opName || id);
+    var opName = n.kind === 'op' ? nodeOpTitle(n) : '-';
+    var label = n.kind === 'start' ? 'Start' : n.kind === 'end' ? 'End' : nodeOpTitle(n);
     var html = '<div style="font-weight:600;margin-bottom:12px">' + escText(label) + '</div>';
     html += '<div style="font-size:12px;color:var(--text-3);margin-bottom:10px">节点配置</div>';
     html += '<div style="font-size:13px;line-height:2">';
@@ -1094,7 +1244,7 @@
         if (!outs.length) return;
         var labels = outs.map(function (nid) {
           var hit = (wf.nodes || []).filter(function (x) { return x.workflowNodeId === nid; })[0];
-          return hit ? (hit.label || nid) : nid;
+          return hit ? nodeOpTitle(hit) : 'OP 已删除';
         });
         warnBar.innerHTML = '<span>⚠</span><span>该 Workflow 有 ' + outs.length + ' 个节点需要更新（' + labels.join('、') + '）</span>';
       });
@@ -1114,10 +1264,10 @@
 
     document.getElementById('opLibSearch').value = '';
     renderOpLib();
+    // 先切到编辑视图再渲染：画布尺寸依赖 .dag-scroll 的实际可用宽度（已扣除右侧节点详情面板）
+    showView('editor');
     renderCanvas();
     renderNodePanel(null);
-
-    showView('editor');
   }
 
   /* 渲染 Workflow 入参 / 出参表格：数据一律来自被编辑对象（S4） */
@@ -1255,11 +1405,34 @@
   }
 
   /* ==================== 画布渲染（统一由 workflow-canvas.js 渲染） ==================== */
+  /* 编辑画布：宽度/高度至少铺满中间容器；节点超出时画布扩展，由 .dag-scroll 横向滚动。
+     中间容器不包含左侧 OP 库和右侧节点详情面板，因此画布不会覆盖节点详情区域。 */
+  function editorCanvasSize(nodes, scroller) {
+    var maxRight = 0, maxY = 0;
+    Object.keys(nodes).forEach(function (id) {
+      var n = nodes[id];
+      if (!n || !n.position) return;
+      var w = n.kind === 'op' ? WFCanvas.measureNodeWidth(nodeOpTitle(n)) : WFCanvas.NODE_W;
+      maxRight = Math.max(maxRight, (n.position.x || 0) + w);
+      maxY = Math.max(maxY, n.position.y || 0);
+    });
+    return {
+      width: Math.max((scroller && scroller.clientWidth) || 0, maxRight + 24, 1),
+      height: Math.max((scroller && scroller.clientHeight) || 0, maxY + WFCanvas.NODE_H + 24, 400)
+    };
+  }
+
   function renderCanvas() {
     var canvas = document.getElementById('dagCanvas');
-    WFCanvas.render(canvas, curNodes(), curEdges(), {
+    var scroller = canvas.closest ? canvas.closest('.dag-scroll') : null;
+    var nodes = curNodes();
+    var size = editorCanvasSize(nodes, scroller);
+    WFCanvas.render(canvas, nodes, curEdges(), {
+      width: size.width,
+      height: size.height,
       editable: true,
       selectedId: selectedNodeId,
+      nodeTitle: function (id, n) { return nodeOpTitle(n); },
       nodeMeta: function (id, n) {
         var def = OP_BY_ID[n.opId];
         return 'OP v' + n.opVersion + ' · ' + (def ? def.timeoutSeconds : '—') + 's';
@@ -1279,6 +1452,9 @@
       onEdgeContextMenu: function (x, y, edge) { showEdgeContextMenu(x, y, edge); },
       connectingNow: function () { return !!connecting; },
       setConnecting: function (st) { connecting = st; }
+    });
+    requestAnimationFrame(function () {
+      syncHScroll(scroller, document.getElementById('dagHBar'), document.getElementById('dagHThumb'));
     });
     if (selectedNodeId && curNodes()[selectedNodeId]) markSelected(selectedNodeId);
   }
@@ -1345,7 +1521,7 @@
       var x = e.clientX - rect.left - NODE_W / 2;
       var y = e.clientY - rect.top - NODE_H / 2;
 
-      x = Math.max(8, Math.min(x, canvas.offsetWidth - NODE_W - 8));
+      x = Math.max(8, Math.min(x, canvas.offsetWidth - (WFCanvas.NODE_MAX_W || 260) - 8));
       y = Math.max(8, Math.min(y, canvas.offsetHeight - NODE_H - 8));
 
       createNode(dragOp, x, y);
@@ -1483,14 +1659,13 @@
     }
 
     var opDef = OP_BY_ID[n.opId];
-    var opName = opDef ? opDef.name : '(已删除)';
+    var opName = opDef ? opDef.name : 'OP 已删除';
     var opTimeoutS = opDef ? opDef.timeoutSeconds : '—';
 
     var html = '';
 
-    /* 基本信息 */
+    /* 基本信息：节点内部 ID 不展示，避免暴露 node_xxx 这类技术标识 */
     html += '<div class="panel-section">';
-    html += '<div class="ps-row"><span class="ps-k">节点</span><span class="ps-v mono">' + id + '</span></div>';
     html += '<div class="ps-row"><span class="ps-k">OP</span><span class="ps-v">' + opName +
             ' <span class="tag tag-ver">v' + n.opVersion + '</span></span></div>';
     html += '<div class="ps-row"><span class="ps-k">超时</span><span class="ps-v">' + opTimeoutS +
@@ -1686,6 +1861,11 @@
   }
 
   /* ==================== 节点详情面板拖拽宽度 ==================== */
+  (function bindDagHScroll() {
+    var scroller = document.querySelector('.dag-scroll');
+    bindHScroll(scroller, document.getElementById('dagHBar'), document.getElementById('dagHThumb'));
+  })();
+
   (function bindPanelResizer() {
     var resizer = document.getElementById('panelResizer');
     var panel = document.getElementById('nodePanel');
@@ -1712,6 +1892,23 @@
       dragging = false;
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
+      // 节点详情面板变宽/变窄后，中间画布可用宽度变化 → 重新计算画布与滚动条
+      if (views.editor.classList.contains('active')) renderCanvas();
+    });
+  })();
+
+  /* 窗口尺寸变化：编辑画布与已展开的行内查看画布都按新的容器宽度重算 */
+  (function bindAdaptiveResize() {
+    var timer = null;
+    window.addEventListener('resize', function () {
+      clearTimeout(timer);
+      timer = setTimeout(function () {
+        if (views.editor.classList.contains('active')) renderCanvas();
+        Object.keys(dcViews).forEach(function (canvasId) {
+          var scroller = document.getElementById(canvasId + '_scroll');
+          if (scroller && scroller.offsetParent !== null) dcViews[canvasId]();
+        });
+      }, 120);
     });
   })();
 

@@ -29,10 +29,10 @@ Job / Workflow / OP 三个管理页目前只能看对象本身配置，看不到
 | 层 | 文件/对象 | 改动 |
 |---|---|---|
 | 前端 | `resource/ui/job.html` | 列表列调整；展开区双标签；Job 执行历史 |
-| 前端 | `resource/ui/workflow.html` | 展开区双标签；Workflow 执行历史 |
+| 前端 | `resource/ui/workflow.html` | 展开区双标签；Workflow 执行历史；行内详情与编辑画布自适应尺寸及滚动条 |
 | 前端 | `resource/ui/op.html` | 展开区双标签；OP 执行历史（step 粒度） |
 | 前端 | `resource/ui/history-tabs.js` | 新增：三页共用的标签、历史表、分页、空态/错误态与请求竞态处理 |
-| 前端 | `resource/ui/index.html` | 支持 `?runId=&stepId=&activationSeq=&retrySeq=` 深链打开运行详情；OP 执行详情标题/折叠/输出高度调整；OP / Workflow 详情 info-grid 增加起止时间 |
+| 前端 | `resource/ui/index.html` | 支持 `?runId=&stepId=&activationSeq=&retrySeq=` 深链打开运行详情；OP 执行详情标题/折叠/输出高度调整；OP / Workflow 详情 info-grid 增加起止时间；Workflow 执行详情画布宽度自适应 |
 | 前端 | `resource/ui/workflow-canvas.js`、`workflow-canvas.css` | 运行态无执行记录节点置灰、不可点击 |
 | 前端 | `resource/ui/api.js` | 不改；历史逻辑放入 `history-tabs.js`，复用现有请求与格式化函数 |
 | 后端 | `resource/schema.sql` | `job_runs` 增加 `job_name TEXT`，新增历史查询索引 |
@@ -249,6 +249,15 @@ index.html?runId=<runId>&stepId=<stepId>&activationSeq=<a>&retrySeq=<r>
 - 时间统一本地时区展示，格式与现有 `fmtTime` 一致。
 - OP 执行详情标题、折叠图标、输出滚动条与现有页面风格一致，不引入外部依赖。
 
+### 4.7 Workflow 画布展示
+
+- 适用范围：Workflow 列表行内查看详情、Workflow 编辑界面、Workflow 执行详情。
+- 画布宽度不与窗口固定绑定：取所在容器可用宽度与全部节点右边界（含实际节点标题宽度 + 24px 留白）中的较大值。
+- 画布宽度超过容器时，在容器内显示始终可见的水平滚动条；使用持久化节点坐标，不做横向拉伸。
+- 编辑界面为画布预留右侧 320px 节点详情面板，行内查看详情为画布预留右侧 260px 节点配置面板；画布宽度按扣除面板后的中间区域计算，不覆盖或挤压详情区域。
+- 行内查看详情容器默认高度 400px；画布高度至少 400px。节点实际占用高度超过 400px 时，容器高度不变，画布自动增高，并显示始终可见的垂直滚动条。
+- 窗口尺寸变化、拖拽调整编辑界面节点面板宽度后，画布尺寸与滚动条同步重算。
+
 ---
 
 ## 5. 数据与接口变更
@@ -399,6 +408,13 @@ WHERE job_kind = 'virtual'
 
 22. 三个页面的新建/编辑/删除/复制/导出/运行等原有功能不受影响。
 23. `cargo test` 全量通过；`tests/ui` 现有用例全量通过。
+
+### 7.8 Workflow 画布展示
+
+- 行内查看详情默认容器高度为 400px，画布高度不小于 400px；节点超出时画布增高、容器不变。
+- 节点宽度或高度超出容器时，可分别在容器内水平、垂直滚动，节点不被裁切。
+- 画布宽度只使用中间可用区域，右侧节点详情面板（编辑 320px / 行内查看 260px）始终完整可见。
+- 宽屏时画布铺满容器；窄屏时出现水平滚动条，不横向拉伸节点。
 
 ---
 

@@ -200,6 +200,27 @@ HT -> HT : 显示“对象不存在或已删除”
 @enduml
 ```
 
+### 4.6 Workflow 画布尺寸与滚动
+
+| 项 | 规则 |
+|---|---|
+| 适用范围 | Workflow 列表行内查看详情、`workflow.html` 编辑界面、`index.html` Workflow 执行详情 |
+| 节点边界 | 最右边界 = 节点 `position.x` + 该节点实际宽度；OP 节点宽度由 `WFCanvas.measureNodeWidth()` 按标题计算（130~260px），Start/End 使用固定宽；最下边界 = `position.y + 46` |
+| 画布宽度 | `max(容器内容区宽度, 最右边界 + 24px)` |
+| 行内查看容器高度 | 固定 `400px`（`.detail-canvas`） |
+| 行内查看画布高度 | `max(400, 最下边界 + 24px)`；节点占用不足 400 时保持 400，超出时画布增高、容器不变 |
+| 编辑画布高度 | `max(.dag-scroll 可用高度, 最下边界 + 24px, 400px)` |
+| 编辑/行内详情面板 | 编辑页 `.dag-wrap` 先扣除 240px OP 库和 320px 节点详情面板；行内详情 `.dc-left` 与 260px `.dc-right` 并排；画布宽度不包含右侧面板 |
+| 滚动条 | `.dag-scroll` / `.dc-scroll` 隐藏原生滚动条，使用始终可见的自定义滚动条；行内查看在画布底部显示水平条、右侧显示垂直条，均支持拖动滑块和点击轨道 |
+| 重算时机 | 画布首次渲染、窗口 resize（120ms 防抖）、编辑页节点面板拖拽结束、行内详情展开后再测量；展开前不渲染画布，避免容器宽度为 0 |
+
+实现要点：
+
+- 行内详情先设置 `.detail-row { display: table-row }` 与 `.detail-panel { display:block }`，再调用 `renderDcCanvas()`；否则 `clientWidth` 为 0，画布无法铺满。
+- 自定义水平条位于 `.dc-left` 底部；垂直条绝对定位在 `.dc-left` 右侧（`top:0; bottom:22px`），不额外挤占画布宽度。
+- `editorCanvasSize()` 与 `dcCanvasSize()` 分别使用各自滚动容器；不得用 `window.innerWidth`，否则会覆盖右侧节点详情面板。
+- 画布超出容器时不做节点横向拉伸，直接保留持久化坐标，由滚动条查看全部节点。
+
 ---
 
 ## 5. 接口与数据契约

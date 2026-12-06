@@ -15,7 +15,7 @@
 .dag-edges path{pointer-events:stroke;cursor:pointer}
 
 /* ---------- 节点（OP 块） ---------- */
-.dag-node{position:absolute;width:130px;min-height:46px;background:#fff;border:1.5px solid #d8dde6;border-radius:9px;padding:5px 10px;cursor:pointer;z-index:2;display:flex;flex-direction:column;justify-content:center;box-sizing:border-box;transition:border-color .15s,box-shadow .15s}
+.dag-node{position:absolute;width:130px;min-width:130px;max-width:260px;min-height:46px;background:#fff;border:1.5px solid #d8dde6;border-radius:9px;padding:5px 10px;cursor:pointer;z-index:2;display:flex;flex-direction:column;justify-content:center;box-sizing:border-box;transition:border-color .15s,box-shadow .15s}
 .dag-node:hover{border-color:#b9cbfb}
 .dag-node.selected{border-color:#3b6ef6;box-shadow:0 0 0 3px rgba(59,110,246,.16)}
 .dag-node.outdated{border-color:#e8b84b;background:#fffdf7}
