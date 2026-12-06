@@ -119,7 +119,7 @@
 
 ### T8 Job 页接入
 
-- **任务描述**：删除列表 Target 列及对应单元格；仅移除展示列，保留 `target_name` 搜索条件；在最近运行结果之前增加“最近运行时间”，取 `lastRun.startedAtMs`，与最近运行结果同源；展开区改为“详情 / 执行历史”双标签，历史接入 `/api/jobs/:id/runs`；“查看”输出 `index.html?runId=<runId>` 的 `<a href>` 超链接。
+- **任务描述**：删除列表 Target 列及对应单元格；仅移除展示列，保留 `target_name` 搜索条件；在最近运行结果之后增加“最近运行时间”，取 `lastRun.startedAtMs`，与最近运行结果同源；展开区改为“详情 / 执行历史”双标签，历史接入 `/api/jobs/:id/runs`；“查看”输出 `index.html?runId=<runId>` 的 `<a href>` 超链接。
 - **涉及模块/文件**：`resource/ui/job.html`
 - **产出物**：Job 列表与展开区改造。
 - **对应设计条目**：`design.md` §4.1、§5.2
