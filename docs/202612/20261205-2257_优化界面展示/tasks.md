@@ -11,7 +11,7 @@
 |---|---|---|---|
 | M1 | 数据层与三个历史接口可用 | `job_name` 列与索引、启动迁移回填、引擎写入、Run 返回 `jobName`、三个分页接口 | `cargo test` 通过；三个接口经 curl 验证分页、排序、参数错误、对象不存在、`jobName`/`jobKind` 均符合设计 |
 | M2 | 三页“详情 / 执行历史”可用 | `history-tabs.js` 公共组件；Job、Workflow、OP 三页接入 | 三页展开后可切标签、翻页；每次切到执行历史都实时请求；列与分页符合设计 |
-| M3 | “查看”深链可用 | `index.html` 深链解析与 step 定位 | 三类历史的“查看”均能打开对应详情并定位记录；刷新后仍可复现 |
+| M3 | “查看”/名称超链接与深链可用 | `history-tabs.js` + `index.html` 深链解析与 step 定位 | 三类历史的“查看”和运行历史页名称均为 `<a href>`，都能打开对应详情并定位记录；刷新后仍可复现 |
 | M4 | 自动化与回归完成 | Rust 单测、`tests/ui/test_history.py`、全量回归结果 | `cargo test` 全绿；新增 UI 用例全绿；现有 `tests/ui` 全绿 |
 
 ## 2. 任务粒度约定
@@ -104,7 +104,7 @@
 
 ### T7 前端公共组件 `history-tabs.js`
 
-- **任务描述**：实现标签栏、详情节点挂载、历史表格、分页、空态与错误态、请求竞态保护；历史标签每次激活重置 `page=1` 并实时请求，不使用缓存。
+- **任务描述**：实现标签栏、详情节点挂载、历史表格、分页、空态与错误态、请求竞态保护；历史标签每次激活重置 `page=1` 并实时请求，不使用缓存；操作列支持输出 `<a href>` 查看链接。
 - **涉及模块/文件**：`resource/ui/history-tabs.js`（新增）
 - **产出物**：供三页调用的 `mountHistoryTabs(options)` 及内部格式化函数。
 - **对应设计条目**：`design.md` §3、§4.1、§4.2、§8
@@ -113,12 +113,13 @@
   2. 用 mock endpoint 验证：首次激活发请求、切走再切回重新发请求、翻页发请求、失败显示重试入口；
   3. 快速连续切换时，只渲染最后一次请求结果；
   4. 空数据与接口错误分别显示空态、错误态；
-  5. 分页按钮按 `total` 禁用边界；异常空页显示空态并保留 `total`，不自动回退。
+  5. 分页按钮按 `total` 禁用边界；异常空页显示空态并保留 `total`，不自动回退；
+  6. 操作列“查看”为 `<a href>`，不得只绑定 JS 点击。
 - **回退**：删除该文件；三页尚未接入，无影响。
 
 ### T8 Job 页接入
 
-- **任务描述**：删除列表 Target 列及对应单元格；仅移除展示列，保留 `target_name` 搜索条件；在最近运行结果之前增加“最近运行时间”，取 `lastRun.startedAtMs`，与最近运行结果同源；展开区改为“详情 / 执行历史”双标签，历史接入 `/api/jobs/:id/runs`。
+- **任务描述**：删除列表 Target 列及对应单元格；仅移除展示列，保留 `target_name` 搜索条件；在最近运行结果之前增加“最近运行时间”，取 `lastRun.startedAtMs`，与最近运行结果同源；展开区改为“详情 / 执行历史”双标签，历史接入 `/api/jobs/:id/runs`；“查看”输出 `index.html?runId=<runId>` 的 `<a href>` 超链接。
 - **涉及模块/文件**：`resource/ui/job.html`
 - **产出物**：Job 列表与展开区改造。
 - **对应设计条目**：`design.md` §4.1、§5.2
@@ -133,7 +134,7 @@
 
 ### T9 Workflow 页接入
 
-- **任务描述**：展开区改为“详情 / 执行历史”双标签；历史接入 `/api/workflows/:id/runs`；Job 名称取 `jobName`；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`。
+- **任务描述**：展开区改为“详情 / 执行历史”双标签；历史接入 `/api/workflows/:id/runs`；“查看”输出 `index.html?runId=<runId>` 的 `<a href>` 超链接；Job 名称取 `jobName`；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`。
 - **涉及模块/文件**：`resource/ui/workflow.html`
 - **产出物**：Workflow 展开区改造。
 - **对应设计条目**：`design.md` §4.1、§5.3
@@ -146,7 +147,7 @@
 
 ### T10 OP 页接入
 
-- **任务描述**：展开区改为“详情 / 执行历史”双标签；历史接入 `/api/ops/:id/runs`；按 step 粒度展示，结果、开始时间、耗时取 `step*` 字段；Job 名称取 `jobName`；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`。
+- **任务描述**：展开区改为“详情 / 执行历史”双标签；历史接入 `/api/ops/:id/runs`；“查看”输出带 `runId/stepId/activationSeq/retrySeq` 的 `<a href>` 超链接；按 step 粒度展示，结果、开始时间、耗时取 `step*` 字段；Job 名称取 `jobName`；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`。
 - **涉及模块/文件**：`resource/ui/op.html`
 - **产出物**：OP 展开区改造。
 - **对应设计条目**：`design.md` §4.1、§5.4
@@ -160,7 +161,7 @@
 
 ### T11 `index.html` 深链承接
 
-- **任务描述**：解析 `runId`、`stepId`、`activationSeq`、`retrySeq`；请求 Run 详情；按 `target.kind` 打开 OP 或 Workflow 详情；按三元组定位 step 记录；`stepId` 存在但记录不匹配时回退该 step 最新记录，`stepId` 不存在时回退该 Run 默认最新记录。
+- **任务描述**：解析 `runId`、`stepId`、`activationSeq`、`retrySeq`；请求 Run 详情；按 `target.kind` 打开 OP 或 Workflow 详情；按三元组定位 step 记录；`stepId` 存在但记录不匹配时回退该 step 最新记录，`stepId` 不存在时回退该 Run 默认最新记录；运行历史页名称列改为 `index.html?runId=<runId>` 的 `<a href>` 超链接。
 - **涉及模块/文件**：`resource/ui/index.html`
 - **产出物**：深链入口、详情切换与 step 定位逻辑。
 - **对应设计条目**：`design.md` §4.3、§8
@@ -170,12 +171,13 @@
   3. `stepId` 存在但 `activationSeq/retrySeq` 不匹配时，选中该 step 最新记录；
   4. `stepId` 不存在时，选中该 Run 默认最新记录；
   5. 刷新页面后定位结果一致；
-  6. `pytest tests/ui/test_exec.py -q` 通过。
+  6. 运行历史页名称列为 `<a href>`，左键当前窗口打开，右键可新窗口打开；
+  7. `pytest tests/ui/test_exec.py -q` 通过。
 - **回退**：移除查询参数解析；原有进入方式不受影响。
 
 ### T12 新增 `tests/ui/test_history.py`
 
-- **任务描述**：新增自动化用例，覆盖三个接口的分页与错误、三页历史与实时刷新、列严格性、触发方式映射、waiting/running/terminating 状态、空态、详情不变、Job 搜索 Target、空快照降级、深链两级回退、Job 删除后名称展示。
+- **任务描述**：新增自动化用例，覆盖三个接口的分页与错误、三页历史与实时刷新、列严格性、触发方式映射、waiting/running/terminating 状态、空态、详情不变、Job 搜索 Target、空快照降级、深链两级回退、Job 删除后名称展示、执行历史“查看”与运行历史名称的 `<a href>` 形态。
 - **涉及模块/文件**：`tests/ui/test_history.py`（新增）
 - **产出物**：可重复执行的 API 与 Playwright 用例。
 - **对应设计条目**：`design.md` §12.1；`test-case.md` 第 2、4、5 节（第 3 节迁移/引擎用例由 T6 覆盖）
@@ -184,7 +186,7 @@
   2. 用例使用 `conftest` 的临时实例，不依赖 7878；
   3. 用请求计数或响应差异断言“每次切到执行历史都重新请求”；
   4. 覆盖 Job 删除后 Workflow/OP 历史仍显示快照名称；
-  5. 覆盖 Job 历史 `manual/schedule/retry` 映射、三页严格列、`waiting` 状态、空态文案、持久运行空快照显示 `—`、Job 搜索 Target、深链两级回退。
+  5. 覆盖 Job 历史 `manual/schedule/retry` 映射、三页严格列、`waiting` 状态、空态文案、持久运行空快照显示 `—`、Job 搜索 Target、深链两级回退，以及“查看”/名称链接的 `href`。
 - **回退**：删除测试文件；不影响功能。
 
 ### T13 全量回归与手工冒烟
@@ -196,7 +198,7 @@
 - **完成判据**：
   1. `cargo test` 全绿；
   2. `tests/ui` 各文件全量通过；
-  3. 手工清单通过：Job 列调整、Job 搜索 Target、三页切标签与翻页、查看跳转、删除 Job 后 Workflow/OP 名称、旧库启动迁移（含空字符串）。
+  3. 手工清单通过：Job 列调整、Job 搜索 Target、三页切标签与翻页、查看/名称超链接跳转、右键新窗口、删除 Job 后 Workflow/OP 名称、旧库启动迁移（含空字符串）。
   4. 回归记录列出执行命令、通过数量、失败项（如有）。
 - **回退**：不涉及代码。
 

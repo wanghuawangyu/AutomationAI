@@ -95,7 +95,7 @@
   .run-icon{width:34px;height:34px;flex:0 0 34px;border-radius:9px;background:#f3f5f9;border:1px solid var(--border-soft);display:flex;align-items:center;justify-content:center;font-size:15px}
   .run-main{flex:1;min-width:0}
   .run-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-  .run-name{font-size:14px;font-weight:620;cursor:pointer;text-decoration:underline;text-decoration-color:transparent;transition:text-decoration-color .15s}
+  .run-name{font-size:14px;font-weight:620;color:var(--accent);cursor:pointer;text-decoration:underline;text-decoration-color:transparent;transition:text-decoration-color .15s}
   .run-name:hover{text-decoration-color:currentColor}
   .tag{font-size:11px;padding:2px 7px;border-radius:5px;background:#f1f3f7;color:#5b6474;border:1px solid #e6e9ef;white-space:nowrap}
   .tag-op{background:#eef4ff;color:#3b6ef6;border-color:#d9e6ff}
@@ -865,14 +865,9 @@
       var tagClass = targetKind === 'OP' ? 'tag-op' : 'tag-wf';
       var targetName = (r.target && r.target.name) || r.name;
       var targetVersion = r.target ? (r.target.kind === 'op' ? r.target.opVersion : r.target.workflowVersion) : r.jobVersion;
-      // G1：当前版本取**该 OP 定义的当前版本**（OP_BY_ID / OP_BY_NAME.version），执行版本取 Run 快照版本（§12.5 版本对比）
-      var curOpVersion = targetKind === 'OP'
-        ? ((r.target && r.target.opId && OP_BY_ID[r.target.opId]) ? OP_BY_ID[r.target.opId].version : (OP_BY_NAME[targetName] ? OP_BY_NAME[targetName].version : targetVersion))
-        : targetVersion;
-      /* R6-S1：名称不再拼进 onclick —— 改为 data-* 属性，由运行历史表的委托处理器读取（名称允许任意 UTF-8 字符） */
-      var nameAttrs = targetKind === 'OP'
-        ? 'data-action="open-op-detail" data-name="' + escText(targetName) + '" data-exec-ver="v' + escText(targetVersion) + '" data-cur-ver="v' + escText(curOpVersion) + '" data-run-id="' + escText(r.runId) + '"'
-        : 'data-action="open-wf-detail" data-run-id="' + escText(r.runId) + '"';
+      // G1：执行版本取 Run 快照版本（§12.5 版本对比）
+      // 名称使用真实 <a href> 入口：左键当前窗口、右键可新窗口打开；深链只带 runId，由 initDeepLink 选择默认最新 step
+      var runHref = 'index.html?runId=' + encodeURIComponent(r.runId);
       // 按钮可用性：严格按 can-retry 五条件 / 重跑前提（M2：重试可点性经 GET /api/runs/{runId}/can-retry 获取）
       var retryInfo = canRetryInfo(r);
       var rerunInfo = canRerunOf(r);
@@ -903,8 +898,8 @@
       var triggerText = triggerTextOf(r.triggeredBy);   // G7：triggeredBy 五值统一映射（含 single_workflow）
       var durationText = (r.durationMs == null) ? '-' : (r.durationMs / 1000).toFixed(1) + 's';
       html += '<tr style="border-bottom:1px solid var(--border)">' +
-        '<td style="padding:10px 8px;cursor:pointer" ' + nameAttrs + '>' +
-          '<span style="font-weight:500">' + escText(r.name) + '</span>' +
+        '<td style="padding:10px 8px">' +
+          '<a class="run-name" href="' + escText(runHref) + '">' + escText(r.name) + '</a>' +
         '</td>' +
         '<td style="padding:10px 8px;font-family:monospace;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
           '<span class="tag ' + tagClass + '">' + escText(targetKind) + '</span> ' + escText(targetName) + ' v' + escText(targetVersion) +
@@ -947,15 +942,7 @@
   // 调用接口获取数据
   refreshRuns();
 
-  /* R6-S1：运行历史行的名称列用 data-* 传参 + 事件委托（名称允许任意 UTF-8 字符，不得拼进 onclick） */
-  function runRowAction(e) {
-    var el = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
-    if (!el || !document.getElementById('view-list').contains(el)) return;
-    var d = el.dataset;
-    if (d.action === 'open-op-detail') openOpDetail(d.name, d.execVer, d.curVer, 'from-list', null, d.runId);
-    else if (d.action === 'open-wf-detail') openWfDetail(d.runId);
-  }
-  document.getElementById('view-list').addEventListener('click', runRowAction);
+  /* R6-S1：运行历史名称改为原生 <a href>，直接由浏览器导航；不再走 data-action 事件委托 */
 
   /* ==================== OP 执行详情 ==================== */
   /* S1：进入 OP 执行详情时先把**所有展示位**重置为「— / 无」，无执行记录时不得残留上一个节点的任何字段 */

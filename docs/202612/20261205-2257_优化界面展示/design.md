@@ -69,7 +69,7 @@ ENG --> DB : 创建 Run 写 job_name
 | OP 返回结构 | 扁平字段（run + step 一次 JOIN 取齐） | 一条 SQL 完成，前端直接绑列，避免二次查询 |
 | 前端组件 | 新增共享 `history-tabs.js`，配置驱动 | 三页列不同但分页/标签/空态一致，避免三份重复逻辑 |
 | 刷新策略 | 每次切到“执行历史”实时请求，不缓存；不轮询 | 用户明确要求 |
-| 跳转方式 | 当前标签页深链到 `index.html` | 用户明确选择 |
+| 跳转方式 | 执行历史“查看”和运行历史名称均为 `<a href>` 深链到 `index.html`；左键当前标签页，右键可新窗口 | 用户明确选择；保留浏览器原生链接能力 |
 | 快照字段 | `job_runs.job_name` 落库，不在读取时 join jobs | Job 删除后 join 不到，无法恢复历史名称 |
 | 空快照展示 | `jobKind=virtual` 且无名称 → “单次执行”；单次 OP/Workflow 写入对象名称；`jobKind=persistent` 且为空 → `—` | 直接运行展示对象名；避免把回填失败的持久运行误标为单次运行 |
 
@@ -87,7 +87,7 @@ ENG --> DB : 创建 Run 写 job_name
 | 启动迁移 | `src/main.rs` | `ensure_column(job_runs.job_name)` + 回填 | → repo::migrate |
 | 表结构 | `resource/schema.sql` | 新列 + 新索引 | - |
 | 前端组件 | `resource/ui/history-tabs.js`（新增） | 标签栏、历史表、分页、空态/错误态、请求竞态处理 | → fetch |
-| 前端页面 | `job.html` / `workflow.html` / `op.html` | 列定义、接口地址、查看参数；把原详情 DOM 交给组件；Job 页仅移除 Target 展示列，保留 `target_name` 搜索条件，最近运行时间取 `lastRun.startedAtMs` 并与最近运行结果同源 | → history-tabs.js |
+| 前端页面 | `job.html` / `workflow.html` / `op.html` | 列定义、接口地址、查看链接；把原详情 DOM 交给组件；Job 页仅移除 Target 展示列，保留 `target_name` 搜索条件，最近运行时间取 `lastRun.startedAtMs` 并与最近运行结果同源 | → history-tabs.js |
 | 深链承接 | `resource/ui/index.html` | 解析查询参数，打开对应运行详情并定位 step | → 现有运行详情逻辑 |
 
 依赖方向单向：页面 → 组件 → HTTP → API → repo → DB；引擎只写库，不依赖 API。
@@ -144,7 +144,7 @@ HT -> HT : 渲染新页
 @enduml
 ```
 
-### 4.3 “查看”深链定位
+### 4.3 “查看”/名称超链接与深链定位
 
 ```plantuml
 @startuml
@@ -154,8 +154,7 @@ participant "index.html" as Index
 participant "api/runs" as RunsAPI
 participant "运行详情视图" as Detail
 
-用户 -> Page : 点击“查看”
-Page -> Index : 同标签打开\nindex.html?runId=..&stepId=..&activationSeq=..&retrySeq=..
+用户 -> Page : 左键点击“查看”/运行名称\nPage -> Index : 原生 <a href> 当前窗口打开\nindex.html?runId=..&stepId=..&activationSeq=..&retrySeq=..
 Index -> RunsAPI : GET /api/runs/:id
 RunsAPI --> Index : Run（含 steps）
 Index -> Index : 解析 target.kind
@@ -169,6 +168,8 @@ Index -> Detail : 按 stepId+activation+retry 选中执行记录\n缺失则回�
 ```
 
 回退分两级：`stepId` 存在但 `(activationSeq, retrySeq)` 不匹配时，选中该 step 的最新记录；`stepId` 本身不存在时，选中该 Run 的默认（最新）step 记录。
+
+入口统一使用真实 `<a href>`：三个管理页执行历史的“查看”由列渲染输出链接，运行历史页的名称列也输出 `index.html?runId=<runId>` 链接。左键走浏览器默认当前窗口，右键菜单可新窗口/新标签页打开；不得用 `button` + `window.location` 替代。
 
 ### 4.4 异常流程：对象不存在 / 参数非法
 

@@ -15,7 +15,7 @@ Job / Workflow / OP 三个管理页目前只能看对象本身配置，看不到
 
 1. Job 列表去掉 Target 列，补一列"最近运行时间"，与"最近运行结果"同源。
 2. 三个管理页的展开区域统一改为"详情 / 执行历史"双标签，详情保持原样，执行历史提供最近运行记录的分页浏览入口。
-3. 执行历史中的"查看"可直接跳到对应 Run 的执行详情并定位到具体 step。
+3. 执行历史中的"查看"和运行历史页的名称均为真实超链接，左键当前窗口跳转、右键可新窗口打开，并可跳到对应 Run 的执行详情、定位到具体 step。
 4. `job_runs` 增加 `job_name` 快照，保证 Job 被删除后历史记录仍能展示原 Job 名。
 
 ---
@@ -158,7 +158,7 @@ Job / Workflow / OP 三个管理页目前只能看对象本身配置，看不到
 - Workflow 内调用（`target.kind = workflow`）→ Workflow 执行详情；
 - 同一 step 存在多条 retry 记录时，`查看` 需按 `(stepId, activationSeq, retrySeq)` 精确定位。
 
-### 4.4 "查看"跳转
+### 4.4 "查看"与名称跳转
 
 新增深链：
 
@@ -175,6 +175,14 @@ index.html?runId=<runId>&stepId=<stepId>&activationSeq=<a>&retrySeq=<r>
   - `stepId` 本身不存在时，回退到该 Run 的默认（最新）step 记录。
 - 不带 `stepId` 时按现有默认（最新记录）展示。
 - 跳转后 URL 保留参数，刷新可复现。
+
+入口形态：
+
+- 三个管理页执行历史的“查看”必须是 `<a href>` 超链接，不能只用按钮 + JS 跳转；
+  - Job / Workflow 历史：`index.html?runId=<runId>`；
+  - OP 历史：`index.html?runId=<runId>&stepId=<stepId>&activationSeq=<a>&retrySeq=<r>`。
+- 运行历史页（`index.html`）名称列同样改为 `<a href="index.html?runId=<runId>">`；OP / Workflow 均按 Run 进入，OP 默认选中最新 step。
+- 两类入口都使用浏览器原生链接行为：左键默认当前窗口打开，右键菜单可“在新窗口/新标签页打开”。
 
 ### 4.5 交互与展示细节
 
@@ -309,6 +317,8 @@ WHERE job_kind = 'virtual'
 15. Workflow 历史"查看"打开对应 Workflow 执行详情。
 16. OP 历史"查看"打开所属 Run 详情并选中对应 step 记录（含 retry 区分）。
 17. 刷新深链页面仍能复现同一 Run / step。
+18. 执行历史“查看”和运行历史页名称均为 `<a href>`：左键当前窗口打开，右键可新窗口打开。
+19. 运行历史页名称链接至少包含 `runId`；OP 进入后默认选中该 Run 最新 step。
 
 ### 7.5 job_name 快照
 

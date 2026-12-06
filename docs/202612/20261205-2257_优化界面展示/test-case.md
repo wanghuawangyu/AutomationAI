@@ -164,6 +164,8 @@
 | TC-LINK-007 | 深链参数完整（含 activationSeq/retrySeq） | 刷新页面 | 仍定位到同一 Run / step 执行记录 |
 | TC-LINK-008 | OP 单次运行历史 | 点击“查看” | 进入 OP 执行详情（不是 Workflow 详情） |
 | TC-LINK-009 | 深链 `stepId` 存在但 `activationSeq/retrySeq` 不匹配 | 直接访问 URL | Run 详情正常打开，选中该 step 的最新记录 |
+| TC-LINK-010 | 三个管理页执行历史 | 检查“查看”元素 | 均为 `<a href>`；Job/Workflow 的 `href` 含 `runId`，OP 还含 `stepId/activationSeq/retrySeq`；左键当前窗口打开 |
+| TC-LINK-011 | 运行历史页名称列 | 检查名称元素并点击 | 名称为 `<a href="index.html?runId=...">`；左键当前窗口进入对应 Run 详情，右键可新窗口打开 |
 
 ---
 

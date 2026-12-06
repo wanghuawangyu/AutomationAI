@@ -54,6 +54,8 @@
   .btn{font-family:inherit;font-size:12.5px;padding:7px 13px;border-radius:7px;border:1px solid var(--border);background:#fff;color:var(--text);cursor:pointer;transition:background .15s,border-color .15s,color .15s;white-space:nowrap}
   .btn:hover{background:#f7f8fa;border-color:#d2d7de}
   .btn-sm{padding:5px 10px;font-size:12px}
+  .history-link{color:var(--accent);text-decoration:none;font-size:12px;white-space:nowrap}
+  .history-link:hover{text-decoration:underline}
   .btn-primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:500}
   .btn-primary:hover{background:#2f5fe0;border-color:#2f5fe0}
   .btn-ghost-primary{color:var(--accent);border-color:#c6d6fd;background:var(--accent-soft)}
@@ -646,7 +648,11 @@
             { label: '结果', width: '22%', render: function (r) { return HistoryTabs.statusBadge(r.stepStatus); } },
             { label: '耗时', width: '13%', render: function (r) { return HistoryTabs.fmtDuration(r.stepDurationMs); } },
             { label: '操作', width: '24%', render: function (r, i) {
-                return '<button class="btn btn-sm" data-view="' + i + '">查看</button>';
+                var href = 'index.html?runId=' + encodeURIComponent(r.runId) +
+                  '&stepId=' + encodeURIComponent(r.stepId) +
+                  '&activationSeq=' + encodeURIComponent(r.activationSeq) +
+                  '&retrySeq=' + encodeURIComponent(r.retrySeq);
+                return '<a class="history-link" data-view="' + i + '" href="' + HistoryTabs.esc(href) + '">查看</a>';
               } }
           ],
           fetchPage: function (page, pageSize) {

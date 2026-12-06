@@ -153,6 +153,9 @@ def test_history_job_page(page, ctx, history_seed):
     wait_for(lambda: page.locator('.detail-panel .ht-table tbody tr').count() == 5)
     h = page.locator('.detail-panel .ht-table thead th').all_inner_texts()
     assert h == ['开始时间', '触发方式', '结果', '耗时', '操作']
+    view = page.locator('.detail-panel [data-view]').first
+    assert view.evaluate('el => el.tagName') == 'A'
+    assert view.get_attribute('href').startswith('index.html?runId=')
     assert page.locator('.detail-panel .badge-waiting').count() >= 1
     assert page.locator('.detail-panel .badge-running').count() >= 1
     assert page.locator('.detail-panel .badge-terminating').count() >= 1
@@ -193,6 +196,9 @@ def test_history_workflow_and_op_page(page, ctx, history_seed):
     assert h == ['Job 名称', '开始时间', '结果', '耗时', '操作']
     assert '夜间构建' in page.locator('.detail-panel').inner_text()
     assert 'WF-A' in page.locator('.detail-panel').inner_text()
+    wf_view = page.locator('.detail-panel [data-view]').first
+    assert wf_view.evaluate('el => el.tagName') == 'A'
+    assert wf_view.get_attribute('href').startswith('index.html?runId=')
 
     page.goto(ctx.url('op.html'))
     wait_for(lambda: 'OP-A' in page.content())
@@ -207,8 +213,12 @@ def test_history_workflow_and_op_page(page, ctx, history_seed):
     assert 'OP-A' in page.locator('.detail-panel').inner_text()
     assert '单次执行' not in page.locator('.detail-panel').inner_text()
 
-    # OP 查看：URL 带三元组，深链打开 OP 执行详情（vop0 为 OP 单次运行）
+    # OP 查看：真实 <a href>，URL 带三元组，深链打开 OP 执行详情（vop0 为 OP 单次运行）
     view = page.locator('.detail-panel [data-view]').nth(0)
+    assert view.evaluate('el => el.tagName') == 'A'
+    op_href = view.get_attribute('href')
+    assert op_href.startswith('index.html?runId=') and 'stepId=st_op' in op_href
+    assert 'activationSeq=' in op_href and 'retrySeq=' in op_href
     view.click()
     page.wait_for_timeout(500)
     assert 'index.html?runId=' in page.url
@@ -244,6 +254,18 @@ def test_deep_link_fallback_and_workflow_detail(page, ctx, history_seed):
     page.goto(ctx.url('index.html') + '?runId=r00')
     wait_for(lambda: page.locator('#view-wf-detail.active').count() == 1)
     assert page.locator('#wfDetailName').inner_text() == 'WF-A'
+
+
+def test_run_history_name_is_link(page, ctx, history_seed):
+    page.goto(ctx.url('index.html'))
+    wait_for(lambda: page.locator('a.run-name').count() > 0)
+    link = page.locator('a.run-name').first
+    href = link.get_attribute('href')
+    assert href.startswith('index.html?runId=')
+    link.click()
+    page.wait_for_timeout(300)
+    assert 'runId=' in page.url
+    assert page.locator('#view-op-detail.active, #view-wf-detail.active').count() == 1
 
 
 def test_job_name_snapshot_after_job_deleted(ctx, history_seed):

@@ -152,6 +152,8 @@
       if (prev) prev.onclick = function () { if (state.page > 1) fetchPage(state.page - 1); };
       if (next) next.onclick = function () { if (state.page < totalPages) fetchPage(state.page + 1); };
       historyPane.querySelectorAll('[data-view]').forEach(function (btn) {
+        // 真实 <a href> 入口交给浏览器原生导航，保证左键当前窗口、右键可新窗口
+        if (!btn || btn.tagName === 'A') return;
         btn.onclick = function () {
           var idx = Number(btn.getAttribute('data-view'));
           if (opts.onView) opts.onView(state.items[idx], idx);

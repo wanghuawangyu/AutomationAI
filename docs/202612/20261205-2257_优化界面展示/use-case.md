@@ -137,7 +137,7 @@
 
 **主流程**
 
-1. 用户点击某行“查看”。
+1. 用户左键点击某行“查看”（该入口是 `<a href>` 超链接，右键可新窗口打开）。
 2. 管理页在当前标签页打开：
    `index.html?runId=<runId>&stepId=<stepId>&activationSeq=<a>&retrySeq=<r>`（Job / Workflow 历史只带 `runId`）。
 3. `index.html` 解析参数，请求 `GET /api/runs/:id`。
@@ -154,6 +154,7 @@
 **后置条件**
 
 - URL 保留查询参数，刷新可复现同一视图。
+- 运行历史页（`index.html`）名称列同样为超链接：`href=index.html?runId=<runId>`，左键当前窗口、右键可新窗口；OP 进入后默认选中最新 step。
 
 ---
 
