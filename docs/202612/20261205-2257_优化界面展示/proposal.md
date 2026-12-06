@@ -127,7 +127,7 @@ Job / Workflow / OP 三个管理页目前只能看对象本身配置，看不到
 | 排序 | 按开始时间倒序；未开始的用 `createdAtMs` 参与排序 |
 | 分页 | 后端分页，`page` / `pageSize`（前端固定 5） |
 | 列 | Job 名称、开始时间、结果、耗时、操作 |
-| Job 名称 | `run.jobName` 非空 → 展示快照；为空且 `jobKind=virtual` → `单次执行`；其他空值（异常持久运行）→ `—` |
+| Job 名称 | `run.jobName` 非空 → 展示快照（单次 OP / Workflow 为对象名称）；为空且 `jobKind=virtual` → `单次执行`（历史异常 / Job 删除后重跑）；其他空值（异常持久运行）→ `—` |
 | 开始时间 | `run.startedAtMs`；为空 `—` |
 | 结果 / 耗时 | 同 Job 执行历史口径 |
 | 操作 | 仅 `查看`，跳该 Run 的 Workflow 执行详情 |
@@ -146,7 +146,7 @@ Job / Workflow / OP 三个管理页目前只能看对象本身配置，看不到
 | 排序 | 按 step `startedAtMs` 倒序；为空时用 step 的 `createdAtMs` 参与排序；同时间用 `activationSeq`、`retrySeq` 倒序兜底 |
 | 分页 | 后端分页，`page` / `pageSize`（前端固定 5） |
 | 列 | Job 名称、开始时间、结果、耗时、操作 |
-| Job 名称 | 所属 Run 的 `jobName` 非空 → 快照；为空且 `jobKind=virtual` → `单次执行`；其他空值（异常持久运行）→ `—` |
+| Job 名称 | 所属 Run 的 `jobName` 非空 → 快照（单次 OP / Workflow 为对象名称）；为空且 `jobKind=virtual` → `单次执行`（历史异常 / Job 删除后重跑）；其他空值（异常持久运行）→ `—` |
 | 开始时间 | 该 step 记录的 `startedAtMs`；为空 `—` |
 | 结果 | 该 step 记录的 `status` 徽标 |
 | 耗时 | 该 step 记录的 `durationMs` |
@@ -193,7 +193,7 @@ index.html?runId=<runId>&stepId=<stepId>&activationSeq=<a>&retrySeq=<r>
 
 ```sql
 -- job_runs
-job_name TEXT   -- 运行创建时的 Job 名快照；虚拟运行（单次/Job 已删除后的重跑重试）为 NULL
+job_name TEXT   -- 运行创建时的 Job 名快照；单次 OP/Workflow 为对象名称，Job 已删除后的重跑/重试为 NULL
 ```
 
 新库由 `resource/schema.sql` 直接建出；存量库由启动迁移补列。
@@ -215,18 +215,25 @@ SET job_name = COALESCE(
   name
 )
 WHERE job_kind = 'persistent' AND (job_name IS NULL OR job_name = '');
+
+UPDATE job_runs
+SET job_name = COALESCE(NULLIF(target_name, ''), name)
+WHERE job_kind = 'virtual'
+  AND triggered_by IN ('single_op', 'single_workflow')
+  AND (job_name IS NULL OR job_name = '');
 ```
 
 - 优先取当前 Job 名；
 - Job 已删除时，用该 Run 的 `name` 回填（持久运行的 `name` 在创建时就是 Job 名）；
-- 虚拟运行不回填，保持 `NULL`。
+- 单次 OP / Workflow 的虚拟运行用 `target_name`（其次 `name`）回填；Job 删除后的重跑/重试保持 `NULL`。
 
 ### 5.3 写入
 
 | 创建入口 | job_name |
 |---|---|
 | `create_run_for_job`（持久 Job 手动/定时/重试） | 创建时的 `job.name` |
-| `create_virtual_run`（single_op / single_workflow / Job 已删除后的 rerun/retry） | `NULL` |
+| `create_virtual_run`（single_op / single_workflow） | 对象名称（OP/Workflow 的 `name`） |
+| `create_virtual_run`（Job 已删除后的 rerun/retry） | `NULL` |
 
 ### 5.4 接口字段
 
@@ -239,7 +246,8 @@ WHERE job_kind = 'persistent' AND (job_name IS NULL OR job_name = '');
 ```
 
 - 持久运行：快照名；
-- 虚拟单次运行：`null`。
+- 单次 OP / Workflow：对象名称；
+- Job 删除后的虚拟重跑/重试：`null`。
 
 前端"Job 名称"列只读 `run.jobName`，不再用 `run.name` 推断。
 
@@ -291,7 +299,7 @@ WHERE job_kind = 'persistent' AND (job_name IS NULL OR job_name = '');
 8. 均按开始时间倒序，后端分页每页 5 条，可翻页，页码与总数正确。
 9. `waiting / running / terminating` 记录可见，状态徽标正确。
 10. Job 历史触发方式映射正确（手动/定时/重试）。
-11. Workflow 历史：Job 运行显示快照名，单次运行显示"单次执行"；持久运行快照为空（异常数据）显示 `—`。
+11. Workflow 历史：Job 运行显示快照名，单次运行显示 OP/Workflow 名称；持久运行快照为空（异常数据）显示 `—`。
 12. OP 历史：按 step 记录出行；同一 Run 内同一 OP 执行多次出现多行；Job 名称规则同第 11 条。
 13. OP 历史的结果/开始时间/耗时取该 step 记录，而不是整个 Run。
 
@@ -305,9 +313,10 @@ WHERE job_kind = 'persistent' AND (job_name IS NULL OR job_name = '');
 ### 7.5 job_name 快照
 
 18. 持久 Job 运行创建后，`job_runs.job_name` 等于当时 Job 名。
-19. 单次 OP / 单次 Workflow 运行的 `job_kind=virtual`、`job_name` 为 `NULL`，接口 `jobKind=virtual`、`jobName=null`。
+19. 单次 OP / 单次 Workflow 运行的 `job_kind=virtual`、`job_name` 为对象名称，接口 `jobKind=virtual`、`jobName` 非空。
 20. 删除 Job 后，Workflow / OP 页面的执行历史仍显示原 Job 名。
 21. 存量库启动后，历史持久运行的 `job_name`（含 `NULL` 或空字符串）已回填成功。
+22. 存量库启动后，直接执行 OP / Workflow 的虚拟运行 `job_name` 回填为对象名称。
 
 ### 7.6 回归
 
@@ -355,7 +364,7 @@ WHERE job_kind = 'persistent' AND (job_name IS NULL OR job_name = '');
 | 历史接口 | 三个专用只读接口，不复用 `GET /api/runs` 做前端过滤分页 |
 | 刷新策略 | 每次切到执行历史实时请求一次，不缓存、不轮询 |
 | 未结束运行 | 包含（waiting / running / terminating） |
-| Job 名称来源 | `job_runs.job_name` 快照；虚拟运行显示"单次执行"；异常空快照显示 `—` |
+| Job 名称来源 | `job_runs.job_name` 快照；单次 OP/Workflow 为对象名称，Job 删除后重跑等空快照虚拟运行显示"单次执行"；异常空快照显示 `—` |
 | `最近运行时间` 位置 | 放在"最近运行结果"之前 |
 | 展开默认标签 | `详情` |
 

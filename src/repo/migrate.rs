@@ -32,8 +32,9 @@ pub fn try_ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str
     true
 }
 
-/// job_runs.job_name 存量迁移：补列 + 回填 persistent 空快照（虚拟运行保持 NULL）。
-/// 回填优先当前 Job 名称，其次运行自身的 name 快照。
+/// job_runs.job_name 存量迁移：补列 + 回填空快照。
+/// 持久运行优先当前 Job 名称，其次运行自身的 name；单次 OP/Workflow 取对象名称；
+/// Job 删除后的虚拟 rerun/retry 保持 NULL。
 /// 迁移失败只记录告警，不阻塞进程启动（design.md §6.3 / UC-01）。
 pub fn migrate_job_runs_job_name(conn: &Connection) {
     if !try_ensure_column(conn, "job_runs", "job_name", "TEXT") {
@@ -45,6 +46,15 @@ pub fn migrate_job_runs_job_name(conn: &Connection) {
             (SELECT j.name FROM jobs j WHERE j.job_id=job_runs.job_id), name)
          WHERE job_kind='persistent' AND (job_name IS NULL OR job_name='')", []) {
         eprintln!("[migrate] backfill job_runs.job_name failed: {}", e);
+    }
+    // 直接执行 OP / Workflow 的虚拟运行：历史 Job 名称取对象名称（target_name），
+    // 老数据回填一次；Job 删除后的 rerun/retry 不在此列，继续按“单次执行”降级。
+    if let Err(e) = conn.execute(
+        "UPDATE job_runs SET job_name=COALESCE(NULLIF(target_name,''), name)
+         WHERE job_kind='virtual'
+           AND triggered_by IN ('single_op','single_workflow')
+           AND (job_name IS NULL OR job_name='')", []) {
+        eprintln!("[migrate] backfill virtual job_runs.job_name failed: {}", e);
     }
 }
 

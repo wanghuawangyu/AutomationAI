@@ -38,7 +38,7 @@
 
 ### T2 启动迁移：补列与回填
 
-- **任务描述**：启动时对 `job_runs` 执行 `ensure_column(job_name)`；回填持久运行名称，优先取当前 `jobs.name`，取不到取 `job_runs.name`；回填条件为 `NULL` 或空字符串；虚拟运行保持 `NULL`；失败仅记录告警，不阻塞启动。
+- **任务描述**：启动时对 `job_runs` 执行 `ensure_column(job_name)`；回填持久运行名称，优先取当前 `jobs.name`，取不到取 `job_runs.name`；回填条件为 `NULL` 或空字符串；单次 OP/Workflow 的虚拟运行回填对象名称，Job 删除后的重跑/重试保持 `NULL`；失败仅记录告警，不阻塞启动。
 - **涉及模块/文件**：`src/main.rs`
 - **产出物**：迁移与回填代码。
 - **对应设计条目**：`design.md` §6.3、§11
@@ -51,16 +51,16 @@
 
 ### T3 引擎写入快照与 Run 返回 `jobName`
 
-- **任务描述**：`engine::create_run_for_job` 写入 `job_name = job.name`；`engine::create_virtual_run` 写入 `NULL`；`run_rerun` / `run_retry` 复用这两个创建函数，不另写写入逻辑；`repo::run_json` 增加 `jobName` 字段，旧字段保持不变。
+- **任务描述**：`engine::create_run_for_job` 写入 `job_name = job.name`；`engine::create_virtual_run` 对单次 OP/Workflow 写入对象名称，对 Job 删除后的重跑/重试写入 `NULL`；`run_rerun` / `run_retry` 复用这两个创建函数，不另写写入逻辑；`repo::run_json` 增加 `jobName` 字段，旧字段保持不变。
 - **涉及模块/文件**：`src/engine.rs`、`src/repo/run.rs`
 - **产出物**：写入逻辑与 API 字段映射。
 - **对应设计条目**：`design.md` §6.4、§5.2
 - **完成判据**：
   1. `cargo test engine` 通过；
   2. 创建持久 Job 运行后，`GET /api/runs/:id` 返回的 `jobName` 等于 Job 名；
-  3. 单次 OP、单次 Workflow 运行的 `jobName` 为 `null`；
+  3. 单次 OP、单次 Workflow 运行的 `jobName` 为对象名称；
   4. `GET /api/runs` 与 `GET /api/runs/:id` 的旧字段名与值不变；
-  5. 重跑/重试路径：目标 Job 存在时写当前 Job 名，Job 已删除时创建虚拟运行且 `jobName=null`。
+  5. 重跑/重试路径：目标 Job 存在时写当前 Job 名，Job 已删除时创建虚拟运行且 `jobName=null`；直接运行 OP/Workflow 时写对象名称。
 - **回退**：还原 `src/engine.rs`、`src/repo/run.rs`；`job_name` 可空，不影响旧逻辑。
 
 ### T4 Repo：三个历史分页查询
@@ -133,20 +133,20 @@
 
 ### T9 Workflow 页接入
 
-- **任务描述**：展开区改为“详情 / 执行历史”双标签；历史接入 `/api/workflows/:id/runs`；Job 名称取 `jobName`，为空且 `jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`。
+- **任务描述**：展开区改为“详情 / 执行历史”双标签；历史接入 `/api/workflows/:id/runs`；Job 名称取 `jobName`；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`。
 - **涉及模块/文件**：`resource/ui/workflow.html`
 - **产出物**：Workflow 展开区改造。
 - **对应设计条目**：`design.md` §4.1、§5.3
 - **完成判据**：
   1. 展开默认“详情”，切历史触发请求；
   2. 历史列、排序、分页符合设计；
-  3. 虚拟运行显示“单次执行”；持久运行空快照显示 `—`；
+  3. 单次运行显示对象名称；无名称虚拟运行显示“单次执行”；持久运行空快照显示 `—`；
   4. `pytest tests/ui/test_workflow.py -q` 通过。
 - **回退**：还原 `resource/ui/workflow.html`。
 
 ### T10 OP 页接入
 
-- **任务描述**：展开区改为“详情 / 执行历史”双标签；历史接入 `/api/ops/:id/runs`；按 step 粒度展示，结果、开始时间、耗时取 `step*` 字段；Job 名称取 `jobName`，为空且 `jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`。
+- **任务描述**：展开区改为“详情 / 执行历史”双标签；历史接入 `/api/ops/:id/runs`；按 step 粒度展示，结果、开始时间、耗时取 `step*` 字段；Job 名称取 `jobName`；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`。
 - **涉及模块/文件**：`resource/ui/op.html`
 - **产出物**：OP 展开区改造。
 - **对应设计条目**：`design.md` §4.1、§5.4
@@ -154,7 +154,7 @@
   1. 同一 Run 的多次 activation/retry 在历史中显示为多行；
   2. 切到历史标签时按 `page=1` 发起请求；
   3. 列、排序、分页符合设计；
-  4. 虚拟运行显示“单次执行”；持久运行空快照显示 `—`；
+  4. 单次运行显示对象名称；无名称虚拟运行显示“单次执行”；持久运行空快照显示 `—`；
   5. `pytest tests/ui/test_op.py -q` 通过。
 - **回退**：还原 `resource/ui/op.html`。
 

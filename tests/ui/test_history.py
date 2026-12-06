@@ -42,17 +42,17 @@ def _insert_history(server, op, wf, job):
                 "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,job_name,triggered_by,"
                 "target_kind,target_id,target_version,target_name,name,inputs,workspace,status,"
                 "started_at_ms,finished_at_ms,duration_ms,created_at_ms,updated_at_ms) "
-                "VALUES(?,?,'virtual',NULL,NULL,'single_workflow','workflow',?,1,?,?,'{}','/ws',?,?,?,?,?,?)",
-                (run_id, 'virtual-' + run_id, wf['workflowId'], wf['name'], 'single-' + run_id,
+                "VALUES(?,?,'virtual',NULL,?,'single_workflow','workflow',?,1,?,?,'{}','/ws',?,?,?,?,?,?)",
+                (run_id, 'virtual-' + run_id, wf['name'], wf['workflowId'], wf['name'], 'single-' + run_id,
                  'success', t, t, 500, t, t))
         # OP 单次运行（虚拟，用于 OP 历史 jobKind=virtual）
         conn.execute(
             "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,job_name,triggered_by,"
             "target_kind,target_id,target_version,target_name,name,inputs,workspace,status,"
             "started_at_ms,finished_at_ms,duration_ms,created_at_ms,updated_at_ms) "
-            "VALUES('vop0','virtual-vop0','virtual',NULL,NULL,'single_op','op',?,1,?,?,'{}','/ws',"
+            "VALUES('vop0','virtual-vop0','virtual',NULL,?,'single_op','op',?,1,?,?,'{}','/ws',"
             "'success',?,?,400,?,?)",
-            (op['opId'], op['name'], 'single-op', str(BASE + 30000), str(BASE + 30000), str(BASE + 30000), str(BASE + 30000)))
+            (op['name'], op['opId'], op['name'], 'single-op', str(BASE + 30000), str(BASE + 30000), str(BASE + 30000), str(BASE + 30000)))
         # 12 条 step 记录：同一 Run 多 activation、同一 step 多 retry、未开始 step
         steps = [
             ('r00', 1, 1, 'success'), ('r00', 2, 1, 'failed'),
@@ -108,7 +108,7 @@ def test_history_api_and_pagination(ctx, history_seed):
 
     st, wf_body = ctx.api('/api/workflows/%s/runs?page=1&pageSize=50' % wf_id)
     assert st == 200 and wf_body['total'] == 15
-    assert any(x['jobKind'] == 'virtual' and x['jobName'] is None for x in wf_body['items'])
+    assert any(x['jobKind'] == 'virtual' and x['jobName'] == 'WF-A' for x in wf_body['items'])
 
     st, op_body = ctx.api('/api/ops/%s/runs?page=1&pageSize=10' % op_id)
     assert st == 200 and op_body['total'] == 12 and len(op_body['items']) == 10
@@ -117,6 +117,7 @@ def test_history_api_and_pagination(ctx, history_seed):
               'runStartedAtMs', 'runStatus', 'runDurationMs', 'stepStartedAtMs',
               'stepStatus', 'stepDurationMs'):
         assert k in first
+    assert first['runId'] == 'vop0' and first['jobName'] == 'OP-A'
 
     st, err = ctx.api('/api/jobs/not-exist/runs')
     assert st == 404 and err['error']['code'] == 'JOB_NOT_FOUND'
@@ -191,6 +192,7 @@ def test_history_workflow_and_op_page(page, ctx, history_seed):
     h = page.locator('.detail-panel .ht-table thead th').all_inner_texts()
     assert h == ['Job 名称', '开始时间', '结果', '耗时', '操作']
     assert '夜间构建' in page.locator('.detail-panel').inner_text()
+    assert 'WF-A' in page.locator('.detail-panel').inner_text()
 
     page.goto(ctx.url('op.html'))
     wait_for(lambda: 'OP-A' in page.content())
@@ -202,7 +204,8 @@ def test_history_workflow_and_op_page(page, ctx, history_seed):
     wait_for(lambda: page.locator('.detail-panel .ht-table tbody tr').count() == 5)
     h = page.locator('.detail-panel .ht-table thead th').all_inner_texts()
     assert h == ['Job 名称', '开始时间', '结果', '耗时', '操作']
-    assert '单次执行' in page.locator('.detail-panel').inner_text()
+    assert 'OP-A' in page.locator('.detail-panel').inner_text()
+    assert '单次执行' not in page.locator('.detail-panel').inner_text()
 
     # OP 查看：URL 带三元组，深链打开 OP 执行详情（vop0 为 OP 单次运行）
     view = page.locator('.detail-panel [data-view]').nth(0)

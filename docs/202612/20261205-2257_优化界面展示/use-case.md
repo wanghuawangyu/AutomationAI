@@ -76,12 +76,12 @@
 2. 组件请求 `GET /api/workflows/:id/runs?page=1&pageSize=5`。
 3. 后端按 `target_kind='workflow' AND target_id=:id` 查询并分页。
 4. 组件渲染：Job 名称、开始时间、结果、耗时、操作。
-5. Job 名称取 `jobName` 快照；为空且 `jobKind=virtual` 显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `—`。
+5. Job 名称取 `jobName` 快照；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `—`。
 
 **异常流程**
 
 - Workflow 不存在：404 `WORKFLOW_NOT_FOUND`。
-- 单次运行无 Job 名称：正常展示“单次执行”，不视为错误。
+- 单次 OP/Workflow：正常展示对象名称；仅 Job 删除后的虚拟重跑/重试等无名称场景展示“单次执行”，不视为错误。
 
 ---
 
@@ -99,7 +99,7 @@
 3. 后端执行 `step_records JOIN job_runs`，按 `op_id` 过滤，按 step 开始时间倒序分页。
 4. 每行对应一次 step 执行记录，组件渲染：Job 名称、开始时间、结果、耗时、操作。
 5. 同一 Run 的多次执行分别成行；`activationSeq` / `retrySeq` 仅用于“查看”定位，不展示。
-6. Job 名称取所属 Run 的 `jobName` 快照；为空且 `jobKind=virtual` 显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `—`。
+6. Job 名称取所属 Run 的 `jobName` 快照；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `—`。
 
 **异常流程**
 
@@ -172,7 +172,7 @@
 
 **异常流程**
 
-- 历史数据 `job_name` 为空：`jobKind=virtual` 显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `—`。
+- 历史数据 `job_name` 为空：`jobKind=virtual` 显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `—`；单次 OP/Workflow 新数据及已回填老数据为对象名称。
 
 ---
 
@@ -186,12 +186,12 @@
 
 1. 服务启动，执行 `schema.sql`（建缺失索引）。
 2. 执行 `ensure_column(job_runs.job_name)` 补列。
-3. 执行回填 SQL：持久运行优先取当前 Job 名，其次取 `job_runs.name`；回填 `NULL` 或空字符串。
+3. 执行回填 SQL：持久运行优先取当前 Job 名，其次取 `job_runs.name`；单次 OP/Workflow 的虚拟运行取对象名称；均只回填 `NULL` 或空字符串。
 4. 启动完成，历史接口可返回 `jobName` 与 `jobKind`。
 
 **异常流程**
 
-- 回填失败：记录告警，服务继续启动；接口返回 `jobName=null`，前端按 `jobKind` 规则降级展示。
+- 回填失败：记录告警，服务继续启动；接口返回 `jobName=null`，前端按 `jobKind` 规则降级展示；单次 OP/Workflow 历史在回填成功时显示对象名称。
 - 重复启动：回填仅处理 `job_name IS NULL` 或空字符串的行，幂等。
 
 ---

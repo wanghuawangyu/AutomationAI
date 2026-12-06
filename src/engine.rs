@@ -554,14 +554,21 @@ pub fn create_virtual_run(app: &App, kind: &str, def: &Value, inputs: &Value, wo
     let now = now_ms().to_string();
     let run_id = crate::util::uuid32();
     let name = def["name"].as_str().unwrap_or("").to_string();
+    // 直接执行 OP / Workflow：运行历史中的 Job 名称使用对象名称。
+    // Job 已删除后的 rerun/retry 仍保持空快照，由前端按 virtual 退化为“单次执行”。
+    let job_name = if triggered_by == "single_op" || triggered_by == "single_workflow" {
+        Some(name.as_str())
+    } else {
+        None
+    };
     let target_kind = kind.to_string();
     let def_id = if kind == "op" { def["opId"].as_str().unwrap_or("") } else { def["workflowId"].as_str().unwrap_or("") };
     let version = def["version"].as_i64().unwrap_or(1);
     db(app, |c| {
         c.execute(
             "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,job_name,triggered_by,target_kind,target_id,target_version,target_name,name,inputs,workspace,status,created_at_ms,updated_at_ms)
-             VALUES(?1,?2,'virtual',NULL,NULL,?3,?4,?5,?6,?7,?7,?8,?9,'waiting',?10,?10)",
-            rusqlite::params![run_id, crate::util::uuid32(), triggered_by, target_kind, def_id, version, name,
+             VALUES(?1,?2,'virtual',NULL,?3,?4,?5,?6,?7,?8,?8,?9,?10,'waiting',?11,?11)",
+            rusqlite::params![run_id, crate::util::uuid32(), job_name, triggered_by, target_kind, def_id, version, name,
                 serde_json::to_string(inputs).unwrap(), workspace, now],
         ).unwrap();
     });

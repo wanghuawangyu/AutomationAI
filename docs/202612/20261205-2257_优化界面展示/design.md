@@ -71,7 +71,7 @@ ENG --> DB : 创建 Run 写 job_name
 | 刷新策略 | 每次切到“执行历史”实时请求，不缓存；不轮询 | 用户明确要求 |
 | 跳转方式 | 当前标签页深链到 `index.html` | 用户明确选择 |
 | 快照字段 | `job_runs.job_name` 落库，不在读取时 join jobs | Job 删除后 join 不到，无法恢复历史名称 |
-| 空快照展示 | `jobKind=virtual` → “单次执行”；`jobKind=persistent` 且为空 → `—` | 避免把回填失败的持久运行误标为单次运行 |
+| 空快照展示 | `jobKind=virtual` 且无名称 → “单次执行”；单次 OP/Workflow 写入对象名称；`jobKind=persistent` 且为空 → `—` | 直接运行展示对象名；避免把回填失败的持久运行误标为单次运行 |
 
 ---
 
@@ -83,7 +83,7 @@ ENG --> DB : 创建 Run 写 job_name
 | API：路由注册 | `src/api/mod.rs` | 注册 3 条路由 | → api::history |
 | Repo：历史查询 | `src/repo/history.rs`（新增） | 3 组分页 SQL + count + 行映射；只做数据访问 | → SQLite |
 | Repo：Run 映射 | `src/repo/run.rs` | `run_json` 增加 `jobName` | → SQLite |
-| 引擎：写入快照 | `src/engine.rs` | `create_run_for_job` 写 `job_name`；`create_virtual_run` 写 NULL | → SQLite |
+| 引擎：写入快照 | `src/engine.rs` | `create_run_for_job` 写 `job_name`；单次 OP/Workflow 写对象名称，Job 删除后的虚拟重跑/重试写 NULL | → SQLite |
 | 启动迁移 | `src/main.rs` | `ensure_column(job_runs.job_name)` + 回填 | → repo::migrate |
 | 表结构 | `resource/schema.sql` | 新列 + 新索引 | - |
 | 前端组件 | `resource/ui/history-tabs.js`（新增） | 标签栏、历史表、分页、空态/错误态、请求竞态处理 | → fetch |
@@ -233,7 +233,7 @@ HT -> HT : 显示“对象不存在或已删除”
 
 - 过滤：`job_runs.job_id = :id`；
 - 排序：`COALESCE(started_at_ms, created_at_ms) DESC, created_at_ms DESC`；
-- `jobName`：`job_name` 快照，可能为 NULL（历史异常数据）；`jobKind` 用于区分虚拟单次运行与持久运行。
+- `jobName`：`job_name` 快照，可能为 NULL（Job 删除后的虚拟重跑/重试或历史异常数据）；单次 OP/Workflow 为对象名称；`jobKind` 用于区分虚拟单次运行与持久运行。
 
 ### 5.3 `GET /api/workflows/:id/runs`
 
@@ -269,7 +269,7 @@ HT -> HT : 显示“对象不存在或已删除”
 - 排序：`COALESCE(s.started_at_ms, s.created_at_ms) DESC, s.activation_seq DESC, s.retry_seq DESC`；
 - 一行 = 一次 step 执行记录；
 - 前端列取 `step*` 字段，`run*` 字段用于跳转与 Job 名称；
-- `jobName` 为空时，`jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`。
+- `jobName` 为空时，`jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`；单次 OP/Workflow 的正常数据 `jobName` 非空，显示对象名称。
 
 ### 5.5 错误码
 
@@ -303,7 +303,8 @@ job_name TEXT
 | 运行类型 | job_name |
 |---|---|
 | 持久 Job（manual / schedule / retry） | 运行创建时的 `jobs.name` |
-| 虚拟运行（single_op / single_workflow / Job 已删除后的 rerun/retry） | `NULL` |
+| 单次 OP / Workflow（single_op / single_workflow） | 对象名称（OP/Workflow 的 `name`） |
+| Job 已删除后的 rerun/retry | `NULL` |
 
 ### 6.2 索引
 
@@ -337,10 +338,16 @@ SET job_name = COALESCE(
 )
 WHERE job_kind = 'persistent'
   AND (job_name IS NULL OR job_name = '');
+
+UPDATE job_runs
+SET job_name = COALESCE(NULLIF(target_name, ''), name)
+WHERE job_kind = 'virtual'
+  AND triggered_by IN ('single_op', 'single_workflow')
+  AND (job_name IS NULL OR job_name = '');
 ```
 
 - 只在 `NULL` 或空字符串时回填，重复启动幂等；
-- 不回填 `job_kind='virtual'`；
+- 单次 OP/Workflow 的虚拟运行回填对象名称；Job 删除后的重跑/重试保持 `NULL`；
 - 失败不阻塞启动：记录告警日志，接口仍可读（`jobName` 为空时按 `jobKind` 规则降级展示）。
 
 ### 6.4 写入点
@@ -348,11 +355,12 @@ WHERE job_kind = 'persistent'
 | 函数 | 变更 |
 |---|---|
 | `engine::create_run_for_job` | INSERT 增加 `job_name`，值取 `job["name"]` |
-| `engine::create_virtual_run` | INSERT 增加 `job_name`，值 `NULL` |
+| `engine::create_virtual_run` | 单次 OP/Workflow 写对象名称；Job 删除后的 rerun/retry 写 `NULL` |
 
 `run_rerun` / `run_retry` 复用上述两个创建函数：
 
 - 目标 Job 仍存在 → `create_run_for_job`，快照为当前 Job 名（重跑按最新定义执行）；
+- 单次 OP / Workflow → `create_virtual_run`，`job_name` 为对象名称；
 - Job 已删除 → `create_virtual_run`，`job_name = NULL`，展示“单次执行”。
 
 ---
@@ -387,7 +395,7 @@ WHERE job_kind = 'persistent'
 | 深链 `runId` 不存在 | 回到运行历史列表并提示“运行记录不存在” |
 | 深链 `stepId` 不存在 | 回退该 Run 的默认（最新）step 记录 |
 | 深链 `stepId` 存在但 `activationSeq/retrySeq` 不匹配 | 回退该 step 的最新记录 |
-| `jobName` 为空 | `jobKind=virtual` 时显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `—` |
+| `jobName` 为空 | `jobKind=virtual` 时显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `—`；单次 OP/Workflow 正常数据为对象名称，不进入空值分支 |
 | 迁移回填失败 | 启动不失败，记录 warn；`jobName` 为空时按上一行规则降级展示 |
 
 重试与幂等：

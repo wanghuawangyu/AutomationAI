@@ -47,7 +47,7 @@
 
 | 编号 | 前置 | 步骤 | 期望 |
 |---|---|---|---|
-| TC-API-WF-001 | WF-A 有 8 条运行，其中 3 条单次运行、5 条 Job 运行 | 请求第 1 页 | 200；`total=8`；Job 运行 `jobKind=persistent` 且 `jobName` 为快照名；单次运行 `jobKind=virtual` 且 `jobName=null` |
+| TC-API-WF-001 | WF-A 有 8 条运行，其中 3 条单次运行、5 条 Job 运行 | 请求第 1 页 | 200；`total=8`；Job 运行 `jobKind=persistent` 且 `jobName` 为快照名；单次运行 `jobKind=virtual` 且 `jobName` 为 Workflow 名称 |
 | TC-API-WF-002 | 另有其他 Workflow 的运行 | 请求 WF-A 第 1 页 | 只返回 `target_kind='workflow' AND target_id=WF-A` 的记录 |
 | TC-API-WF-003 | Workflow 不存在 | 请求 | 404；`code=WORKFLOW_NOT_FOUND` |
 
@@ -60,7 +60,7 @@
 | TC-API-OP-003 | 同一 step 有 retry 2 次 | 请求 | 返回 2 行，`retrySeq` 倒序；`stepStatus` 分别正确 |
 | TC-API-OP-004 | 某 step 尚未开始（`started_at_ms=NULL`） | 请求 | `stepStartedAtMs=null`；按 `created_at_ms` 参与排序 |
 | TC-API-OP-005 | OP 不存在 | 请求 | 404；`code=OP_NOT_FOUND` |
-| TC-API-OP-006 | OP 在单次 OP 运行中被调用 | 请求 | `jobKind=virtual`；`jobName=null`；`runId` 可跳转 OP 执行详情 |
+| TC-API-OP-006 | OP 在单次 OP 运行中被调用 | 请求 | `jobKind=virtual`；`jobName` 为 OP 名称；`runId` 可跳转 OP 执行详情 |
 
 ### 2.4 分页参数校验
 
@@ -83,12 +83,13 @@
 | TC-MIG-001 | 旧库 `job_runs` 无 `job_name` | 启动服务 | 列已补齐；服务正常启动 |
 | TC-MIG-002 | 旧库持久运行，对应 Job 仍存在 | 启动服务 | 该行 `job_name` 回填为当前 Job 名 |
 | TC-MIG-003 | 旧库持久运行，对应 Job 已删除 | 启动服务 | 该行 `job_name` 回填为 `job_runs.name` |
-| TC-MIG-004 | 旧库虚拟运行 | 启动服务 | `job_name` 保持 `NULL` |
+| TC-MIG-004 | 旧库单次 OP/Workflow 虚拟运行 | 启动服务 | `job_name` 回填为对象名称（`target_name`） |
 | TC-MIG-005 | 已迁移库再次启动 | 重启服务 | 不重复覆盖已有 `job_name`，数据不变 |
 | TC-MIG-006 | 新库 | 首次启动 | `schema.sql` 直接建出 `job_name` 与两个新索引 |
 | TC-MIG-007 | 旧库持久运行，`job_name` 为空字符串 | 启动服务 | 空字符串被回填为当前 Job 名或 `job_runs.name` |
+| TC-MIG-008 | 旧库虚拟运行，Job 已删除后的 rerun/retry | 启动服务 | `job_name` 保持 `NULL` |
 | TC-ENG-001 | 创建持久 Job 运行 | 调 `create_run_for_job` | `job_runs.job_name` = 当时 Job 名 |
-| TC-ENG-002 | 创建单次 OP / Workflow 运行 | 调 `create_virtual_run` | `job_name IS NULL` |
+| TC-ENG-002 | 创建单次 OP / Workflow 运行 | 调 `create_virtual_run` | `job_name` = 对象名称 |
 | TC-ENG-003 | Job 运行后改名 | 再次创建运行 | 新运行使用新名；旧运行快照不变 |
 | TC-ENG-004 | Job 已删除后重跑其历史运行 | 调 `run_rerun` | 创建 `jobKind=virtual` 的运行，`job_name IS NULL` |
 
@@ -119,7 +120,7 @@
 | 编号 | 前置 | 步骤 | 期望 |
 |---|---|---|---|
 | TC-UI-WF-001 | 展开 Workflow | 观察 | 详情/执行历史标签；默认详情；详情内容与改动前一致 |
-| TC-UI-WF-002 | 历史含 Job 运行与单次运行 | 切执行历史 | Job 运行显示快照名；单次运行显示“单次执行”；历史列严格为 Job 名称、开始时间、结果、耗时、操作 |
+| TC-UI-WF-002 | 历史含 Job 运行与单次运行 | 切执行历史 | Job 运行显示快照名；单次运行显示 Workflow 名称；历史列严格为 Job 名称、开始时间、结果、耗时、操作 |
 | TC-UI-WF-003 | 历史 8 条 | 翻页 | 每页 5 条，第 2 页 3 条；倒序正确 |
 | TC-UI-WF-004 | 切标签 | 观察请求 | 每次切到执行历史都重新请求，无缓存 |
 | TC-UI-WF-005 | 持久运行 `jobName=null`、`jobKind=persistent` | 切执行历史 | Job 名称显示 `—`，不显示“单次执行” |

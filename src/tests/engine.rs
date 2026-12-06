@@ -43,13 +43,23 @@ fn ut_013_create_run_for_job_writes_job_name_snapshot() {
 }
 
 #[test]
-fn ut_014_create_virtual_run_keeps_job_name_null() {
+fn ut_014_create_virtual_run_uses_target_name_for_direct_runs() {
     let app = test_app();
-    let def = json!({"opId":"op1","name":"OP1","version":1});
-    let run_id = create_virtual_run(&app, "op", &def, &json!({}), "ws", None, "single_op").unwrap();
+    let op = json!({"opId":"op1","name":"OP1","version":1});
+    let run_id = create_virtual_run(&app, "op", &op, &json!({}), "ws", None, "single_op").unwrap();
     let run = crate::repo::run_by_id(&app.db.lock().unwrap(), &run_id).unwrap();
     assert_eq!(run["jobKind"], "virtual");
-    assert!(run["jobName"].is_null(), "虚拟运行 jobName 必须为 null");
+    assert_eq!(run["jobName"], "OP1");
+
+    let wf = json!({"workflowId":"wf1","name":"WF1","version":1});
+    let run_id = create_virtual_run(&app, "workflow", &wf, &json!({}), "ws", None, "single_workflow").unwrap();
+    let run = crate::repo::run_by_id(&app.db.lock().unwrap(), &run_id).unwrap();
+    assert_eq!(run["jobName"], "WF1");
+
+    // Job 已删除后的 rerun/retry 仍保持空快照
+    let run_id = create_virtual_run(&app, "workflow", &wf, &json!({}), "ws", None, "retry").unwrap();
+    let run = crate::repo::run_by_id(&app.db.lock().unwrap(), &run_id).unwrap();
+    assert!(run["jobName"].is_null(), "Job 删除后的虚拟重跑不应冒用对象名");
 }
 
 // ---------- cron_matches / split_local ----------

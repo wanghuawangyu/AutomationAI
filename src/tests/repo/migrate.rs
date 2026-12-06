@@ -48,18 +48,19 @@ fn old_job_runs_db() -> Connection {
     conn.execute_batch(
         "CREATE TABLE jobs(job_id TEXT PRIMARY KEY, name TEXT NOT NULL);
          CREATE TABLE job_runs(run_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, job_kind TEXT NOT NULL,
-            job_version INTEGER, name TEXT NOT NULL);
+            job_version INTEGER, name TEXT NOT NULL, target_name TEXT, triggered_by TEXT);
          INSERT INTO jobs(job_id,name) VALUES('j1','Job 新名');
-         INSERT INTO job_runs(run_id,job_id,job_kind,job_version,name) VALUES
-            ('r1','j1','persistent',1,'Run 旧名'),
-            ('r2','missing','persistent',1,'孤儿 Job 名'),
-            ('r3','j1','virtual',NULL,'单次执行');",
+         INSERT INTO job_runs(run_id,job_id,job_kind,job_version,name,target_name,triggered_by) VALUES
+            ('r1','j1','persistent',1,'Run 旧名','OP 旧名','manual'),
+            ('r2','missing','persistent',1,'孤儿 Job 名','OP 旧名','manual'),
+            ('r3','virtual-r3','virtual',NULL,'单次执行','WF 名称','single_workflow'),
+            ('r4','virtual-r4','virtual',NULL,'单次重跑','WF 名称','retry');",
     ).unwrap();
     conn
 }
 
 #[test]
-fn ut_003_migrate_job_runs_adds_column_and_backfills_persistent_only() {
+fn ut_003_migrate_job_runs_backfills_persistent_and_direct_virtual() {
     let conn = old_job_runs_db();
     migrate_job_runs_job_name(&conn);
     let got: Vec<(String, Option<String>)> = conn
@@ -72,7 +73,8 @@ fn ut_003_migrate_job_runs_adds_column_and_backfills_persistent_only() {
     assert_eq!(got, vec![
         ("r1".into(), Some("Job 新名".into())),
         ("r2".into(), Some("孤儿 Job 名".into())),
-        ("r3".into(), None),
+        ("r3".into(), Some("WF 名称".into())),
+        ("r4".into(), None),
     ]);
 }
 
