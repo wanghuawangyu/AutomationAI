@@ -144,7 +144,7 @@
   .pt-del:hover{background:#fdf2f2;color:var(--failed)}
 
   /* ---------- DAG：三栏（OP 库 + 画布 + 节点详情） ---------- */
-  .dag-card{display:flex;background:var(--panel);border:1px solid var(--border);border-radius:12px;overflow:hidden;min-height:480px}
+  .dag-card{display:flex;background:var(--panel);border:1px solid var(--border);border-radius:12px;overflow:hidden;height:600px;min-height:600px}
 
   /* 左侧 OP 库 */
   .op-lib{width:240px;flex:0 0 240px;border-right:1px solid var(--border);display:flex;flex-direction:column;background:#fcfcfe}
@@ -165,15 +165,20 @@
   .op-lib-foot .hint-line{display:flex;gap:6px;align-items:flex-start}
 
   /* 中间画布 */
-  .dag-wrap{flex:1;min-width:0;display:flex;flex-direction:column}
+  .dag-wrap{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
   .dag-toolbar{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border-soft);font-size:12.5px;color:var(--text-3);background:#fff}
   .dag-toolbar .legend{display:flex;align-items:center;gap:14px;margin-left:auto}
   .legend-item{display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text-3)}
   .legend-dot{width:9px;height:9px;border-radius:50%;display:inline-block}
   .ld-fail{background:#dc2626}.ld-success{background:#16a34a}.ld-always{background:#3b6ef6}.ld-system{background:#16a34a}
 
-  .dag-scroll{flex:1;min-width:0;overflow-x:auto;overflow-y:hidden;background:var(--bg);scrollbar-width:none;-ms-overflow-style:none}
+  .dag-viewport{flex:1;min-height:0;min-width:0;position:relative;display:flex;padding-right:12px;background:var(--bg)}
+  .dag-scroll{flex:1;min-width:0;overflow-x:auto;overflow-y:auto;background:var(--bg);scrollbar-width:none;-ms-overflow-style:none}
   .dag-scroll::-webkit-scrollbar{display:none}
+  .dag-vbar{display:none;position:absolute;right:0;top:0;bottom:0;width:12px;background:#f1f3f7;border-radius:6px;cursor:pointer;touch-action:none;user-select:none;z-index:4}
+  .dag-vbar.show{display:block}
+  .dag-vthumb{position:absolute;left:2px;right:2px;top:0;min-height:40px;background:#c3c8d0;border-radius:5px}
+  .dag-vthumb:hover{background:#aab1bd}
 
   /* 画布节点/连线/锚点样式统一由 workflow-canvas.css 提供 */
 
@@ -407,23 +412,28 @@
             </div>
           </div>
 
-          <div class="dag-scroll">
-            <div class="dag-canvas" id="dagCanvas">
-              <svg class="dag-edges" id="dagEdges" width="1000" height="400" viewBox="0 0 1000 400">
-                <defs>
-                  <marker id="arr-g" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto">
-                    <path d="M0,0 L7,3.5 L0,7 Z" fill="#16a34a"/>
-                  </marker>
-                  <marker id="arr-r" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto">
-                    <path d="M0,0 L7,3.5 L0,7 Z" fill="#dc2626"/>
-                  </marker>
-                  <marker id="arr-b" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto">
-                    <path d="M0,0 L7,3.5 L0,7 Z" fill="#3b6ef6"/>
-                  </marker>
-                </defs>
-                <!-- 边由 JS 渲染 -->
-              </svg>
-              <!-- 节点由 JS 渲染 -->
+          <div class="dag-viewport">
+            <div class="dag-scroll">
+              <div class="dag-canvas" id="dagCanvas">
+                <svg class="dag-edges" id="dagEdges" width="1000" height="400" viewBox="0 0 1000 400">
+                  <defs>
+                    <marker id="arr-g" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto">
+                      <path d="M0,0 L7,3.5 L0,7 Z" fill="#16a34a"/>
+                    </marker>
+                    <marker id="arr-r" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto">
+                      <path d="M0,0 L7,3.5 L0,7 Z" fill="#dc2626"/>
+                    </marker>
+                    <marker id="arr-b" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto">
+                      <path d="M0,0 L7,3.5 L0,7 Z" fill="#3b6ef6"/>
+                    </marker>
+                  </defs>
+                  <!-- 边由 JS 渲染 -->
+                </svg>
+                <!-- 节点由 JS 渲染 -->
+              </div>
+            </div>
+            <div class="dag-vbar" id="dagVBar" aria-hidden="true">
+              <div class="dag-vthumb" id="dagVThumb"></div>
             </div>
           </div>
           <div class="dag-hbar" id="dagHBar" aria-hidden="true">
@@ -1405,9 +1415,11 @@
   }
 
   /* ==================== 画布渲染（统一由 workflow-canvas.js 渲染） ==================== */
-  /* 编辑画布：宽度/高度至少铺满中间容器；节点超出时画布扩展，由 .dag-scroll 横向滚动。
-     中间容器不包含左侧 OP 库和右侧节点详情面板，因此画布不会覆盖节点详情区域。 */
+  /* 编辑画布：容器固定 600px；宽度预设为可视区的 1.5 倍，高度沿用 832px 预设；
+     节点内容超出预设时继续按节点边界扩展，保证节点不被裁切。 */
+  var EDITOR_CANVAS_PRESET_H = 832;
   function editorCanvasSize(nodes, scroller) {
+    var viewW = (scroller && scroller.clientWidth) || 0;
     var maxRight = 0, maxY = 0;
     Object.keys(nodes).forEach(function (id) {
       var n = nodes[id];
@@ -1417,8 +1429,8 @@
       maxY = Math.max(maxY, n.position.y || 0);
     });
     return {
-      width: Math.max((scroller && scroller.clientWidth) || 0, maxRight + 24, 1),
-      height: Math.max((scroller && scroller.clientHeight) || 0, maxY + WFCanvas.NODE_H + 24, 400)
+      width: Math.max(Math.round(viewW * 1.5), maxRight + 24, 1),
+      height: Math.max(EDITOR_CANVAS_PRESET_H, maxY + WFCanvas.NODE_H + 24, 400)
     };
   }
 
@@ -1455,6 +1467,7 @@
     });
     requestAnimationFrame(function () {
       syncHScroll(scroller, document.getElementById('dagHBar'), document.getElementById('dagHThumb'));
+      syncVScroll(scroller, document.getElementById('dagVBar'), document.getElementById('dagVThumb'));
     });
     if (selectedNodeId && curNodes()[selectedNodeId]) markSelected(selectedNodeId);
   }
@@ -1861,9 +1874,10 @@
   }
 
   /* ==================== 节点详情面板拖拽宽度 ==================== */
-  (function bindDagHScroll() {
+  (function bindDagScrollBars() {
     var scroller = document.querySelector('.dag-scroll');
     bindHScroll(scroller, document.getElementById('dagHBar'), document.getElementById('dagHThumb'));
+    bindVScroll(scroller, document.getElementById('dagVBar'), document.getElementById('dagVThumb'));
   })();
 
   (function bindPanelResizer() {

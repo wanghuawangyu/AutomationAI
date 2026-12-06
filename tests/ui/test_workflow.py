@@ -174,7 +174,7 @@ def test_tc_w4b_workflow_detail_canvas_horizontal_scroll(page, server, ctx):
 
 
 def test_tc_w1b_workflow_editor_canvas_adaptive(page, server, ctx):
-    """编辑画布铺满中间容器；窄窗口下画布覆盖全部节点并横向滚动，右侧节点详情面板宽度保持不变"""
+    """编辑画布预设为容器 1.5 倍宽、2 倍高；节点可拖到原容器边界之外，双滚动条可用，右侧面板不变"""
     seed_ops(ctx)
     op_id = op_id_of(ctx, 'op_prompt_review')
     sid = 'a6' + '0' * 30
@@ -199,22 +199,39 @@ def test_tc_w1b_workflow_editor_canvas_adaptive(page, server, ctx):
     scroller = page.locator('.dag-scroll')
     panel = page.locator('#nodePanel')
 
-    # 宽屏：中间容器比节点总宽更宽 → 画布铺满容器，不显示横向滚动条
+    # 宽屏：容器不动，画布预设为容器 1.5 倍宽、2 倍高；双滚动条始终可见
     page.set_viewport_size({'width': 1920, 'height': 950})
     page.wait_for_timeout(300)
-    assert canvas.evaluate('el => el.offsetWidth') == scroller.evaluate('el => el.clientWidth')
-    assert not page.locator('#dagHBar').is_visible()
+    sw = scroller.evaluate('el => el.clientWidth')
+    assert page.locator('#dagCard').evaluate('el => el.offsetHeight') == 600
+    assert canvas.evaluate('el => el.offsetWidth') >= round(sw * 1.5)
+    assert canvas.evaluate('el => el.offsetHeight') >= 832
+    assert page.locator('#dagHBar').is_visible()
+    assert page.locator('#dagVBar').is_visible()
     assert panel.evaluate('el => el.offsetWidth') == 320
     sb = scroller.bounding_box()
     pb = panel.bounding_box()
     assert sb['x'] + sb['width'] <= pb['x']
 
-    # 窄屏：画布至少覆盖全部节点，超出中间容器 → 横向滚动；右侧面板仍完整保留
+    # 画布预设空间：节点可拖到原容器边界之外，不被旧边界截停
+    node_el = page.locator('#dagCanvas .dag-node', has_text='op_prompt_review').first
+    nb = node_el.bounding_box()
+    old_left = node_el.evaluate('el => parseFloat(el.style.left)')
+    page.mouse.move(nb['x'] + nb['width'] / 2, nb['y'] + 20)
+    page.mouse.down()
+    page.mouse.move(nb['x'] + nb['width'] / 2 + 750, nb['y'] + 20, steps=10)
+    page.mouse.up()
+    assert node_el.evaluate('el => parseFloat(el.style.left)') > old_left + 700
+    assert node_el.evaluate('el => parseFloat(el.style.left)') > 960
+
+    # 窄屏：画布仍至少覆盖全部节点，水平/垂直滚动条都可用；右侧面板仍完整保留
     page.set_viewport_size({'width': 1000, 'height': 950})
     page.wait_for_timeout(400)
     assert canvas.evaluate('el => el.offsetWidth') >= 700 + 130
     assert scroller.evaluate('el => el.scrollWidth') > scroller.evaluate('el => el.clientWidth')
+    assert scroller.evaluate('el => el.scrollHeight') > scroller.evaluate('el => el.clientHeight')
     assert page.locator('#dagHBar').is_visible()
+    assert page.locator('#dagVBar').is_visible()
     assert panel.evaluate('el => el.offsetWidth') == 320
     sb = scroller.bounding_box()
     pb = panel.bounding_box()
@@ -353,7 +370,8 @@ def test_tc_w1_workflow_editor(page, server, ctx):
 
     def node_center(label):
         b = page.locator('#dagCanvas .dag-node', has_text=label).first.bounding_box()
-        return b['x'] + b['width'] / 2, b['y'] + b['height'] / 2
+        # 目标点取节点左侧 35%：右侧可能有垂直滚动条覆盖，仍能验证连线落点
+        return b['x'] + b['width'] * 0.35, b['y'] + b['height'] / 2
 
     def connect(from_label, to_label):
         ax, ay = anchor_center(from_label)
