@@ -216,6 +216,8 @@ HT -> HT : 显示“对象不存在或已删除”
 
 实现要点：
 
+- OP 节点标题统一展示关联 OP 名称，不展示 `node_xxx` / `label` / `workflowNodeId`；OP 不存在时展示「OP 已删除」。Start / End 保持系统名称。
+- OP 节点宽度按标题实际像素在 130~260px 之间自适应，超过 260px 截断并保留 `title`；连线起点、入点、拖动边界均使用实际宽度。
 - 行内详情先设置 `.detail-row { display: table-row }` 与 `.detail-panel { display:block }`，再调用 `renderDcCanvas()`；否则 `clientWidth` 为 0，画布无法铺满。
 - 自定义水平条位于 `.dc-left` 底部；垂直条绝对定位在 `.dc-left` 右侧（`top:0; bottom:22px`），不额外挤占画布宽度。
 - `editorCanvasSize()` 与 `dcCanvasSize()` 分别使用各自滚动容器；不得用 `window.innerWidth`，否则会覆盖右侧节点详情面板。
