@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS job_runs (
     job_id          TEXT NOT NULL,
     job_kind        TEXT NOT NULL CHECK (job_kind IN ('persistent','virtual')),
     job_version     INTEGER,
+    job_name        TEXT,
     triggered_by    TEXT NOT NULL CHECK (triggered_by IN ('manual','schedule','single_op','single_workflow','retry')),
     target_kind     TEXT NOT NULL CHECK (target_kind IN ('op','workflow')),
     target_id       TEXT NOT NULL,
@@ -118,6 +119,8 @@ CREATE TABLE IF NOT EXISTS job_runs (
 CREATE INDEX IF NOT EXISTS idx_runs_status ON job_runs(status);
 CREATE INDEX IF NOT EXISTS idx_runs_job ON job_runs(job_id);
 CREATE INDEX IF NOT EXISTS idx_runs_started ON job_runs(started_at_ms);
+CREATE INDEX IF NOT EXISTS idx_runs_target ON job_runs(target_kind, target_id, started_at_ms);
+CREATE INDEX IF NOT EXISTS idx_runs_job_started ON job_runs(job_id, started_at_ms);
 CREATE INDEX IF NOT EXISTS idx_runs_triggered ON job_runs(triggered_by);
 CREATE INDEX IF NOT EXISTS idx_runs_updated ON job_runs(updated_at_ms);
 

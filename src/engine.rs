@@ -533,9 +533,9 @@ pub fn create_run_for_job(app: &App, job: &Value, triggered_by: &str) -> Option<
     let workspace = job["workspace"].as_str().unwrap_or("").to_string();
     db(app, |c| {
         c.execute(
-            "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,triggered_by,target_kind,target_id,target_version,target_name,name,inputs,workspace,status,created_at_ms,updated_at_ms)
-             VALUES(?1,?2,'persistent',?3,?4,?5,?6,?7,?8,?9,?10,?11,'waiting',?12,?12)",
-            rusqlite::params![run_id, job_id, jv, triggered_by, target_kind, target_id, target_version, target_name, name, inputs, workspace, now],
+            "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,job_name,triggered_by,target_kind,target_id,target_version,target_name,name,inputs,workspace,status,created_at_ms,updated_at_ms)
+             VALUES(?1,?2,'persistent',?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'waiting',?13,?13)",
+            rusqlite::params![run_id, job_id, jv, name, triggered_by, target_kind, target_id, target_version, target_name, name, inputs, workspace, now],
         ).unwrap();
     });
     // target=op：预置单条 waiting step（step_id = run_id，clientId 来自 target）；workflow 的步骤由引擎派发时创建
@@ -559,8 +559,8 @@ pub fn create_virtual_run(app: &App, kind: &str, def: &Value, inputs: &Value, wo
     let version = def["version"].as_i64().unwrap_or(1);
     db(app, |c| {
         c.execute(
-            "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,triggered_by,target_kind,target_id,target_version,target_name,name,inputs,workspace,status,created_at_ms,updated_at_ms)
-             VALUES(?1,?2,'virtual',NULL,?3,?4,?5,?6,?7,?7,?8,?9,'waiting',?10,?10)",
+            "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,job_name,triggered_by,target_kind,target_id,target_version,target_name,name,inputs,workspace,status,created_at_ms,updated_at_ms)
+             VALUES(?1,?2,'virtual',NULL,NULL,?3,?4,?5,?6,?7,?7,?8,?9,'waiting',?10,?10)",
             rusqlite::params![run_id, crate::util::uuid32(), triggered_by, target_kind, def_id, version, name,
                 serde_json::to_string(inputs).unwrap(), workspace, now],
         ).unwrap();

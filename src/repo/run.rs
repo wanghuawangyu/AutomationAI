@@ -27,7 +27,7 @@ pub fn run_steps(conn: &Connection, run_id: &str) -> Vec<Value> {
     st.query_map(params![run_id], |r| Ok(step_json(r))).unwrap().filter_map(|x| x.ok()).collect()
 }
 pub fn run_json(conn: &Connection, row: &Row, with_steps: bool, with_result: bool) -> Value {
-    let m = q_map(row, &["run_id", "job_id", "job_kind", "job_version", "triggered_by", "target_kind", "target_id", "target_version", "target_name", "name", "inputs", "workspace", "status", "terminated_by", "timeout_step_id", "timeout_op_name", "retry_from_run_id", "retry_from_step_id", "started_at_ms", "finished_at_ms", "duration_ms", "created_at_ms", "updated_at_ms"]);
+    let m = q_map(row, &["run_id", "job_id", "job_kind", "job_version", "job_name", "triggered_by", "target_kind", "target_id", "target_version", "target_name", "name", "inputs", "workspace", "status", "terminated_by", "timeout_step_id", "timeout_op_name", "retry_from_run_id", "retry_from_step_id", "started_at_ms", "finished_at_ms", "duration_ms", "created_at_ms", "updated_at_ms"]);
     let run_id = m["run_id"].as_str().unwrap_or("").to_string();
     let steps = if with_steps { run_steps(conn, &run_id) } else { vec![] };
     let target = if m["target_kind"].as_str() == Some("op") {
@@ -36,7 +36,7 @@ pub fn run_json(conn: &Connection, row: &Row, with_steps: bool, with_result: boo
         json!({"kind":"workflow","opId":Value::Null,"opVersion":Value::Null,"workflowId":m["target_id"],"workflowVersion":m["target_version"],"name":m["target_name"]})
     };
     let mut v = json!({
-        "runId": m["run_id"], "name": m["name"], "jobId": m["job_id"], "jobKind": m["job_kind"], "jobVersion": m["job_version"],
+        "runId": m["run_id"], "name": m["name"], "jobId": m["job_id"], "jobKind": m["job_kind"], "jobVersion": m["job_version"], "jobName": m["job_name"],
         "triggeredBy": m["triggered_by"], "target": target,
         "inputs": m["inputs"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(json!({})),
         "workspace": m["workspace"], "status": m["status"], "terminatedBy": m["terminated_by"],

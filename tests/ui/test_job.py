@@ -50,7 +50,8 @@ def test_tc_j1_job_lifecycle(page, server, ctx):
     wait_for(lambda: any(N in t for t in rows_text(page)), desc='job row')
     row = page.locator('tbody tr', has_text=N).first
     txt = row.inner_text()
-    assert 'OP' in txt and 'op_prompt_review' in txt and '手动' in txt and '启用' in txt
+    assert '手动' in txt and '启用' in txt
+    assert 'op_prompt_review' not in txt, 'Target 列已移除，行内不应展示目标名称'
 
     # 2. 编辑回显一致性
     row.locator('button:has-text("编辑")').click()

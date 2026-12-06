@@ -1,5 +1,6 @@
 // API 层入口：模块声明与路由表（列表统一 {items,total,page,page_size}；错误统一 {"error":{code,message}}）
 pub mod client;
+pub mod history;
 pub mod job;
 pub mod op;
 pub mod run;
@@ -56,6 +57,10 @@ pub fn build_router(app: std::sync::Arc<App>) -> axum::Router {
         .route("/api/jobs/:id/export", post(job::job_export))
         .route("/api/jobs/:id/last-run", get(job::job_last_run))
         .route("/api/jobs/:id/needs-update", get(job::job_needs_update))
+        .route("/api/jobs/:id/runs", get(history::job_runs))
+        // 执行历史（按对象）
+        .route("/api/workflows/:id/runs", get(history::workflow_runs))
+        .route("/api/ops/:id/runs", get(history::op_runs))
         // Runs
         .route("/api/runs", get(run::runs_list))
         .route("/api/runs/export", post(run::runs_export))

@@ -1,0 +1,483 @@
+# 优化界面展示 —— 技术设计
+
+- 需求目录：`docs/202612/20261205-2257_优化界面展示/`
+- 需求文档：`proposal.md`
+- 编写日期：2026-12-06
+- 关联设计：`docs/202610/20261014-2008_设计CLI工作流编排器/`
+
+> 本文只写技术设计；需求背景与验收口径以 `proposal.md` 为准。
+
+---
+
+## 1. 设计目标与约束
+
+### 1.1 技术目标
+
+1. 为 Job / Workflow / OP 三个对象提供独立、可分页、直接查库的执行历史接口，避免全量拉取 `GET /api/runs`。
+2. `job_runs` 增加 `job_name` 快照，Job 删除后历史仍可展示名称。
+3. 三个管理页复用同一套「详情 / 执行历史」标签组件，页面只提供列定义与数据适配。
+4. 支持 `index.html?runId=&stepId=&activationSeq=&retrySeq=` 深链定位到具体运行与 step 记录。
+
+### 1.2 既有约束
+
+| 约束 | 说明 |
+|---|---|
+| 技术栈 | Rust + axum + rusqlite（SQLite WAL）；前端原生 HTML/CSS/JS，无框架、无构建步骤 |
+| 数据库 | 单文件 SQLite，启动时执行 `schema.sql`（全部 `IF NOT EXISTS`）+ `ensure_column` 迁移 |
+| 接口风格 | `/api/...`，统一 `ok(Value)` / `err(StatusCode, code, msg)`；字段 camelCase |
+| 运行数据 | `job_runs` 一行一个 Run；`step_records` 一行一次 step 执行（run_id + step_id + activation_seq + retry_seq 唯一） |
+| 前端路由 | 无前端路由框架；运行详情集中在 `index.html`，通过页面内视图切换 |
+| 编码 | 源码 UTF-8；`.md` 用 LF；`.ps1` 保持 BOM + CRLF |
+| 函数规模 | 单函数体不超过 120 行，超限先拆分 |
+
+---
+
+## 2. 总体架构
+
+### 2.1 系统边界与上下文
+
+```plantuml
+@startuml
+skinparam componentStyle rectangle
+
+actor "用户浏览器" as Browser
+
+package "ai-automation (Rust 单体)" {
+  [静态页面\njob/workflow/op/index] as UI
+  [history-tabs.js] as HT
+  [axum API 层\napi/history.rs] as API
+  [repo 层\nrepo/history.rs] as REPO
+  [SQLite\ndata.db] as DB
+  [运行引擎\nengine.rs] as ENG
+}
+
+Browser --> UI : HTTP GET 静态资源
+UI --> HT : 挂载标签/历史表
+HT --> API : GET 三个 history 接口
+API --> REPO : 分页查询
+REPO --> DB : SQL
+ENG --> DB : 创建 Run 写 job_name
+@enduml
+```
+
+### 2.2 关键决策
+
+| 决策 | 结论 | 理由 |
+|---|---|---|
+| 历史取数 | 新增 3 个专用接口，后端 SQL 分页 | 历史量大；三类对象返回结构不同（OP 是 step 粒度） |
+| 接口粒度 | `GET /api/jobs/:id/runs`、`/api/workflows/:id/runs`、`/api/ops/:id/runs` | 语义清晰、可按对象建索引、校验边界明确 |
+| OP 返回结构 | 扁平字段（run + step 一次 JOIN 取齐） | 一条 SQL 完成，前端直接绑列，避免二次查询 |
+| 前端组件 | 新增共享 `history-tabs.js`，配置驱动 | 三页列不同但分页/标签/空态一致，避免三份重复逻辑 |
+| 刷新策略 | 每次切到“执行历史”实时请求，不缓存；不轮询 | 用户明确要求 |
+| 跳转方式 | 当前标签页深链到 `index.html` | 用户明确选择 |
+| 快照字段 | `job_runs.job_name` 落库，不在读取时 join jobs | Job 删除后 join 不到，无法恢复历史名称 |
+| 空快照展示 | `jobKind=virtual` → “单次执行”；`jobKind=persistent` 且为空 → `—` | 避免把回填失败的持久运行误标为单次运行 |
+
+---
+
+## 3. 模块划分与职责
+
+| 模块 | 文件 | 职责 | 依赖方向 |
+|---|---|---|---|
+| API：历史接口 | `src/api/history.rs`（新增） | 解析 `page/pageSize`、校验对象存在、调用 repo、组装统一响应；错误码映射 | → repo |
+| API：路由注册 | `src/api/mod.rs` | 注册 3 条路由 | → api::history |
+| Repo：历史查询 | `src/repo/history.rs`（新增） | 3 组分页 SQL + count + 行映射；只做数据访问 | → SQLite |
+| Repo：Run 映射 | `src/repo/run.rs` | `run_json` 增加 `jobName` | → SQLite |
+| 引擎：写入快照 | `src/engine.rs` | `create_run_for_job` 写 `job_name`；`create_virtual_run` 写 NULL | → SQLite |
+| 启动迁移 | `src/main.rs` | `ensure_column(job_runs.job_name)` + 回填 | → repo::migrate |
+| 表结构 | `resource/schema.sql` | 新列 + 新索引 | - |
+| 前端组件 | `resource/ui/history-tabs.js`（新增） | 标签栏、历史表、分页、空态/错误态、请求竞态处理 | → fetch |
+| 前端页面 | `job.html` / `workflow.html` / `op.html` | 列定义、接口地址、查看参数；把原详情 DOM 交给组件；Job 页仅移除 Target 展示列，保留 `target_name` 搜索条件，最近运行时间取 `lastRun.startedAtMs` 并与最近运行结果同源 | → history-tabs.js |
+| 深链承接 | `resource/ui/index.html` | 解析查询参数，打开对应运行详情并定位 step | → 现有运行详情逻辑 |
+
+依赖方向单向：页面 → 组件 → HTTP → API → repo → DB；引擎只写库，不依赖 API。
+
+---
+
+## 4. 关键流程与时序
+
+### 4.1 展开对象 → 查看执行历史
+
+```plantuml
+@startuml
+actor 用户
+participant "job/workflow/op.html" as Page
+participant "history-tabs.js" as HT
+participant "axum api/history.rs" as API
+participant "repo/history.rs" as Repo
+database SQLite as DB
+
+用户 -> Page : 点击行展开
+Page -> Page : 挂载 详情 / 执行历史 标签\n默认详情
+用户 -> Page : 点击“执行历史”
+Page -> HT : activate(history)
+HT -> HT : page=1，清空旧行，显示加载态
+HT -> API : GET /api/{object}/:id/runs?page=1&pageSize=5
+API -> API : 校验 id 存在、page/pageSize
+API -> Repo : list_xxx_runs(id, limit, offset)
+Repo -> DB : SELECT ... LIMIT ? OFFSET ?
+Repo -> DB : SELECT COUNT(*)
+DB --> Repo : rows / total
+Repo --> API : items, total
+API --> HT : {items,total,page,pageSize}
+HT -> Page : 渲染当前页 5 行 + 分页
+@enduml
+```
+
+### 4.2 翻页
+
+```plantuml
+@startuml
+actor 用户
+participant "history-tabs.js" as HT
+participant "api/history.rs" as API
+participant "repo/history.rs" as Repo
+
+用户 -> HT : 点击上一页/下一页
+HT -> HT : 计算目标 page，禁用按钮，显示加载态
+HT -> API : GET ...?page=N&pageSize=5
+API -> Repo : 查询
+Repo --> API : items,total
+API --> HT : 响应
+HT -> HT : 校验请求序号，丢弃过期响应
+HT -> HT : 渲染新页
+@enduml
+```
+
+### 4.3 “查看”深链定位
+
+```plantuml
+@startuml
+actor 用户
+participant "管理页" as Page
+participant "index.html" as Index
+participant "api/runs" as RunsAPI
+participant "运行详情视图" as Detail
+
+用户 -> Page : 点击“查看”
+Page -> Index : 同标签打开\nindex.html?runId=..&stepId=..&activationSeq=..&retrySeq=..
+Index -> RunsAPI : GET /api/runs/:id
+RunsAPI --> Index : Run（含 steps）
+Index -> Index : 解析 target.kind
+alt target.kind = op
+  Index -> Detail : 打开 OP 执行详情
+else target.kind = workflow
+  Index -> Detail : 打开 Workflow 执行详情
+end
+Index -> Detail : 按 stepId+activation+retry 选中执行记录\n缺失则回退最新记录
+@enduml
+```
+
+回退分两级：`stepId` 存在但 `(activationSeq, retrySeq)` 不匹配时，选中该 step 的最新记录；`stepId` 本身不存在时，选中该 Run 的默认（最新）step 记录。
+
+### 4.4 异常流程：对象不存在 / 参数非法
+
+```plantuml
+@startuml
+participant "history-tabs.js" as HT
+participant "api/history.rs" as API
+
+HT -> API : GET ...page=0
+API --> HT : 400 VALIDATION_ERROR
+HT -> HT : 显示错误条 + “重试”
+
+HT -> API : GET /api/jobs/not-exist/runs
+API --> HT : 404 JOB_NOT_FOUND
+HT -> HT : 显示“对象不存在或已删除”
+@enduml
+```
+
+---
+
+## 5. 接口与数据契约
+
+### 5.1 通用分页协议
+
+请求参数（query）：
+
+| 参数 | 类型 | 必填 | 默认 | 约束 |
+|---|---|---|---|---|
+| page | int | 否 | 1 | ≥ 1，否则 400 |
+| pageSize | int | 否 | 5 | 1~100，否则 400 |
+
+响应：
+
+```json
+{
+  "items": [],
+  "total": 0,
+  "page": 1,
+  "pageSize": 5
+}
+```
+
+- `total` 为满足条件的总记录数；
+- `page` 超出最后一页时返回空 `items`，`total` 不变，不报错；
+- 时间字段统一为毫秒时间戳字符串（与现有 API 一致）。
+
+### 5.2 `GET /api/jobs/:id/runs`
+
+返回项：
+
+```json
+{
+  "runId": "9fc52570...",
+  "jobKind": "persistent",
+  "jobName": "夜间构建",
+  "triggeredBy": "schedule",
+  "startedAtMs": "1796480270392",
+  "status": "success",
+  "durationMs": 7729
+}
+```
+
+- 过滤：`job_runs.job_id = :id`；
+- 排序：`COALESCE(started_at_ms, created_at_ms) DESC, created_at_ms DESC`；
+- `jobName`：`job_name` 快照，可能为 NULL（历史异常数据）；`jobKind` 用于区分虚拟单次运行与持久运行。
+
+### 5.3 `GET /api/workflows/:id/runs`
+
+返回项同 5.2。
+
+- 过滤：`target_kind='workflow' AND target_id = :id`（`target_id` 存 workflowId）；
+- 排序同上。
+
+### 5.4 `GET /api/ops/:id/runs`
+
+返回项（扁平）：
+
+```json
+{
+  "runId": "9fc52570...",
+  "jobKind": "persistent",
+  "jobName": "夜间构建",
+  "triggeredBy": "manual",
+  "runStartedAtMs": "1796480270392",
+  "runStatus": "success",
+  "runDurationMs": 7729,
+  "stepId": "abc...",
+  "activationSeq": 1,
+  "retrySeq": 2,
+  "stepStartedAtMs": "1796480270400",
+  "stepStatus": "failed",
+  "stepDurationMs": 1200
+}
+```
+
+- 过滤：`step_records.op_id = :id`；
+- JOIN：`step_records s JOIN job_runs r ON r.run_id = s.run_id`；
+- 排序：`COALESCE(s.started_at_ms, s.created_at_ms) DESC, s.activation_seq DESC, s.retry_seq DESC`；
+- 一行 = 一次 step 执行记录；
+- 前端列取 `step*` 字段，`run*` 字段用于跳转与 Job 名称；
+- `jobName` 为空时，`jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`。
+
+### 5.5 错误码
+
+| HTTP | code | 语义 |
+|---|---|---|
+| 400 | `VALIDATION_ERROR` | `page` / `pageSize` 非法（非整数、越界） |
+| 404 | `JOB_NOT_FOUND` | Job 不存在 |
+| 404 | `WORKFLOW_NOT_FOUND` | Workflow 不存在 |
+| 404 | `OP_NOT_FOUND` | OP 不存在 |
+| 500 | `INTERNAL_ERROR` | SQLite 查询/序列化失败 |
+
+错误响应沿用现有结构：
+
+```json
+{ "error": { "code": "JOB_NOT_FOUND", "message": "Job 不存在" } }
+```
+
+---
+
+## 6. 数据模型与存储
+
+### 6.1 表结构变更
+
+```sql
+-- job_runs 新增列
+job_name TEXT
+```
+
+语义：
+
+| 运行类型 | job_name |
+|---|---|
+| 持久 Job（manual / schedule / retry） | 运行创建时的 `jobs.name` |
+| 虚拟运行（single_op / single_workflow / Job 已删除后的 rerun/retry） | `NULL` |
+
+### 6.2 索引
+
+```sql
+CREATE INDEX IF NOT EXISTS idx_runs_target
+  ON job_runs(target_kind, target_id, started_at_ms);
+
+CREATE INDEX IF NOT EXISTS idx_runs_job_started
+  ON job_runs(job_id, started_at_ms);
+```
+
+- Workflow 历史：`idx_runs_target` 先按对象过滤，再排序分页；
+- Job 历史：`idx_runs_job`（已有）+ `idx_runs_job_started`；
+- OP 历史：`idx_steps_op(op_id)`（已有）；排序字段无索引时对匹配子集做临时排序，数据量可控。
+
+> 未使用 `COALESCE(...)` 表达式索引：SQLite 对表达式索引的优化器支持有限，收益不明显，保持普通索引 + 小范围排序。
+
+### 6.3 迁移
+
+启动顺序（`src/main.rs`）：
+
+1. `conn.execute_batch(SCHEMA)`（新库建列/索引）；
+2. `repo::ensure_column(&conn, "job_runs", "job_name", "TEXT")`（老库补列）；
+3. 回填：
+
+```sql
+UPDATE job_runs
+SET job_name = COALESCE(
+  (SELECT j.name FROM jobs j WHERE j.job_id = job_runs.job_id),
+  name
+)
+WHERE job_kind = 'persistent'
+  AND (job_name IS NULL OR job_name = '');
+```
+
+- 只在 `NULL` 或空字符串时回填，重复启动幂等；
+- 不回填 `job_kind='virtual'`；
+- 失败不阻塞启动：记录告警日志，接口仍可读（`jobName` 为空时按 `jobKind` 规则降级展示）。
+
+### 6.4 写入点
+
+| 函数 | 变更 |
+|---|---|
+| `engine::create_run_for_job` | INSERT 增加 `job_name`，值取 `job["name"]` |
+| `engine::create_virtual_run` | INSERT 增加 `job_name`，值 `NULL` |
+
+`run_rerun` / `run_retry` 复用上述两个创建函数：
+
+- 目标 Job 仍存在 → `create_run_for_job`，快照为当前 Job 名（重跑按最新定义执行）；
+- Job 已删除 → `create_virtual_run`，`job_name = NULL`，展示“单次执行”。
+
+---
+
+## 7. 技术选型与理由
+
+| 候选方案 | 结论 | 理由 |
+|---|---|---|
+| 复用 `GET /api/runs` + 前端过滤分页 | 否决 | 全量 Run + steps 传输，历史增长后每次切标签都拉全量 |
+| 单一通用接口 `/api/target-runs?kind=&id=` | 否决 | 三类返回结构不同，参数分支多；与现有资源型路由风格不一致 |
+| 三个专用接口（选定） | 采用 | 语义明确、可分别加索引与校验、前端调用简单 |
+| OP 返回嵌套 `{run, step}` | 否决 | 前端取值多一层，无额外收益；扁平结构一条 SQL 即可 |
+| 读时 JOIN `jobs` 取名称 | 否决 | Job 删除后无法恢复历史名称，必须落快照 |
+| 历史组件三页各写一份 | 否决 | 分页/空态/竞态逻辑重复，后续行为易漂移 |
+| 历史组件并入 `api.js` | 否决 | `api.js` 职责是请求与计算字段，混入 DOM 渲染会失控 |
+| `查看` 新标签页/抽屉 | 否决 | 用户明确要求当前标签页跳转；抽屉还需抽运行详情渲染，改动过大 |
+| 自动轮询历史 | 否决 | 用户明确不自动刷新，仅切标签时实时拉取 |
+
+---
+
+## 8. 异常处理与降级
+
+| 场景 | 处理 |
+|---|---|
+| `page/pageSize` 非整数或越界 | 400 `VALIDATION_ERROR`，不查库 |
+| 对象不存在 | 404 对应 `*_NOT_FOUND` |
+| 对象被删除但页面仍打开 | 切标签请求返回 404，组件显示“对象不存在或已删除”，不崩溃 |
+| 分页超出末页 | 分页按钮按 `total` 计算并禁用边界；若异常请求仍返回空 `items`，显示空态并保留 `total`，不自动回退 |
+| SQLite 查询失败 | 500 `INTERNAL_ERROR`；服务端 `eprintln!` 记录 SQL 上下文与错误 |
+| 前端请求失败/超时 | 历史区内显示错误条 + “重试”按钮；保留标签，不清空详情 |
+| 快速连续切标签/翻页 | 组件维护 `requestSeq`，只渲染最后一次请求结果 |
+| 深链 `runId` 不存在 | 回到运行历史列表并提示“运行记录不存在” |
+| 深链 `stepId` 不存在 | 回退该 Run 的默认（最新）step 记录 |
+| 深链 `stepId` 存在但 `activationSeq/retrySeq` 不匹配 | 回退该 step 的最新记录 |
+| `jobName` 为空 | `jobKind=virtual` 时显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `—` |
+| 迁移回填失败 | 启动不失败，记录 warn；`jobName` 为空时按上一行规则降级展示 |
+
+重试与幂等：
+
+- 三个查询接口天然只读、幂等；
+- 前端“重试”重新发起同一 page 请求；
+- 迁移回填可重复执行。
+
+---
+
+## 9. 性能与容量
+
+### 9.1 基线
+
+| 指标 | 目标 |
+|---|---|
+| 单次历史请求（本地 SQLite） | P95 < 50ms（10 万 step、1 万 run 量级） |
+| 单页响应体 | < 5KB（5 行） |
+| 首屏影响 | 不进列表初始化请求；仅切标签时触发 |
+
+### 9.2 查询成本
+
+- Job / Workflow：`COUNT(*)` + `SELECT ... LIMIT 5 OFFSET n`，走对象索引；
+- OP：JOIN 后 `COUNT(*)` + 分页；`idx_steps_op` 先过滤，再对子集排序；
+- 无 N+1：一次请求两条 SQL（count + page），不逐行查关联表。
+
+### 9.3 容量与瓶颈
+
+| 项 | 预估 | 应对 |
+|---|---|---|
+| Run 数 | 1 万级 | 对象索引 + LIMIT |
+| step 记录 | 10 万级 | `idx_steps_op`；pageSize 上限 100 |
+| 深分页 `OFFSET` | 页码很大时变慢 | 本期接受；后续可改“按 started_at 游标” |
+| 并发 | 本地单用户 | SQLite WAL + 互斥连接，足够 |
+
+---
+
+## 10. 安全与权限
+
+- 服务仅监听 `127.0.0.1`，无多租户与登录体系；沿用现有本地信任模型。
+- 所有查询使用参数化 SQL，不拼接用户输入。
+- `page/pageSize` 强校验，避免超大 pageSize 拖垮查询。
+- 返回字段仅包含运行元数据（runId、Job 名、状态、耗时、step 标识），不含 inputs/outputs/rawOutput 等可能敏感的内容。
+- 前端渲染统一走 `escText`/`esc`，防止 Job 名中的 HTML 注入。
+
+---
+
+## 11. 兼容性与迁移
+
+| 项 | 方案 |
+|---|---|
+| 旧接口 | `GET /api/runs`、`/api/runs/:id` 响应只增字段 `jobName`，不删不改 |
+| 旧数据库 | 启动补列 + 回填；列可空，老版本代码不受影响 |
+| 旧前端 | 不依赖新接口；新页面按需调用 |
+| 灰度 | 本地单体，无灰度；发布即全量 |
+| 回滚 | 回滚二进制即可；`job_name` 列保留不影响旧版本读写（旧版本 INSERT 不写该列，默认 NULL） |
+| 数据修复 | 回填 SQL 可重复执行；如需重建快照，清空 `job_name` 后重启 |
+
+---
+
+## 12. 可测性与可观测性
+
+### 12.1 测试切入点
+
+| 层 | 用例 |
+|---|---|
+| Repo 单测（内存 SQLite） | 三个查询的过滤、排序、分页、count；`jobKind` 与 `job_name` 为 NULL 的映射 |
+| 迁移单测 | 老库补列、回填优先 jobs.name、删除 Job 后回退 name、空字符串回填、幂等 |
+| 引擎单测 | `create_run_for_job` 写入快照；`create_virtual_run` 写 NULL |
+| API 集成 | 200 正常分页；400 参数非法；404 对象不存在；空历史；超末页空 items |
+| 前端 E2E | 切标签触发新请求、翻页、异常空页、错误重试；`jobKind` 空快照降级；深链定位 step（含 retry 两级回退） |
+| 回归 | 现有 `cargo test`、`tests/ui` 全量 |
+
+### 12.2 可观测性
+
+- 沿用现有错误响应与 `service.log`；新增接口失败时打印 `method path id page pageSize` 与错误原因；
+- 不引入新的 metrics/tracing 依赖；
+- 前端错误在历史区内可见，不需要打开控制台。
+
+---
+
+## 13. 风险与待确认项（按影响排序）
+
+| # | 风险 | 影响 | 应对 | 决策人 |
+|---|---|---|---|---|
+| 1 | 深链只带 `stepId` 无法区分同一 step 的多次 retry | 查看定位错误 | URL 增加 `activationSeq`、`retrySeq`；缺失时按 §8 两级回退 | 架构/前端 |
+| 2 | 启动回填对超大 `job_runs` 表产生一次性写锁 | 启动变慢 | 单条 UPDATE + WAL；必要时分批（按 rowid 区间） | 后端 |
+| 3 | 深分页 `OFFSET` 性能 | 历史极多时翻页变慢 | 本期接受；预留游标分页演进 | 后端 |
+| 4 | `job_name` 回填使用“当前 Job 名”，与历史真实名可能不一致 | 老数据展示偏差 | 仅回填 `NULL` 或空字符串；新数据一律写创建时快照 | 产品/后端 |
+| 5 | 每次切标签实时请求，弱网/大库时体验 | 加载等待 | 加载态 + 错误重试 + 请求竞态保护 | 前端 |
+| 6 | 三页列定义分散，后续新增列需改三处 | 维护成本 | 列定义集中在各页顶部配置区，公共渲染统一 | 前端 |
+
+无阻塞性待确认项；风险 1 已在设计中直接落地为 URL 参数扩展。

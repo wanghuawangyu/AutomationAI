@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Workflow 管理 · AI 自动化</title>
 <script src="api.js"></script>
+<script src="history-tabs.js"></script>
 <link rel="stylesheet" href="workflow-canvas.css" />
 <script src="workflow-canvas.js"></script>
 <style>
@@ -880,10 +881,31 @@
       var panel = detailRow.querySelector('.detail-panel');
       panel.id = 'panel_' + name;
       if (!panel.dataset.loaded) {
+        var wf = WORKFLOW_BY_NAME[name];
         var canvasId = 'dcView' + (++dcViewSeq);   // G2：自增序号生成容器 id，不再用名称拼接
-        panel.innerHTML = buildDetailPanel(name, version, canvasId);
+        var ctrl = HistoryTabs.mount(panel, {
+          detailHtml: buildDetailPanel(name, version, canvasId),
+          columns: [
+            { label: 'Job 名称', width: '22%', render: function (r) { return HistoryTabs.esc(HistoryTabs.jobNameText(r)); } },
+            { label: '开始时间', width: '19%', render: function (r) { return HistoryTabs.fmtTime(r.startedAtMs); } },
+            { label: '结果', width: '22%', render: function (r) { return HistoryTabs.statusBadge(r.status); } },
+            { label: '耗时', width: '13%', render: function (r) { return HistoryTabs.fmtDuration(r.durationMs); } },
+            { label: '操作', width: '24%', render: function (r, i) {
+                return '<button class="btn btn-sm" data-view="' + i + '">查看</button>';
+              } }
+          ],
+          fetchPage: function (page, pageSize) {
+            return mockFetch('/api/workflows/' + encodeURIComponent(wf.workflowId) + '/runs?page=' + page + '&pageSize=' + pageSize);
+          },
+          onView: function (row) {
+            window.location.href = 'index.html?runId=' + encodeURIComponent(row.runId);
+          }
+        });
+        panel._historyTabs = ctrl;
         renderDcCanvas(name, canvasId);
         panel.dataset.loaded = '1';
+      } else if (panel._historyTabs) {
+        panel._historyTabs.showDetail();
       }
       panel.style.display = 'block';
       detailRow.style.display = 'table-row';

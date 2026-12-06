@@ -149,6 +149,7 @@ var WFCanvas = (function () {
     if (st && st.cls) cls += ' ' + st.cls;
     if (n.outdated) cls += ' outdated';
     if (opts.editable && opts.selectedId === id) cls += ' selected';
+    if (!opts.editable && opts.highlightId === id) cls += ' selected';
     el.className = cls;
     el.dataset.node = id;
     el.style.left = n.position.x + 'px';

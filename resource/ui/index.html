@@ -978,7 +978,7 @@
     }
   }
 
-  function openOpDetail(name, execVer, curVer, from, nodeData, runId) {
+  function openOpDetail(name, execVer, curVer, from, nodeData, runId, select) {
     currentOpName = name;
     currentOpFrom = from || 'from-list';
     currentOpRunId = runId || null;
@@ -992,14 +992,29 @@
     // G8：按调用方传入的 runId 定位 Run，只取**该 Run** 的 step（原实现按 opName 跨 Run 匹配，会展示别的 Run 的记录）
     var stepData = null;
     var runData = runId ? (RUN_BY_ID[runId] || null) : null;
+    var exactRecord = null;
     if (runData) {
-      for (var k = 0; k < runData.steps.length; k++) {
-        var st = runData.steps[k];
-        if (nodeData && nodeData.workflowNodeId) {
-          if (st.stepId === nodeData.workflowNodeId) { stepData = st; break; }
-        } else if (st.opName === name) {
-          stepData = st;
-          break;
+      if (select && select.stepId) {
+        // 深链：stepId 存在但三元组不匹配 → 该 step 最新记录；stepId 不存在 → 该 Run 默认最新 step 记录
+        var candidates = stepRecordsOf(runData, select.stepId);
+        if (candidates.length) {
+          exactRecord = candidates.filter(function (s) {
+            return String(s.activationSeq) === String(select.activationSeq) &&
+              String(s.retrySeq) === String(select.retrySeq);
+          })[0] || null;
+          stepData = exactRecord || candidates[0];
+        } else {
+          stepData = runData.steps.length ? runData.steps[runData.steps.length - 1] : null;
+        }
+      } else {
+        for (var k = 0; k < runData.steps.length; k++) {
+          var st = runData.steps[k];
+          if (nodeData && nodeData.workflowNodeId) {
+            if (st.stepId === nodeData.workflowNodeId) { stepData = st; break; }
+          } else if (st.opName === name) {
+            stepData = st;
+            break;
+          }
         }
       }
     }
@@ -1034,6 +1049,7 @@
     // 执行历史：同一 step 的多条 StepRecord（D3：每条执行一条记录；默认选中最后一条）
     opHistoryData = [];
     var histSelect = document.getElementById('opHistorySelect');
+    var opSelectedIndex = 0;
     if (runData && stepData) {
       var recs = stepRecordsOf(runData, stepData.stepId);   // 降序：latest first
       opHistoryData = recs.map(function (h) {
@@ -1048,20 +1064,30 @@
           exitCode: h.exitCode == null ? '' : String(h.exitCode),
           clientText: h.clientName ? h.clientName + '（快照）' : (h.clientId || '—'),
           inputs: h.inputs || {}, outputs: h.outputs || {},
+          activationSeq: h.activationSeq, retrySeq: h.retrySeq,
           label: '第 ' + h.retrySeq + ' 次 · (a' + h.activationSeq + '/r' + h.retrySeq + ') · ' + d
         };
       });
+      if (exactRecord) {
+        for (var oi = 0; oi < opHistoryData.length; oi++) {
+          if (String(opHistoryData[oi].activationSeq) === String(exactRecord.activationSeq) &&
+              String(opHistoryData[oi].retrySeq) === String(exactRecord.retrySeq)) {
+            opSelectedIndex = oi;
+            break;
+          }
+        }
+      }
     }
     if (histSelect) {
       histSelect.innerHTML = opHistoryData.length
         ? opHistoryData.map(function (h, idx) {
-            return '<option value="' + idx + '"' + (idx === 0 ? ' selected' : '') + '>' + escText(h.label) + (idx === 0 ? ' ← 当前' : '') + '</option>';
+            return '<option value="' + idx + '"' + (idx === opSelectedIndex ? ' selected' : '') + '>' + escText(h.label) + (idx === opSelectedIndex ? ' ← 当前' : '') + '</option>';
           }).join('')
         : '<option value="0" selected>（无执行记录）</option>';
     }
     var unexecBar = document.getElementById('opUnexecutedBar');
     if (unexecBar) unexecBar.style.display = opHistoryData.length ? 'none' : 'inline-flex';
-    if (opHistoryData.length) switchOpHistory(0);
+    if (opHistoryData.length) switchOpHistory(opSelectedIndex);
 
     // 根据来源展示触发对象（G7：triggeredBy 五值统一映射）
     var triggerText = '';
@@ -1174,6 +1200,7 @@
   var currentWfNodes = {};
   var currentWfEdges = [];
   var currentWfRunId = null;   // 当前查看的 Workflow Run（G8：画布节点点击时传给 OP 执行详情）
+  var currentWfHighlightId = null;   // 深链定位：需要高亮的 step / 节点
 
   /* 展示 Workflow 某个版本的定义（M14：「查看 vX 定义」按钮的实际行为） */
   function showWfDef(name, version) {
@@ -1189,7 +1216,7 @@
     alert(lines.join('\n'));
   }
 
-  function openWfDetail(runId) {
+  function openWfDetail(runId, select) {
     // 通过 mock API 异步查询 run 和 workflow 定义
     mockFetch('/api/runs/' + runId).then(function(run) {
       if (!run) return;
@@ -1235,6 +1262,19 @@
     });
 
     currentWfEdges = wf.edges || [];
+
+    // 深链定位：优先 stepId；该 step 在本 Run 中不存在时回退到默认（最新）step
+    if (!select) {
+      currentWfHighlightId = null;
+    } else {
+      var wantedStep = select.stepId ? String(select.stepId) : '';
+      var runSteps = Array.isArray(run.steps) ? run.steps : [];
+      var stepExists = wantedStep && runSteps.some(function (s) { return s.stepId === wantedStep; });
+      if (!stepExists) {
+        wantedStep = runSteps.length ? runSteps[runSteps.length - 1].stepId : '';
+      }
+      currentWfHighlightId = wantedStep || null;
+    }
 
     // 更新标题
     document.getElementById('wfDetailName').textContent = wf.name;
@@ -1386,6 +1426,7 @@
     };
 
     WFCanvas.render(canvas, currentWfNodes, currentWfEdges, {
+      highlightId: currentWfHighlightId,
       nodeStatus: function (id, n) {
         if (n.kind === 'start') {
           return n.status === 'success' ? { cls: 'st-success', text: '已开始' } : { cls: 'st-wait', text: '未开始' };
@@ -1521,8 +1562,55 @@
     });
   });
 
+  /* ==================== 深链（管理页执行历史“查看”） ==================== */
+  function initDeepLink() {
+    var p = new URLSearchParams(window.location.search);
+    var runId = p.get('runId');
+    if (!runId) return;
+    var stepId = p.get('stepId');
+    var activationSeq = p.get('activationSeq');
+    var retrySeq = p.get('retrySeq');
+    mockFetch('/api/runs/' + encodeURIComponent(runId)).then(function (run) {
+      if (!run || run.error || !run.runId) {
+        alert('运行记录不存在');
+        return;
+      }
+      if (stepId) {
+        if (run.target && run.target.kind === 'workflow') {
+          // Workflow 内的 step：打开所属 Workflow 执行详情，并高亮对应节点
+          openWfDetail(run.runId, { stepId: stepId, activationSeq: activationSeq, retrySeq: retrySeq });
+          return;
+        }
+        var recs = stepRecordsOf(run, stepId);
+        var target = null;
+        if (activationSeq != null && retrySeq != null) {
+          target = recs.filter(function (s) {
+            return String(s.activationSeq) === String(activationSeq) &&
+              String(s.retrySeq) === String(retrySeq);
+          })[0] || null;
+        }
+        target = target || recs[0] || (run.steps && run.steps.length ? run.steps[run.steps.length - 1] : null);
+        if (!target) { alert('该运行暂无执行记录'); return; }
+        var opDef = OP_BY_NAME[target.opName];
+        openOpDetail(target.opName, 'v' + target.opVersion, 'v' + (opDef ? opDef.version : target.opVersion),
+          'from-list', null, run.runId, { stepId: stepId, activationSeq: activationSeq, retrySeq: retrySeq });
+        return;
+      }
+      if (run.target && run.target.kind === 'workflow') {
+        openWfDetail(run.runId);
+        return;
+      }
+      var last = run.steps && run.steps.length ? run.steps[run.steps.length - 1] : null;
+      if (!last) { alert('该运行暂无执行记录'); return; }
+      var lastDef = OP_BY_NAME[last.opName];
+      openOpDetail(last.opName, 'v' + last.opVersion, 'v' + (lastDef ? lastDef.version : last.opVersion),
+        'from-list', null, run.runId);
+    });
+  }
+
   /* ==================== 初始化 ==================== */
   renderExecCanvas();
+  initDeepLink();
   // G6：自动刷新按钮默认 on，页面加载时须同步启动轮询（否则界面显示“开”却不轮询，首次点击反而切到“关”）
   if (autoRefreshBtn.classList.contains('on')) startAutoRefresh();
   // M12：首页展示守护进程状态与版本（GET /api/system/status + /api/system/version）

@@ -1,0 +1,188 @@
+# 优化界面展示 —— 测试用例
+
+- 需求目录：`docs/202612/20261205-2257_优化界面展示/`
+- 关联文档：`proposal.md`、`design.md`
+- 编写日期：2026-12-06
+
+> 本文只覆盖本次改动的集成/端到端测试；字段与接口细节以 `design.md` 为准。
+
+---
+
+## 1. 测试环境与准备
+
+| 项 | 说明 |
+|---|---|
+| 后端 | `cargo run` 或 release 二进制，临时 runDir（`-c <tmp>`），端口独立（如 79xx） |
+| 前端 | `--static F:\project\workflow\resource\ui` |
+| 数据库 | 临时 `data.db`；测试前可插入固定 fixtures |
+| 浏览器 | Playwright（沿用 `tests/ui/conftest.py`） |
+| 时间 | 使用固定毫秒时间戳，避免依赖当前时间 |
+
+### 1.1 建议 fixtures
+
+| 名称 | 内容 |
+|---|---|
+| JOB-A | 持久 Job，名称“夜间构建”，有 12 条运行记录（含 success/failed/running/waiting） |
+| WF-A | Workflow，被 JOB-A 与单次运行调用过 |
+| OP-A | 被 WF-A 调用，同一 run 内存在 `activationSeq=1/2`、`retrySeq=1/2` 的多条 step 记录 |
+| JOB-DEL | 已删除 Job 的历史运行，`job_name` 为快照名 |
+| 旧库 | 无 `job_name` 列的 `job_runs` 表，含持久运行与虚拟运行 |
+
+---
+
+## 2. 接口测试
+
+### 2.1 Job 历史
+
+| 编号 | 前置 | 步骤 | 期望 |
+|---|---|---|---|
+| TC-API-JOB-001 | JOB-A 有 12 条运行 | `GET /api/jobs/{id}/runs?page=1&pageSize=5` | 200；`items.length=5`；`total=12`；`page=1`；`pageSize=5` |
+| TC-API-JOB-002 | 同上 | `page=3&pageSize=5` | 200；`items.length=2`；顺序与第 1、2 页不重叠 |
+| TC-API-JOB-003 | 含 waiting 记录（`started_at_ms=NULL`） | 请求第 1 页 | waiting 行按 `created_at_ms` 参与排序；`startedAtMs=null` |
+| TC-API-JOB-004 | 空历史 Job | 请求第 1 页 | 200；`items=[]`；`total=0` |
+| TC-API-JOB-005 | 存在 `job_name` 快照 | 请求任意页 | 返回项 `jobKind=persistent`，`jobName` 等于快照，不随 jobs 表改名变化 |
+| TC-API-JOB-006 | Job 不存在 | `GET /api/jobs/not-exist/runs` | 404；`code=JOB_NOT_FOUND` |
+
+### 2.2 Workflow 历史
+
+| 编号 | 前置 | 步骤 | 期望 |
+|---|---|---|---|
+| TC-API-WF-001 | WF-A 有 8 条运行，其中 3 条单次运行、5 条 Job 运行 | 请求第 1 页 | 200；`total=8`；Job 运行 `jobKind=persistent` 且 `jobName` 为快照名；单次运行 `jobKind=virtual` 且 `jobName=null` |
+| TC-API-WF-002 | 另有其他 Workflow 的运行 | 请求 WF-A 第 1 页 | 只返回 `target_kind='workflow' AND target_id=WF-A` 的记录 |
+| TC-API-WF-003 | Workflow 不存在 | 请求 | 404；`code=WORKFLOW_NOT_FOUND` |
+
+### 2.3 OP 历史（step 粒度）
+
+| 编号 | 前置 | 步骤 | 期望 |
+|---|---|---|---|
+| TC-API-OP-001 | OP-A 在 3 个 run 中被调用，共 5 条 step 记录 | 请求第 1 页 | 200；`total=5`；`items.length=5`；每项含 `runId/jobKind/jobName/stepId/activationSeq/retrySeq/stepStatus` 及设计 §5.4 的 `run*`/`step*` 字段 |
+| TC-API-OP-002 | 同一 run 内 OP-A 执行 2 次（activation 1/2） | 请求 | 返回 2 行，`activationSeq` 分别为 2、1（倒序） |
+| TC-API-OP-003 | 同一 step 有 retry 2 次 | 请求 | 返回 2 行，`retrySeq` 倒序；`stepStatus` 分别正确 |
+| TC-API-OP-004 | 某 step 尚未开始（`started_at_ms=NULL`） | 请求 | `stepStartedAtMs=null`；按 `created_at_ms` 参与排序 |
+| TC-API-OP-005 | OP 不存在 | 请求 | 404；`code=OP_NOT_FOUND` |
+| TC-API-OP-006 | OP 在单次 OP 运行中被调用 | 请求 | `jobKind=virtual`；`jobName=null`；`runId` 可跳转 OP 执行详情 |
+
+### 2.4 分页参数校验
+
+| 编号 | 步骤 | 期望 |
+|---|---|---|
+| TC-API-PAGE-001 | `page=0` | 400；`code=VALIDATION_ERROR` |
+| TC-API-PAGE-002 | `page=-1` | 400；`code=VALIDATION_ERROR` |
+| TC-API-PAGE-003 | `pageSize=0` | 400；`code=VALIDATION_ERROR` |
+| TC-API-PAGE-004 | `pageSize=101` | 400；`code=VALIDATION_ERROR` |
+| TC-API-PAGE-005 | `page=9999`（超出末页） | 200；`items=[]`；`total` 不变 |
+| TC-API-PAGE-006 | 不传 `page/pageSize` | 200；默认 `page=1`、`pageSize=5` |
+| TC-API-PAGE-007 | `page=abc` | 400；`code=VALIDATION_ERROR` |
+
+---
+
+## 3. 数据迁移与快照测试
+
+| 编号 | 前置 | 步骤 | 期望 |
+|---|---|---|---|
+| TC-MIG-001 | 旧库 `job_runs` 无 `job_name` | 启动服务 | 列已补齐；服务正常启动 |
+| TC-MIG-002 | 旧库持久运行，对应 Job 仍存在 | 启动服务 | 该行 `job_name` 回填为当前 Job 名 |
+| TC-MIG-003 | 旧库持久运行，对应 Job 已删除 | 启动服务 | 该行 `job_name` 回填为 `job_runs.name` |
+| TC-MIG-004 | 旧库虚拟运行 | 启动服务 | `job_name` 保持 `NULL` |
+| TC-MIG-005 | 已迁移库再次启动 | 重启服务 | 不重复覆盖已有 `job_name`，数据不变 |
+| TC-MIG-006 | 新库 | 首次启动 | `schema.sql` 直接建出 `job_name` 与两个新索引 |
+| TC-MIG-007 | 旧库持久运行，`job_name` 为空字符串 | 启动服务 | 空字符串被回填为当前 Job 名或 `job_runs.name` |
+| TC-ENG-001 | 创建持久 Job 运行 | 调 `create_run_for_job` | `job_runs.job_name` = 当时 Job 名 |
+| TC-ENG-002 | 创建单次 OP / Workflow 运行 | 调 `create_virtual_run` | `job_name IS NULL` |
+| TC-ENG-003 | Job 运行后改名 | 再次创建运行 | 新运行使用新名；旧运行快照不变 |
+| TC-ENG-004 | Job 已删除后重跑其历史运行 | 调 `run_rerun` | 创建 `jobKind=virtual` 的运行，`job_name IS NULL` |
+
+---
+
+## 4. 页面与交互测试
+
+### 4.1 Job 管理页
+
+| 编号 | 前置 | 步骤 | 期望 |
+|---|---|---|---|
+| TC-UI-JOB-001 | 打开 Job 列表 | 查看表头 | 无 `Target` 列；存在 `最近运行时间`，位于“最近运行结果”之前 |
+| TC-UI-JOB-002 | JOB-A 有最近运行 | 查看列表行 | `最近运行时间` 等于 `lastRun.startedAtMs` 格式化值；与“最近运行结果”同一条运行 |
+| TC-UI-JOB-003 | 最新运行为 waiting（未开始） | 查看列表行 | `最近运行时间` 显示 `—` |
+| TC-UI-JOB-004 | 无任何运行 | 查看列表行 | 最近运行时间与最近运行结果均显示 `—` |
+| TC-UI-JOB-005 | 展开任一行 | 观察 | 出现 `详情` / `执行历史` 标签，默认 `详情`；详情内容与改动前一致 |
+| TC-UI-JOB-006 | 展开后切到执行历史 | 观察网络请求 | 发出 `GET /api/jobs/{id}/runs?page=1&pageSize=5`，不是全量 `/api/runs` |
+| TC-UI-JOB-007 | 历史 12 条 | 点击第 2 页 | 请求 `page=2`；渲染 5 行；页码/总数正确 |
+| TC-UI-JOB-008 | 切走再切回执行历史 | 观察网络请求 | 再次发起 `page=1` 请求（不使用缓存） |
+| TC-UI-JOB-009 | 历史含 waiting/running/terminating | 查看结果列 | 三种状态徽标与颜色均正确 |
+| TC-UI-JOB-010 | 切到执行历史 | 查看表头 | 历史列严格为：开始时间、触发方式、结果、耗时、操作，无多余列 |
+| TC-UI-JOB-011 | 历史含 manual/schedule/retry | 查看触发方式列 | 分别显示手动/定时/重试 |
+| TC-UI-JOB-012 | Job 搜索框输入 Target 名称 | 搜索 | 仍能匹配该 Job，Target 列不展示 |
+| TC-UI-JOB-013 | Job 无任何运行记录 | 切执行历史 | 显示“暂无执行记录”，不渲染数据行 |
+
+### 4.2 Workflow 管理页
+
+| 编号 | 前置 | 步骤 | 期望 |
+|---|---|---|---|
+| TC-UI-WF-001 | 展开 Workflow | 观察 | 详情/执行历史标签；默认详情；详情内容与改动前一致 |
+| TC-UI-WF-002 | 历史含 Job 运行与单次运行 | 切执行历史 | Job 运行显示快照名；单次运行显示“单次执行”；历史列严格为 Job 名称、开始时间、结果、耗时、操作 |
+| TC-UI-WF-003 | 历史 8 条 | 翻页 | 每页 5 条，第 2 页 3 条；倒序正确 |
+| TC-UI-WF-004 | 切标签 | 观察请求 | 每次切到执行历史都重新请求，无缓存 |
+| TC-UI-WF-005 | 持久运行 `jobName=null`、`jobKind=persistent` | 切执行历史 | Job 名称显示 `—`，不显示“单次执行” |
+| TC-UI-WF-006 | JOB-DEL 已删除，其历史 Run 的 target 为 WF-A | 打开 WF-A 执行历史 | 该行 Job 名称仍显示 JOB-DEL 快照名 |
+
+### 4.3 OP 管理页
+
+| 编号 | 前置 | 步骤 | 期望 |
+|---|---|---|---|
+| TC-UI-OP-001 | 展开 OP | 观察 | 详情/执行历史标签；默认详情；详情内容与改动前一致 |
+| TC-UI-OP-002 | OP 在多个 run / 多次执行 | 切执行历史 | 每个 step 执行一行；同一 run 多次执行出现多行；历史列严格为 Job 名称、开始时间、结果、耗时、操作 |
+| TC-UI-OP-003 | 某 step 有 retry | 查看行 | 开始时间/结果/耗时取该 step 记录，不是 Run 级字段 |
+| TC-UI-OP-004 | 历史 11 条 | 翻页 | 5/5/1 三页；页码与总数正确 |
+| TC-UI-OP-005 | 切标签 | 观察请求 | 每次切到执行历史都请求 `/api/ops/{id}/runs`，page=1 |
+| TC-UI-OP-006 | 持久运行 `jobName=null`、`jobKind=persistent` | 切执行历史 | Job 名称显示 `—`，不显示“单次执行” |
+| TC-UI-OP-007 | JOB-DEL 已删除，其历史 Run 调用过 OP-A | 打开 OP-A 执行历史 | 该行 Job 名称仍显示 JOB-DEL 快照名 |
+
+### 4.4 异常与竞态
+
+| 编号 | 前置 | 步骤 | 期望 |
+|---|---|---|---|
+| TC-UI-ERR-001 | 服务端返回 500 | 切执行历史 | 历史区显示错误信息 + “重试”，详情区正常 |
+| TC-UI-ERR-002 | 对象已删除 | 切执行历史 | 显示“对象不存在或已删除”，页面不崩溃 |
+| TC-UI-ERR-003 | 快速连续切换两个对象的历史标签 | 观察渲染 | 只渲染最后选中对象的数据，旧响应不覆盖 |
+| TC-UI-ERR-004 | 快速点击下一页多次 | 观察 | 分页按钮加载期间禁用；最终页与最后一次点击一致 |
+| TC-UI-ERR-005 | mock 接口返回空 `items` 且 `total>0` | 切执行历史 | 显示空态并保留总数，不自动回退上一页；分页边界按钮仍正确 |
+| TC-UI-STATUS-001 | 三页历史分别含 waiting/running/terminating | 切执行历史 | 三页的三种状态徽标与颜色均正确 |
+
+---
+
+## 5. 深链与“查看”跳转
+
+| 编号 | 前置 | 步骤 | 期望 |
+|---|---|---|---|
+| TC-LINK-001 | Job 历史有一行 | 点击“查看” | 当前标签打开 `index.html?runId=...`；进入对应 OP 或 Workflow 运行详情 |
+| TC-LINK-002 | Workflow 历史有一行 | 点击“查看” | 打开对应 Workflow 执行详情 |
+| TC-LINK-003 | OP 历史某行有 stepId/activation/retry | 点击“查看” | 打开所属 Run 详情，并选中该 step 的指定执行记录 |
+| TC-LINK-004 | 同一 step 有 retry 1/2 | 分别查看 retry=1 与 retry=2 | 两次选中的记录不同且正确 |
+| TC-LINK-005 | 深链 `runId` 不存在 | 直接访问 URL | 提示“运行记录不存在”，回到运行历史列表 |
+| TC-LINK-006 | 深链 `stepId` 不存在 | 直接访问 URL | Run 详情正常打开，选中该 Run 的默认（最新）step 记录 |
+| TC-LINK-007 | 深链参数完整（含 activationSeq/retrySeq） | 刷新页面 | 仍定位到同一 Run / step 执行记录 |
+| TC-LINK-008 | OP 单次运行历史 | 点击“查看” | 进入 OP 执行详情（不是 Workflow 详情） |
+| TC-LINK-009 | 深链 `stepId` 存在但 `activationSeq/retrySeq` 不匹配 | 直接访问 URL | Run 详情正常打开，选中该 step 的最新记录 |
+
+---
+
+## 6. 回归测试
+
+| 编号 | 内容 | 命令/方式 |
+|---|---|---|
+| TC-REG-001 | Rust 单测全量 | `cargo test` |
+| TC-REG-002 | 现有 UI 集成用例 | `tests/ui` 全量（按现有分组执行） |
+| TC-REG-003 | Job CRUD / 运行 / 导出 | 现有用例 + 手工冒烟 |
+| TC-REG-004 | Workflow 画布、运行、重试 | 现有用例 + 手工冒烟 |
+| TC-REG-005 | OP 执行、Client 测试 | 现有用例 + 手工冒烟 |
+| TC-REG-006 | `GET /api/runs` 兼容性 | 响应仍包含原字段，新增 `jobName` 不破坏旧断言 |
+| TC-REG-007 | Job 搜索仍匹配 Target 名称 | 搜索框输入 Target 名称，结果仍包含该 Job |
+
+---
+
+## 7. 通过标准
+
+1. 第 2~5 节用例全部通过；
+2. 第 6 节回归全绿；
+3. 无 P1/P2 缺陷遗留；
+4. 迁移用例在“旧库副本”上验证通过，未污染真实数据。

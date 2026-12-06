@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>OP 管理 · AI 自动化</title>
 <script src="api.js"></script>
+<script src="history-tabs.js"></script>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
   :root{
@@ -636,8 +637,32 @@
       // 加载详情内容
       var panel = detailRow.querySelector('.detail-panel');
       if (!panel.dataset.loaded) {
-        panel.innerHTML = buildDetailTable(name, version);
+        var op = OP_DATA[name];
+        var ctrl = HistoryTabs.mount(panel, {
+          detailHtml: buildDetailTable(name, version),
+          columns: [
+            { label: 'Job 名称', width: '22%', render: function (r) { return HistoryTabs.esc(HistoryTabs.jobNameText(r)); } },
+            { label: '开始时间', width: '19%', render: function (r) { return HistoryTabs.fmtTime(r.stepStartedAtMs); } },
+            { label: '结果', width: '22%', render: function (r) { return HistoryTabs.statusBadge(r.stepStatus); } },
+            { label: '耗时', width: '13%', render: function (r) { return HistoryTabs.fmtDuration(r.stepDurationMs); } },
+            { label: '操作', width: '24%', render: function (r, i) {
+                return '<button class="btn btn-sm" data-view="' + i + '">查看</button>';
+              } }
+          ],
+          fetchPage: function (page, pageSize) {
+            return mockFetch('/api/ops/' + encodeURIComponent(op.opId) + '/runs?page=' + page + '&pageSize=' + pageSize);
+          },
+          onView: function (row) {
+            window.location.href = 'index.html?runId=' + encodeURIComponent(row.runId) +
+              '&stepId=' + encodeURIComponent(row.stepId) +
+              '&activationSeq=' + encodeURIComponent(row.activationSeq) +
+              '&retrySeq=' + encodeURIComponent(row.retrySeq);
+          }
+        });
+        panel._historyTabs = ctrl;
         panel.dataset.loaded = '1';
+      } else if (panel._historyTabs) {
+        panel._historyTabs.showDetail();
       }
       panel.style.display = 'block';
       detailRow.style.display = 'table-row';

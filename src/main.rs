@@ -50,6 +50,8 @@ async fn main() {
     repo::ensure_column(&conn, "clients", "client_env", "TEXT NOT NULL DEFAULT '[]'");
     // 存量库迁移：早期版本 step_records 无 client_name 列（Client 名称快照）
     repo::ensure_column(&conn, "step_records", "client_name", "TEXT");
+    // 存量库迁移：早期版本 job_runs 无 job_name 列（Job 名称快照，虚拟运行保持 NULL）
+    repo::migrate_job_runs_job_name(&conn);
     // 回填：仅补 client_name 仍为 NULL 的历史行（有值的不覆盖，保证快照语义不被 Client 改名污染）
     let _ = conn.execute(
         "UPDATE step_records SET client_name=(SELECT name FROM clients c WHERE c.client_id=step_records.client_id)

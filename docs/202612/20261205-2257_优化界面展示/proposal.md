@@ -1,0 +1,371 @@
+# 优化界面展示 —— 需求文档
+
+- 需求名称：优化界面展示
+- 涉及页面：Job 管理、Workflow 管理、OP 管理
+- 编写日期：2026-12-05
+- 关联设计：`docs/202610/20261014-2008_设计CLI工作流编排器/`（proposal-01 界面设计、proposal-02 后端设计、crud-04 Job、crud-05 运行历史）
+
+---
+
+## 1. 背景与目标
+
+Job / Workflow / OP 三个管理页目前只能看对象本身配置，看不到"这个对象最近跑得怎么样"；Job 列表还保留了一列 Target，占用横向空间但信息价值有限。
+
+本次目标：
+
+1. Job 列表去掉 Target 列，补一列"最近运行时间"，与"最近运行结果"同源。
+2. 三个管理页的展开区域统一改为"详情 / 执行历史"双标签，详情保持原样，执行历史提供最近运行记录的分页浏览入口。
+3. 执行历史中的"查看"可直接跳到对应 Run 的执行详情并定位到具体 step。
+4. `job_runs` 增加 `job_name` 快照，保证 Job 被删除后历史记录仍能展示原 Job 名。
+
+---
+
+## 2. 范围
+
+### 2.1 改动范围
+
+| 层 | 文件/对象 | 改动 |
+|---|---|---|
+| 前端 | `resource/ui/job.html` | 列表列调整；展开区双标签；Job 执行历史 |
+| 前端 | `resource/ui/workflow.html` | 展开区双标签；Workflow 执行历史 |
+| 前端 | `resource/ui/op.html` | 展开区双标签；OP 执行历史（step 粒度） |
+| 前端 | `resource/ui/history-tabs.js` | 新增：三页共用的标签、历史表、分页、空态/错误态与请求竞态处理 |
+| 前端 | `resource/ui/index.html` | 支持 `?runId=&stepId=&activationSeq=&retrySeq=` 深链打开运行详情 |
+| 前端 | `resource/ui/api.js` | 不改；历史逻辑放入 `history-tabs.js`，复用现有请求与格式化函数 |
+| 后端 | `resource/schema.sql` | `job_runs` 增加 `job_name TEXT`，新增历史查询索引 |
+| 后端 | `src/main.rs` | 启动迁移：补列 + 回填 |
+| 后端 | `src/engine.rs` | 创建 Run 时写入 `job_name` |
+| 后端 | `src/repo/run.rs` | Run 查询/映射返回 `jobName` |
+| 后端 | `src/repo/history.rs` | 新增：三个历史分页查询与 count |
+| 后端 | `src/api/history.rs` | 新增：三个历史分页接口 |
+| 后端 | `src/api/mod.rs` | 注册三个历史接口路由 |
+
+新增三个只读历史分页接口：`GET /api/jobs/:id/runs`、`GET /api/workflows/:id/runs`、`GET /api/ops/:id/runs`；不复用 `GET /api/runs` 做前端过滤分页。
+
+### 2.2 不改动范围
+
+- 不修改 `GET /api/runs` 与 `GET /api/runs/:id` 的查询、分页行为；仅增加 `jobName` 字段。
+- 不改运行引擎的执行语义、重试/重跑逻辑。
+- 不改三个页面详情区的字段与内容（只迁移容器）。
+- 不改现有列表（非执行历史）的筛选、搜索、分页、CRUD、运行、导出等行为。
+
+---
+
+## 3. 现状与差距
+
+| 现状 | 差距 |
+|---|---|
+| Job 列表有 Target 列，展示 `OP/Workflow 名称 v版本` | 需求要求删除 |
+| Job 列表只有"最近运行结果"，无最近开始时间 | 需新增"最近运行时间" |
+| 三个页面展开后直接是详情表格 | 需改为"详情 / 执行历史"双标签 |
+| 执行历史只在独立"运行历史"页（index.html） | 管理页内无法就地查看对象历史 |
+| `job_runs` 只有 `job_id`，无 Job 名快照；`run.name` 对持久 Job 恰好等于 Job 名，但语义是"运行名称"，Job 删除后无法区分 | 需新增 `job_name` 快照并对外返回 `jobName` |
+
+---
+
+## 4. 详细需求
+
+### 4.1 Job 管理页
+
+#### 4.1.1 列表列调整
+
+- 删除 `Target` 列及其单元格。
+- 新增 `最近运行时间` 列，位置放在 `最近运行结果` 之前。
+- 列宽重新分配，保证名称、工作区、操作列不挤压；建议：
+
+| 列 | 建议宽度 |
+|---|---|
+| 名称 | 16% |
+| 工作区 | 10% |
+| 触发方式 | 9% |
+| 是否启用 | 8% |
+| 最近运行时间 | 11% |
+| 最近运行结果 | 10% |
+| 最后更新时间 | 12% |
+| 操作 | 24% |
+
+#### 4.1.2 最近运行时间
+
+- 数据来源：`job.lastRun.startedAtMs`，与"最近运行结果"使用同一个 `lastRun` 摘要。
+- 展示格式：与现有时间列一致（`fmtTime`）。
+- 最新一次运行尚未开始（`startedAtMs` 为空）时显示 `—`。
+- 无任何运行记录时显示 `—`。
+
+#### 4.1.3 展开区标签
+
+- 展开行容器顶部增加标签栏：`详情`（默认选中） / `执行历史`。
+- `详情` 标签内容 = 现有 Job 详情，原字段与顺序不变。
+- `执行历史` 标签内容见 4.1.4。
+- 每次展开新行默认停在 `详情`；每次切到 `执行历史` 都重置到第 1 页并实时请求一次，不使用缓存、不轮询。
+- 同一时间只展开一行，展开新行自动收起旧行（沿用现有行为）。
+
+#### 4.1.4 Job 执行历史
+
+| 项 | 口径 |
+|---|---|
+| 数据范围 | 该 `jobId` 的全部运行记录，含 `waiting / running / terminating / success / failed / timeout / cancelled` |
+| 排序 | 按开始时间倒序；未开始的记录用 `createdAtMs` 参与排序 |
+| 分页 | 后端分页，接口参数 `page`（默认 1）/`pageSize`（前端固定 5），响应 `{items,total,page,pageSize}`；显示“上一页 / 下一页 + 第 x/y 页 + 共 n 条” |
+| 列 | 开始时间、触发方式、结果、耗时、操作 |
+| 开始时间 | `run.startedAtMs`；为空显示 `—` |
+| 触发方式 | 复用 `triggerTextOf()`：手动 / 定时 / 重试；未知值按现有兜底文案 |
+| 结果 | 状态徽标：成功 / 失败 / 超时 / 已取消 / 等待中 / 运行中 / 终止中 |
+| 耗时 | `run.durationMs` 转秒（保留 1 位小数）；为空显示 `—` |
+| 操作 | 仅一个 `查看` 按钮 |
+
+### 4.2 Workflow 管理页
+
+#### 4.2.1 展开区标签
+
+- 同 4.1.3：`详情`（默认） / `执行历史`，详情内容原样迁入。
+
+#### 4.2.2 Workflow 执行历史
+
+| 项 | 口径 |
+|---|---|
+| 数据范围 | 该 `workflowId` 的全部运行记录（含未结束状态） |
+| 排序 | 按开始时间倒序；未开始的用 `createdAtMs` 参与排序 |
+| 分页 | 后端分页，`page` / `pageSize`（前端固定 5） |
+| 列 | Job 名称、开始时间、结果、耗时、操作 |
+| Job 名称 | `run.jobName` 非空 → 展示快照；为空且 `jobKind=virtual` → `单次执行`；其他空值（异常持久运行）→ `—` |
+| 开始时间 | `run.startedAtMs`；为空 `—` |
+| 结果 / 耗时 | 同 Job 执行历史口径 |
+| 操作 | 仅 `查看`，跳该 Run 的 Workflow 执行详情 |
+
+### 4.3 OP 管理页
+
+#### 4.3.1 展开区标签
+
+- 同 4.1.3：`详情`（默认） / `执行历史`，详情内容原样迁入。
+
+#### 4.3.2 OP 执行历史（step 粒度）
+
+| 项 | 口径 |
+|---|---|
+| 数据范围 | 全部 Run 中 `step.opId === 当前 OP` 的**每一条 step 执行记录**；同一 Run 内循环/重试执行多次则出现多行 |
+| 排序 | 按 step `startedAtMs` 倒序；为空时用 step 的 `createdAtMs` 参与排序；同时间用 `activationSeq`、`retrySeq` 倒序兜底 |
+| 分页 | 后端分页，`page` / `pageSize`（前端固定 5） |
+| 列 | Job 名称、开始时间、结果、耗时、操作 |
+| Job 名称 | 所属 Run 的 `jobName` 非空 → 快照；为空且 `jobKind=virtual` → `单次执行`；其他空值（异常持久运行）→ `—` |
+| 开始时间 | 该 step 记录的 `startedAtMs`；为空 `—` |
+| 结果 | 该 step 记录的 `status` 徽标 |
+| 耗时 | 该 step 记录的 `durationMs` |
+| 操作 | 仅 `查看`：跳所属 Run 详情并定位该 step，URL 带 `stepId/activationSeq/retrySeq` |
+
+说明：
+
+- OP 单次运行（`target.kind = op`）→ OP 执行详情；
+- Workflow 内调用（`target.kind = workflow`）→ Workflow 执行详情；
+- 同一 step 存在多条 retry 记录时，`查看` 需按 `(stepId, activationSeq, retrySeq)` 精确定位。
+
+### 4.4 "查看"跳转
+
+新增深链：
+
+```text
+index.html?runId=<runId>&stepId=<stepId>&activationSeq=<a>&retrySeq=<r>
+```
+
+- 页面加载后按 `runId` 找到 Run：
+  - `target.kind = op` → 打开 OP 执行详情（`view-op-detail`）；
+  - `target.kind = workflow` → 打开 Workflow 执行详情（`view-wf-detail`）。
+- 带 `stepId` 时：
+  - 按 `(stepId, activationSeq, retrySeq)` 选中执行记录；
+  - 该 step 存在但记录不存在时，回退到该 step 最新一条记录；
+  - `stepId` 本身不存在时，回退到该 Run 的默认（最新）step 记录。
+- 不带 `stepId` 时按现有默认（最新记录）展示。
+- 跳转后 URL 保留参数，刷新可复现。
+
+### 4.5 交互与展示细节
+
+- 标签栏样式与现有页面风格一致，选中态清晰。
+- 执行历史首次切到该标签时才渲染；此后每次切回都重新请求当前对象第 1 页，不使用缓存。
+- 空态文案：`暂无执行记录`。
+- 分页控件在数据 ≤ 5 条时隐藏或禁用（与现有列表分页风格一致）。
+- 结果列沿用现有徽标组件与颜色，不新增状态。
+- 时间统一本地时区展示，格式与现有 `fmtTime` 一致。
+
+---
+
+## 5. 数据与接口变更
+
+### 5.1 表结构
+
+```sql
+-- job_runs
+job_name TEXT   -- 运行创建时的 Job 名快照；虚拟运行（单次/Job 已删除后的重跑重试）为 NULL
+```
+
+新库由 `resource/schema.sql` 直接建出；存量库由启动迁移补列。
+
+### 5.2 存量迁移与回填
+
+启动时执行（幂等）：
+
+```rust
+repo::ensure_column(&conn, "job_runs", "job_name", "TEXT");
+```
+
+回填：
+
+```sql
+UPDATE job_runs
+SET job_name = COALESCE(
+  (SELECT name FROM jobs WHERE jobs.job_id = job_runs.job_id),
+  name
+)
+WHERE job_kind = 'persistent' AND (job_name IS NULL OR job_name = '');
+```
+
+- 优先取当前 Job 名；
+- Job 已删除时，用该 Run 的 `name` 回填（持久运行的 `name` 在创建时就是 Job 名）；
+- 虚拟运行不回填，保持 `NULL`。
+
+### 5.3 写入
+
+| 创建入口 | job_name |
+|---|---|
+| `create_run_for_job`（持久 Job 手动/定时/重试） | 创建时的 `job.name` |
+| `create_virtual_run`（single_op / single_workflow / Job 已删除后的 rerun/retry） | `NULL` |
+
+### 5.4 接口字段
+
+`GET /api/runs`、`GET /api/runs/:id` 的 Run JSON 增加：
+
+```json
+{
+  "jobName": "夜间构建"
+}
+```
+
+- 持久运行：快照名；
+- 虚拟单次运行：`null`。
+
+前端"Job 名称"列只读 `run.jobName`，不再用 `run.name` 推断。
+
+### 5.5 执行历史接口
+
+| 接口 | 过滤条件 | 返回粒度 |
+|---|---|---|
+| `GET /api/jobs/:id/runs` | `job_runs.job_id = :id` | 一行一个 Run |
+| `GET /api/workflows/:id/runs` | `target_kind='workflow' AND target_id = :id` | 一行一个 Run |
+| `GET /api/ops/:id/runs` | `step_records.op_id = :id`，JOIN `job_runs` | 一行一条 step 执行记录 |
+
+三个接口统一参数与响应：
+
+- 请求：`page`（默认 1，≥1）、`pageSize`（默认 5，1~100；前端固定传 5）；
+- 响应：`{items,total,page,pageSize}`；
+- 三个接口返回项均包含 `jobName`、`jobKind`；OP 返回项为扁平结构，额外包含 `runId`、`stepId`、`activationSeq`、`retrySeq` 及 `run*` / `step*` 字段；
+- 参数非法返回 400 `VALIDATION_ERROR`；对象不存在返回 404 `JOB_NOT_FOUND` / `WORKFLOW_NOT_FOUND` / `OP_NOT_FOUND`；查询失败返回 500 `INTERNAL_ERROR`。
+
+---
+
+## 6. 约束
+
+1. 执行历史使用后端分页，接口 `page/pageSize`，前端每页固定 5 条。
+2. 新增三个只读历史查询接口（§5.5）；不引入新的运行状态或触发方式。
+3. 详情区内容与字段顺序保持现状。
+4. 列表搜索规则不变（Job 搜索仍可匹配 Target 名称，只是不展示 Target 列；不得删除 `target_name` 搜索条件）。
+5. 所有历史展示为只读，不提供重跑/重试/终止入口。
+6. 时间格式、状态徽标、分页样式复用现有实现，保持视觉一致。
+
+---
+
+## 7. 验收标准
+
+### 7.1 Job 列表
+
+1. 表头不再出现 `Target`，原 Target 单元格不再渲染。
+2. 出现 `最近运行时间` 列，值与"最近运行结果"来自同一条 `lastRun`。
+3. 最新运行未开始或无运行时显示 `—`。
+
+### 7.2 三页展开区
+
+4. 展开任一行均出现 `详情` / `执行历史` 标签，默认 `详情`。
+5. `详情` 内容与改动前一致（字段、顺序、值均不变）。
+6. 每次切到执行历史都触发一次实时请求（page=1），不使用缓存；不丢失当前展开行。
+
+### 7.3 执行历史
+
+7. 三个页面的列严格为需求指定列，无多余列。
+8. 均按开始时间倒序，后端分页每页 5 条，可翻页，页码与总数正确。
+9. `waiting / running / terminating` 记录可见，状态徽标正确。
+10. Job 历史触发方式映射正确（手动/定时/重试）。
+11. Workflow 历史：Job 运行显示快照名，单次运行显示"单次执行"；持久运行快照为空（异常数据）显示 `—`。
+12. OP 历史：按 step 记录出行；同一 Run 内同一 OP 执行多次出现多行；Job 名称规则同第 11 条。
+13. OP 历史的结果/开始时间/耗时取该 step 记录，而不是整个 Run。
+
+### 7.4 查看跳转
+
+14. Job 历史"查看"打开对应 Run 详情。
+15. Workflow 历史"查看"打开对应 Workflow 执行详情。
+16. OP 历史"查看"打开所属 Run 详情并选中对应 step 记录（含 retry 区分）。
+17. 刷新深链页面仍能复现同一 Run / step。
+
+### 7.5 job_name 快照
+
+18. 持久 Job 运行创建后，`job_runs.job_name` 等于当时 Job 名。
+19. 单次 OP / 单次 Workflow 运行的 `job_kind=virtual`、`job_name` 为 `NULL`，接口 `jobKind=virtual`、`jobName=null`。
+20. 删除 Job 后，Workflow / OP 页面的执行历史仍显示原 Job 名。
+21. 存量库启动后，历史持久运行的 `job_name`（含 `NULL` 或空字符串）已回填成功。
+
+### 7.6 回归
+
+22. 三个页面的新建/编辑/删除/复制/导出/运行等原有功能不受影响。
+23. `cargo test` 全量通过；`tests/ui` 现有用例全量通过。
+
+---
+
+## 8. 测试建议
+
+| 类型 | 用例 |
+|---|---|
+| 接口 | 三个历史接口的分页、排序、参数校验、404 与 `jobName`/`jobKind` 字段 |
+| 迁移 | 用旧库（无 `job_name`）启动，断言补列成功且持久历史（含空字符串）已回填 |
+| 页面 | Job 列表无 Target；最近运行时间与最近运行结果同源；搜索仍匹配 Target 名称 |
+| 页面 | 三页展开切换标签；执行历史 5 条分页、倒序、列严格符合需求 |
+| 页面 | 构造 waiting/running/terminating 记录，断言状态与开始时间展示 |
+| 页面 | Job 历史触发方式映射正确 |
+| 页面 | OP 历史多 retry 记录，查看能定位到指定 activation/retry |
+| 页面 | 删除 Job 后在 Workflow / OP 页面查看历史，Job 名称仍为快照名 |
+| 回归 | 现有 `tests/ui` 全量执行 |
+
+---
+
+## 9. 风险与应对
+
+| 风险 | 影响 | 应对 |
+|---|---|---|
+| 历史数据量增长，分页查询变慢 | 切标签/翻页等待 | 对象索引 + `LIMIT`；`pageSize` 上限 100；后续可改游标分页 |
+| OP 历史按 step 出行，数据量可能远大于 Run 数 | 分页查询耗时 | `idx_steps_op` 先过滤；单页 5 条；不对全量数据做前端索引 |
+| 老 Run 的 `job_name` 回填依赖当前 Job 名或 `name` | 极端情况下快照名与历史真实名不一致 | 回填优先当前 Job 名，其次 `name`；新 Run 一律写创建时快照 |
+| 同一 step 多条 retry 记录时间相同 | 查看定位不准确 | 用 `(stepId, activationSeq, retrySeq)` 三元组精确定位 |
+| 深链参数被手工篡改 | 页面报错 | `runId` 不存在时回退运行历史列表并提示；`stepId` 不存在时回退该 Run 默认记录；记录不存在时回退该 step 最新记录 |
+| 每次切标签实时请求，弱网或大库时体验下降 | 加载等待 | 加载态 + 错误重试 + 请求序号竞态保护 |
+
+---
+
+## 10. 已确认决策
+
+| 决策点 | 结论 |
+|---|---|
+| OP 执行历史粒度 | 按 step 执行记录出行（同一 Run 多次执行多行） |
+| "查看"行为 | 跳转所属 Run 的执行详情并定位 step |
+| 历史范围 | 全部历史，后端分页（`page/pageSize`） |
+| 历史接口 | 三个专用只读接口，不复用 `GET /api/runs` 做前端过滤分页 |
+| 刷新策略 | 每次切到执行历史实时请求一次，不缓存、不轮询 |
+| 未结束运行 | 包含（waiting / running / terminating） |
+| Job 名称来源 | `job_runs.job_name` 快照；虚拟运行显示"单次执行"；异常空快照显示 `—` |
+| `最近运行时间` 位置 | 放在"最近运行结果"之前 |
+| 展开默认标签 | `详情` |
+
+---
+
+## 11. 实施拆分建议
+
+1. 后端：加列 + 迁移回填 + 写入 + 三个历史查询接口 + Run 字段。
+2. 前端公共：`history-tabs.js` 的标签、历史表、分页、空态/错误态、请求竞态；深链解析。
+3. Job 页：删 Target、加最近运行时间、双标签、执行历史，保留 Target 名称搜索。
+4. Workflow 页：双标签、执行历史。
+5. OP 页：双标签、step 粒度执行历史。
+6. 验证：单测、接口测试、UI 自动化与手工用例（含删除 Job 场景）。

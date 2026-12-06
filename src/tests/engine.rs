@@ -7,6 +7,50 @@
 
 use super::*;
 use serde_json::json;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+const SCHEMA: &str = include_str!("../../resource/schema.sql");
+
+fn test_app() -> App {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO ops(op_id,name,type,content,workspace,version,created_at_ms,updated_at_ms)
+         VALUES('op1','OP1','bash','echo hi','ws',1,'1','1')", []).unwrap();
+    App {
+        db: Mutex::new(conn),
+        settings: Mutex::new(crate::settings::Settings {
+            value: json!({}), path: PathBuf::new(), run_dir: PathBuf::new(), db_version: 1,
+        }),
+        run_dir: PathBuf::new(),
+        static_dir: PathBuf::new(),
+        live: Mutex::new(HashMap::new()),
+        started_at: 1,
+        fired: Mutex::new(HashSet::new()),
+    }
+}
+
+#[test]
+fn ut_013_create_run_for_job_writes_job_name_snapshot() {
+    let app = test_app();
+    let job = json!({"jobId":"j1","name":"Job 快照","version":3,
+        "target":{"kind":"op","opId":"op1","clientId":null},"inputs":{},"workspace":"ws"});
+    let run_id = create_run_for_job(&app, &job, "manual").unwrap();
+    let run = crate::repo::run_by_id(&app.db.lock().unwrap(), &run_id).unwrap();
+    assert_eq!(run["jobKind"], "persistent");
+    assert_eq!(run["jobName"], "Job 快照");
+}
+
+#[test]
+fn ut_014_create_virtual_run_keeps_job_name_null() {
+    let app = test_app();
+    let def = json!({"opId":"op1","name":"OP1","version":1});
+    let run_id = create_virtual_run(&app, "op", &def, &json!({}), "ws", None, "single_op").unwrap();
+    let run = crate::repo::run_by_id(&app.db.lock().unwrap(), &run_id).unwrap();
+    assert_eq!(run["jobKind"], "virtual");
+    assert!(run["jobName"].is_null(), "虚拟运行 jobName 必须为 null");
+}
 
 // ---------- cron_matches / split_local ----------
 
