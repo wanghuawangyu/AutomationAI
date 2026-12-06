@@ -4,10 +4,10 @@
     .bat / .ps1 等 Windows 脚本 -> CRLF，.ps1 另需 UTF-8 BOM
     其余文本文件                 -> LF，UTF-8
 
-用法：
-    python normalize_eol.py            # 处理脚本所在目录（项目根）
-    python normalize_eol.py <路径>     # 处理指定目录
-    python normalize_eol.py --dry-run  # 只报告，不写盘
+用法（脚本位于 .build/，默认处理其上一级即仓库根）：
+    python .build/normalize_eol.py            # 处理仓库根
+    python .build/normalize_eol.py <路径>     # 处理指定目录
+    python .build/normalize_eol.py --dry-run  # 只报告，不写盘
 
 幂等：已符合目标的文件不重写。二进制内容、非 UTF-8 文本自动跳过并报告。
 """
@@ -23,9 +23,9 @@ BINARY_EXT = {'.zip', '.gz', '.7z', '.xlsx', '.xls', '.docx', '.pdf',
               '.dll', '.lib', '.a', '.exe', '.so', '.dylib',
               '.woff', '.woff2', '.ttf', '.db', '.sqlite'}
 
-# 不进入的目录：版本库内部 / 缓存 / 构建与临时产物
+# 不进入的目录：版本库内部 / 缓存 / 构建与临时产物（.build 自身要纳入检查，不在此列）
 SKIP_DIRS = {'.git', '__pycache__', '.pytest_cache', 'temp', 'target',
-             'node_modules', 'zipverify1', '.idea', '.vscode', '.build',
+             'node_modules', 'zipverify1', '.idea', '.vscode',
              '.zcode', '.sessions'}
 
 BOM = b'\xef\xbb\xbf'
@@ -96,7 +96,9 @@ def main():
     args = sys.argv[1:]
     dry_run = '--dry-run' in args or '-n' in args
     paths = [a for a in args if not a.startswith('-')]
-    root = os.path.abspath(paths[0]) if paths else os.path.dirname(os.path.abspath(__file__))
+    # 默认根目录：脚本所在目录的上一级，即仓库根
+    default_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = os.path.abspath(paths[0]) if paths else default_root
 
     buckets = {'changed': [], 'ok': [], 'binary': [], 'undecodable': []}
     for path, rel in iter_files(root):

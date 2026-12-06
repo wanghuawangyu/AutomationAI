@@ -1,5 +1,7 @@
 temp
 __pycache__
 .main*
-.build/
+.build/*
+# 换行符校验工具随仓库分发，其余 .build 内容不入库
+!.build/normalize_eol.py
 .zcode/
