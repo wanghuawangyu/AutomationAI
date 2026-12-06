@@ -182,6 +182,12 @@ def test_tc_x3_execute_workflow(page, server, ctx):
     page.locator('#view-wf-detail .dag-node', has_text='op_bash_clean').click()
     wait_for(lambda: page.locator('#view-op-detail').is_visible())
     assert 'Workflow' in page.locator('#opInfoTrigger').inner_text()
+    # 节点点击后 URL 同步到该节点及当前执行记录
+    q = page.evaluate("Object.fromEntries(new URLSearchParams(location.search))")
+    assert q['runId'] == run['runId']
+    assert q['stepId'] in [s['stepId'] for s in body['steps']]
+    assert any(str(s['activationSeq']) == q['activationSeq'] and str(s['retrySeq']) == q['retrySeq']
+               for s in body['steps'] if s['stepId'] == q['stepId'])
 
     # 5. needsUpdate → 409
     st, opid = None, [o for o in ctx.api('/api/ops')[1]['items'] if o['name'] == 'op_prompt_review'][0]

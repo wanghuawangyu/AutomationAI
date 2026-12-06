@@ -171,6 +171,8 @@ Index -> Detail : 按 stepId+activation+retry 选中执行记录\n缺失则回�
 
 入口统一使用真实 `<a href>`：三个管理页执行历史的“查看”由列渲染输出链接，运行历史页的名称列也输出 `index.html?runId=<runId>` 链接。左键走浏览器默认当前窗口，右键菜单可新窗口/新标签页打开；不得用 `button` + `window.location` 替代。
 
+详情内联动：点击 Workflow 画布的 OP 节点时，以 `runId + stepId + activationSeq + retrySeq` 调用 `history.replaceState`；在节点详情切换执行记录时只改 `activationSeq/retrySeq`。当前 Run/step 始终保留，不使用 `pushState`，因此不产生额外历史记录，也不触发页面重载。
+
 ### 4.4 异常流程：对象不存在 / 参数非法
 
 ```plantuml

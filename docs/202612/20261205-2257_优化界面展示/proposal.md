@@ -184,6 +184,12 @@ index.html?runId=<runId>&stepId=<stepId>&activationSeq=<a>&retrySeq=<r>
 - 运行历史页（`index.html`）名称列同样改为 `<a href="index.html?runId=<runId>">`；OP / Workflow 均按 Run 进入，OP 默认选中最新 step。
 - 两类入口都使用浏览器原生链接行为：左键默认当前窗口打开，右键菜单可“在新窗口/新标签页打开”。
 
+详情内联动：
+
+- 在 Workflow 画布点击某个 OP 节点后，URL 同步补上该节点的 `stepId`，并写入当前展示记录的 `activationSeq/retrySeq`；
+- 在节点详情切换“第 N 次执行”时，URL 同步更新 `activationSeq/retrySeq`；
+- 同步使用 `history.replaceState` 更新当前地址，不新增浏览器历史记录、不刷新页面；刷新后仍能回到当前节点与执行记录。
+
 ### 4.5 交互与展示细节
 
 - 标签栏样式与现有页面风格一致，选中态清晰。

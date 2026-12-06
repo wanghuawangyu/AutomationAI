@@ -154,6 +154,7 @@
 **后置条件**
 
 - URL 保留查询参数，刷新可复现同一视图。
+- 在 Workflow 画布点击 OP 节点、或在节点详情切换“第 N 次执行”时，地址栏参数同步更新为当前 `runId/stepId/activationSeq/retrySeq`，刷新后仍定位到该节点与记录。
 - 运行历史页（`index.html`）名称列同样为超链接：`href=index.html?runId=<runId>`，左键当前窗口、右键可新窗口；OP 进入后默认选中最新 step。
 
 ---

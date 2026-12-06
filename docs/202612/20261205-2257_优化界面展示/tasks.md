@@ -161,7 +161,7 @@
 
 ### T11 `index.html` 深链承接
 
-- **任务描述**：解析 `runId`、`stepId`、`activationSeq`、`retrySeq`；请求 Run 详情；按 `target.kind` 打开 OP 或 Workflow 详情；按三元组定位 step 记录；`stepId` 存在但记录不匹配时回退该 step 最新记录，`stepId` 不存在时回退该 Run 默认最新记录；运行历史页名称列改为 `index.html?runId=<runId>` 的 `<a href>` 超链接。
+- **任务描述**：解析 `runId`、`stepId`、`activationSeq`、`retrySeq`；请求 Run 详情；按 `target.kind` 打开 OP 或 Workflow 详情；按三元组定位 step 记录；`stepId` 存在但记录不匹配时回退该 step 最新记录，`stepId` 不存在时回退该 Run 默认最新记录；运行历史页名称列改为 `index.html?runId=<runId>` 的 `<a href>` 超链接；Workflow 节点点击与执行记录切换时用 `history.replaceState` 同步 URL。
 - **涉及模块/文件**：`resource/ui/index.html`
 - **产出物**：深链入口、详情切换与 step 定位逻辑。
 - **对应设计条目**：`design.md` §4.3、§8
@@ -172,7 +172,8 @@
   4. `stepId` 不存在时，选中该 Run 默认最新记录；
   5. 刷新页面后定位结果一致；
   6. 运行历史页名称列为 `<a href>`，左键当前窗口打开，右键可新窗口打开；
-  7. `pytest tests/ui/test_exec.py -q` 通过。
+  7. 点击 Workflow 节点、切换执行记录后 URL 参数同步更新，刷新可复现；
+  8. `pytest tests/ui/test_exec.py -q` 通过。
 - **回退**：移除查询参数解析；原有进入方式不受影响。
 
 ### T12 新增 `tests/ui/test_history.py`

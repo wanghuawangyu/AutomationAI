@@ -249,6 +249,15 @@ def test_deep_link_fallback_and_workflow_detail(page, ctx, history_seed):
     page.goto(ctx.url('index.html') + '?runId=vop0&stepId=st_op&activationSeq=1&retrySeq=1')
     wait_for(lambda: page.locator('#view-op-detail.active').count() == 1)
     assert page.locator('#opHistorySelect').input_value() == '1'
+    # 切换“第 N 次执行” → URL 的 activationSeq/retrySeq 同步更新
+    page.select_option('#opHistorySelect', '0')
+    page.wait_for_timeout(100)
+    q = page.evaluate("Object.fromEntries(new URLSearchParams(location.search))")
+    assert q['runId'] == 'vop0' and q['stepId'] == 'st_op'
+    assert q['activationSeq'] == '1' and q['retrySeq'] == '2'
+    page.reload()
+    wait_for(lambda: page.locator('#view-op-detail.active').count() == 1)
+    assert page.locator('#opHistorySelect').input_value() == '0'
 
     # Workflow 无 step 的查看 → Workflow 执行详情
     page.goto(ctx.url('index.html') + '?runId=r00')
@@ -263,9 +272,8 @@ def test_run_history_name_is_link(page, ctx, history_seed):
     href = link.get_attribute('href')
     assert href.startswith('index.html?runId=')
     link.click()
-    page.wait_for_timeout(300)
+    wait_for(lambda: page.locator('#view-op-detail.active, #view-wf-detail.active').count() == 1)
     assert 'runId=' in page.url
-    assert page.locator('#view-op-detail.active, #view-wf-detail.active').count() == 1
 
 
 def test_job_name_snapshot_after_job_deleted(ctx, history_seed):
