@@ -59,3 +59,7 @@
 .dag-node.st-timeout .dn-state{color:#d97706}
 .dag-node.st-running .dn-state{color:#ca8a04}
 .dag-node.st-wait .dn-state{color:#9ca3af}
+/* 运行态：本 Run 内没有 StepRecord 的 OP 节点，置灰且不可点击 */
+.dag-node.no-record{opacity:.45;background:#f3f4f6;border-color:#d1d5db;cursor:not-allowed;box-shadow:none}
+.dag-node.no-record:hover{border-color:#d1d5db;box-shadow:none}
+.dag-node.no-record .dn-title,.dag-node.no-record .dn-meta,.dag-node.no-record .dn-state{color:#9ca3af}

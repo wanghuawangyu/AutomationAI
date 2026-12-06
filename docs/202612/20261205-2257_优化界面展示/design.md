@@ -88,7 +88,8 @@ ENG --> DB : 创建 Run 写 job_name
 | 表结构 | `resource/schema.sql` | 新列 + 新索引 | - |
 | 前端组件 | `resource/ui/history-tabs.js`（新增） | 标签栏、历史表、分页、空态/错误态、请求竞态处理 | → fetch |
 | 前端页面 | `job.html` / `workflow.html` / `op.html` | 列定义、接口地址、查看链接；把原详情 DOM 交给组件；Job 页仅移除 Target 展示列，保留 `target_name` 搜索条件，最近运行时间取 `lastRun.startedAtMs` 并与最近运行结果同源 | → history-tabs.js |
-| 深链承接 | `resource/ui/index.html` | 解析查询参数，打开对应运行详情并定位 step | → 现有运行详情逻辑 |
+| 深链承接/OP 详情 | `resource/ui/index.html` | 解析查询参数，打开对应运行详情并定位 step；标题补 run.name、执行历史下拉并入标题行、入参/正文折叠、输出限高 420 | → 现有运行详情逻辑 |
+| 运行画布 | `resource/ui/workflow-canvas.js`、`workflow-canvas.css` | 无 StepRecord 的节点增加 `no-record` 态：置灰、不可点击 | → 现有画布渲染 |
 
 依赖方向单向：页面 → 组件 → HTTP → API → repo → DB；引擎只写库，不依赖 API。
 
@@ -173,7 +174,16 @@ Index -> Detail : 按 stepId+activation+retry 选中执行记录\n缺失则回�
 
 详情内联动：点击 Workflow 画布的 OP 节点时，以 `runId + stepId + activationSeq + retrySeq` 调用 `history.replaceState`；在节点详情切换执行记录时只改 `activationSeq/retrySeq`。当前 Run/step 始终保留，不使用 `pushState`，因此不产生额外历史记录，也不触发页面重载。
 
-### 4.4 异常流程：对象不存在 / 参数非法
+### 4.4 执行详情布局（OP / Workflow）
+
+- 标题：`opDetailName` 取 OP 名，新增 `opDetailRunName` 取 `run.name`；无 Run 时写 `—`，最终渲染为 `执行详情: <targetname>(<run_name>)`。
+- 标题行：`.detail-title-row` 使用 flex，标题与 `#opHistorySelect` 之间 `gap:2ch`，窄屏 `flex-wrap:wrap`；删除原 `#opHistorySection` 区块。
+- 折叠：入参、正文各自一个 `.section.is-collapsed`；标题行 `.section-title-toggle` 点击调用 `toggleOpSection(id)`，切换 `is-collapsed` 与图标 `▶/▼`；`resetOpDetailSections()` 在每次 `openOpDetail()` 和 `switchOpHistory()` 时恢复折叠。
+- 输出高度：`#opOutputBlock` 覆盖 `max-height:420px`，保留 `overflow:auto`；正文仍使用 `.pre-block` 的 280。
+- 无记录节点：`openWfDetail()` 用 `lastRecordOf()` 判断，未命中时给节点加 `noRecord`；`workflow-canvas.js` 渲染 `no-record` class 并拦截点击；`index.html::onNodeClick` 再做一次防御性判断。
+- 时间字段：`info-grid` 在“耗时”后新增 `opInfoStartedAt` / `opInfoFinishedAt` 与 `wfInfoStartedAt` / `wfInfoFinishedAt`。OP 取当前 `opHistoryData[idx]` 的 `startedAtMs` / `finishedAtMs`，在 `switchOpHistory()` 中同步；Workflow 取当前 `run.startedAtMs` / `run.finishedAtMs`。统一由 `fmtDetailTime()` 输出 `YYYY-MM-DD HH:mm:ss`，空值或非法值返回 `—`。
+
+### 4.5 异常流程：对象不存在 / 参数非法
 
 ```plantuml
 @startuml

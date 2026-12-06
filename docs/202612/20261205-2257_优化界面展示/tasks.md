@@ -190,12 +190,41 @@
   5. 覆盖 Job 历史 `manual/schedule/retry` 映射、三页严格列、`waiting` 状态、空态文案、持久运行空快照显示 `—`、Job 搜索 Target、深链两级回退，以及“查看”/名称链接的 `href`。
 - **回退**：删除测试文件；不影响功能。
 
-### T13 全量回归与手工冒烟
+### T13 OP 执行详情布局优化
+
+- **任务描述**：OP 详情标题补 `run.name`（缺失显示 `—`）；执行历史下拉框并入标题行；入参与正文独立折叠且默认折叠，进入详情和切换执行记录时重置；输出区最大高度改为 420，正文保持 280；Workflow 无 StepRecord 的 OP 节点置灰并禁止点击。
+- **涉及模块/文件**：`resource/ui/index.html`、`resource/ui/workflow-canvas.js`、`resource/ui/workflow-canvas.css`、`tests/ui/test_history.py`
+- **产出物**：OP 执行详情布局与无记录节点交互。
+- **对应设计条目**：`design.md` §4.3、§4.4；`test-case.md` 第 6 节
+- **完成判据**：
+  1. 标题为 `执行详情: <targetname>(<run_name>)`，无 Run 时括号内为 `—`；
+  2. 执行历史下拉框紧跟标题，原独立区块删除；
+  3. 入参、正文默认折叠，独立切换；进入详情及切换记录后均折叠；
+  4. 输出 `max-height=420`、正文 `max-height=280`，长内容内部滚动；
+  5. 无记录节点置灰、不可点击且不进入 OP 详情；
+  6. `pytest tests/ui/test_history.py tests/ui/test_exec.py -q` 通过。
+- **回退**：还原 `index.html`、`workflow-canvas.*` 与对应测试；不影响 API 与数据。
+
+### T14 执行详情开始与结束时间
+
+- **任务描述**：在 OP 与 Workflow 执行详情的 `info-grid` 中，于“耗时”后增加“开始时间”“结束时间”。OP 取当前选中 StepRecord 的 `startedAtMs` / `finishedAtMs`，切换“第 N 次执行”时同步；Workflow 取当前 Run 的 `startedAtMs` / `finishedAtMs`。统一格式 `YYYY-MM-DD HH:mm:ss`，空值显示 `—`。
+- **涉及模块/文件**：`resource/ui/index.html`、`tests/ui/test_history.py`
+- **产出物**：执行详情起止时间展示与切换联动。
+- **对应设计条目**：`design.md` §4.4；`test-case.md` 第 6 节
+- **完成判据**：
+  1. OP 详情时间随选中的“第 N 次执行”变化；
+  2. Workflow 详情时间取当前 Run；
+  3. 缺失或非法时间显示 `—`；
+  4. 字段顺序为状态、耗时、开始时间、结束时间、工作区；
+  5. `pytest tests/ui/test_history.py -q` 通过。
+- **回退**：还原 `index.html` 与测试；不涉及 API、数据库和引擎。
+
+### T15 全量回归与手工冒烟
 
 - **任务描述**：执行 Rust 全量测试、现有 UI 用例全量、手工冒烟清单，记录结果；不构建 release、不部署 7878。
 - **涉及模块/文件**：无（仅验证）
 - **产出物**：回归结果摘要。
-- **对应设计条目**：`design.md` §12；`test-case.md` 第 6 节
+- **对应设计条目**：`design.md` §12；`test-case.md` 第 7 节
 - **完成判据**：
   1. `cargo test` 全绿；
   2. `tests/ui` 各文件全量通过；
@@ -207,12 +236,12 @@
 
 ```text
 T1 → T2 → T4 → T5 → T7 → T8 ┐
-              T3 ┘          ├→ T11 → T12 → T13
+              T3 ┘          ├→ T11 → T12 → T13 → T14 → T15
               T6             T9 ┤
                              T10┘
 ```
 
-- **关键路径**：T1 → T2 → T4 → T5 → T7 → T8 → T11 → T12 → T13。
+- **关键路径**：T1 → T2 → T4 → T5 → T7 → T8 → T11 → T12 → T13 → T14 → T15。
 - **可并行**：
   - T3 与 T4 在 T2 完成后并行；
   - T6 在 T3、T4 完成后即可执行；
@@ -221,7 +250,7 @@ T1 → T2 → T4 → T5 → T7 → T8 ┐
   - T2 必须在 T1 后；
   - T7 必须在 T5 后；
   - T11 必须在 T8、T9、T10 后；
-  - T12 在 T11 后，T13 最后。
+  - T13 在 T12 后，T14 在 T13 后，T15 最后。
 
 ## 5. 依赖关系
 
@@ -241,6 +270,8 @@ T1 → T2 → T4 → T5 → T7 → T8 ┐
 | T11 | T8、T9、T10 |
 | T12 | T11 |
 | T13 | T12 |
+| T14 | T13 |
+| T15 | T14 |
 
 ### 5.2 外部依赖
 
@@ -267,7 +298,9 @@ T1 → T2 → T4 → T5 → T7 → T8 ┐
 | T10 | `pytest tests/ui/test_op.py -q` |
 | T11 | 手工 URL 用例；`pytest tests/ui/test_exec.py -q` |
 | T12 | `pytest tests/ui/test_history.py -q` |
-| T13 | `cargo test`；`tests/ui` 全量；手工清单 |
+| T13 | `pytest tests/ui/test_history.py tests/ui/test_exec.py -q` |
+| T14 | `pytest tests/ui/test_history.py -q` |
+| T15 | `cargo test`；`tests/ui` 全量；手工清单 |
 
 ## 7. 回退与风险
 

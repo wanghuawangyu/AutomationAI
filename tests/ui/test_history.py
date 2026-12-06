@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """TC-HISTORY：Job / Workflow / OP 执行历史接口、页面标签与深链。"""
 import os
+import re
 import sqlite3
 
 import pytest
@@ -23,6 +24,7 @@ def _insert_history(server, op, wf, job):
         for i in range(12):
             run_id = 'r%02d' % i
             started = None if i == 11 else str(BASE + (11 - i) * 1000)
+            finished = None if started is None else str(int(started) + 5000)
             created = str(BASE + (11 - i) * 1000)
             conn.execute(
                 "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,job_name,triggered_by,"
@@ -32,7 +34,7 @@ def _insert_history(server, op, wf, job):
                 (run_id, job['jobId'], '' if i == 2 else job['name'],
                  'manual' if i % 3 == 0 else ('schedule' if i % 3 == 1 else 'retry'),
                  wf['workflowId'], wf['name'], 'run-' + run_id, statuses[i % len(statuses)],
-                 started, started, None if started is None else 1000 + i,
+                 started, finished, None if started is None else 1000 + i,
                  created, created))
         # 3 条 Workflow 单次运行（虚拟）
         for i in range(3):
@@ -44,7 +46,7 @@ def _insert_history(server, op, wf, job):
                 "started_at_ms,finished_at_ms,duration_ms,created_at_ms,updated_at_ms) "
                 "VALUES(?,?,'virtual',NULL,?,'single_workflow','workflow',?,1,?,?,'{}','/ws',?,?,?,?,?,?)",
                 (run_id, 'virtual-' + run_id, wf['name'], wf['workflowId'], wf['name'], 'single-' + run_id,
-                 'success', t, t, 500, t, t))
+                 'success', t, str(int(t) + 5000), 500, t, t))
         # OP 单次运行（虚拟，用于 OP 历史 jobKind=virtual）
         conn.execute(
             "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,job_name,triggered_by,"
@@ -52,7 +54,7 @@ def _insert_history(server, op, wf, job):
             "started_at_ms,finished_at_ms,duration_ms,created_at_ms,updated_at_ms) "
             "VALUES('vop0','virtual-vop0','virtual',NULL,?,'single_op','op',?,1,?,?,'{}','/ws',"
             "'success',?,?,400,?,?)",
-            (op['name'], op['opId'], op['name'], 'single-op', str(BASE + 30000), str(BASE + 30000), str(BASE + 30000), str(BASE + 30000)))
+            (op['name'], op['opId'], op['name'], 'single-op', str(BASE + 30000), str(BASE + 35000), str(BASE + 30000), str(BASE + 30000)))
         # 12 条 step 记录：同一 Run 多 activation、同一 step 多 retry、未开始 step
         steps = [
             ('r00', 1, 1, 'success'), ('r00', 2, 1, 'failed'),
@@ -66,14 +68,15 @@ def _insert_history(server, op, wf, job):
             started = None if status == 'waiting' else str(BASE + (20 - idx) * 1000 + 300)
             created = str(BASE + (20 - idx) * 1000 + 300)
             if run_id == 'vop0':
-                started = str(BASE + 40000)
+                started = str(BASE + 40000 + (retry - 1) * 10000)
                 created = started
+            finished = None if started is None else str(int(started) + 1000)
             conn.execute(
                 "INSERT INTO step_records(record_id,run_id,step_id,activation_seq,retry_seq,op_id,op_version,"
                 "op_name,status,inputs,created_at_ms,started_at_ms,finished_at_ms,duration_ms) "
                 "VALUES(?,?, 'st_op',?,?,?,1,?,?,'{}',?,?,?,?)",
                 ('s%02d' % idx, run_id, act, retry, op['opId'], op['name'], status,
-                 created, started, started, None if started is None else 1000 + idx))
+                 created, started, finished, None if started is None else 1000 + idx))
         conn.commit()
     finally:
         conn.close()
@@ -83,8 +86,10 @@ def _insert_history(server, op, wf, job):
 def history_seed(ctx):
     op = create_op(ctx, 'OP-A', 'bash', 'echo hi')
     wf = create_workflow(ctx, 'WF-A',
-                         [node('start', '开始', 'start'), node('end', '结束', 'end', x=700)],
-                         [{'from': 'start', 'to': 'end', 'condition': 'on_success'}])
+                         [node('start', '开始', 'start'), node('n-op', 'OP-A', 'op', x=300, opId=op['opId'], opVersion=1),
+                          node('end', '结束', 'end', x=700)],
+                         [{'from': 'start', 'to': 'n-op', 'condition': 'on_success'},
+                          {'from': 'n-op', 'to': 'end', 'condition': 'on_success'}])
     job = create_job(ctx, '夜间构建', {'kind': 'workflow', 'workflowId': wf['workflowId'],
                                       'workflowVersion': wf['version']}, {'kind': 'manual'})
     _insert_history(ctx, op, wf, job)
@@ -263,6 +268,96 @@ def test_deep_link_fallback_and_workflow_detail(page, ctx, history_seed):
     page.goto(ctx.url('index.html') + '?runId=r00')
     wait_for(lambda: page.locator('#view-wf-detail.active').count() == 1)
     assert page.locator('#wfDetailName').inner_text() == 'WF-A'
+
+
+def test_op_detail_layout(page, ctx, history_seed):
+    page.goto(ctx.url('index.html') + '?runId=vop0&stepId=st_op&activationSeq=1&retrySeq=2')
+    wait_for(lambda: page.locator('#view-op-detail.active').count() == 1)
+    assert page.locator('#opDetailName').inner_text() == 'OP-A'
+    assert page.locator('#opDetailRunName').inner_text() == '(single-op)'
+    assert page.locator('#opHistorySection').count() == 0
+    assert page.locator('.detail-title-row #opHistorySelect').count() == 1
+
+    # info-grid：耗时后展示开始/结束时间，取当前选中记录
+    keys = page.locator('#view-op-detail .info-grid .info-k').all_inner_texts()
+    assert keys[keys.index('耗时') + 1:keys.index('耗时') + 3] == ['开始时间', '结束时间']
+    started = page.locator('#opInfoStartedAt').inner_text()
+    finished = page.locator('#opInfoFinishedAt').inner_text()
+    assert re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}', started)
+    assert re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}', finished)
+    assert started != finished
+
+    input_sec = page.locator('#opInputSection')
+    body_sec = page.locator('#opBodySection')
+    assert 'is-collapsed' in input_sec.get_attribute('class')
+    assert 'is-collapsed' in body_sec.get_attribute('class')
+
+    # 入参、正文独立展开/折叠
+    page.locator('#opInputToggleIcon').click()
+    assert 'is-collapsed' not in input_sec.get_attribute('class')
+    assert 'is-collapsed' in body_sec.get_attribute('class')
+    page.locator('#opBodyToggleIcon').click()
+    assert 'is-collapsed' not in body_sec.get_attribute('class')
+    page.locator('#opInputToggleIcon').click()
+    assert 'is-collapsed' in input_sec.get_attribute('class')
+
+    # 切换第 N 次执行后恢复折叠
+    page.locator('#opBodyToggleIcon').click()
+    page.select_option('#opHistorySelect', '1')
+    page.wait_for_timeout(100)
+    assert 'is-collapsed' in input_sec.get_attribute('class')
+    assert 'is-collapsed' in body_sec.get_attribute('class')
+    assert page.locator('#opInfoStartedAt').inner_text() != started
+    assert page.locator('#opInfoFinishedAt').inner_text() != finished
+
+    # 输出 420、正文 280；短内容按实际高度，长内容内部滚动
+    assert page.locator('#opBodyBlock').evaluate('el => getComputedStyle(el).maxHeight') == '280px'
+    assert page.locator('#opOutputBlock').evaluate('el => getComputedStyle(el).maxHeight') == '420px'
+    assert page.locator('#opOutputBlock').evaluate('el => el.getBoundingClientRect().height') < 420
+    page.evaluate("document.getElementById('opOutputBlock').textContent = Array(80).fill('line').join('\\n')")
+    dims = page.locator('#opOutputBlock').evaluate('el => ({scroll: el.scrollHeight, client: el.clientHeight})')
+    assert dims['scroll'] > dims['client']
+
+    # 无对应 Run 时标题括号内为 —
+    page.evaluate("openOpDetail('NOPE', 'v1', 'v1', 'from-list', null, null, null)")
+    assert page.locator('#opDetailName').inner_text() == 'NOPE'
+    assert page.locator('#opDetailRunName').inner_text() == '(—)'
+
+
+def test_workflow_detail_times(page, ctx, history_seed):
+    page.goto(ctx.url('index.html') + '?runId=r00')
+    wait_for(lambda: page.locator('#view-wf-detail.active').count() == 1)
+    keys = page.locator('#view-wf-detail .info-grid .info-k').all_inner_texts()
+    assert keys[keys.index('耗时') + 1:keys.index('耗时') + 3] == ['开始时间', '结束时间']
+    started = page.locator('#wfInfoStartedAt').inner_text()
+    finished = page.locator('#wfInfoFinishedAt').inner_text()
+    assert re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}', started)
+    assert re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}', finished)
+    assert started != finished
+
+    # 未开始 Run：开始/结束均显示 —
+    page.goto(ctx.url('index.html') + '?runId=r11')
+    wait_for(lambda: page.locator('#view-wf-detail.active').count() == 1)
+    assert page.locator('#wfInfoStartedAt').inner_text() == '—'
+    assert page.locator('#wfInfoFinishedAt').inner_text() == '—'
+
+    # OP 记录缺少起止时间：显示 —
+    page.goto(ctx.url('index.html') + '?runId=vop0&stepId=st_op&activationSeq=1&retrySeq=2')
+    wait_for(lambda: page.locator('#view-op-detail.active').count() == 1)
+    page.evaluate("opHistoryData[0].startedAtMs = null; opHistoryData[0].finishedAtMs = null; switchOpHistory(0)")
+    assert page.locator('#opInfoStartedAt').inner_text() == '—'
+    assert page.locator('#opInfoFinishedAt').inner_text() == '—'
+
+
+def test_workflow_no_record_node_disabled(page, ctx, history_seed):
+    page.goto(ctx.url('index.html') + '?runId=r01')
+    wait_for(lambda: page.locator('#view-wf-detail.active').count() == 1)
+    node = page.locator('#view-wf-detail .dag-node.no-record', has_text='OP-A')
+    assert node.count() == 1
+    assert node.evaluate('el => getComputedStyle(el).cursor') == 'not-allowed'
+    node.click()
+    page.wait_for_timeout(100)
+    assert page.locator('#view-op-detail.active').count() == 0
 
 
 def test_run_history_name_is_link(page, ctx, history_seed):

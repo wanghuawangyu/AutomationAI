@@ -134,9 +134,12 @@ def test_tc_x2_execute_op(page, server, ctx, ctype):
     page.locator('tbody tr', has_text=op_name).first.locator('td').first.click()
     wait_for(lambda: '执行详情' in page.locator('#view-op-detail').inner_text() and
              page.locator('#view-op-detail').is_visible())
+    # 正文默认折叠，断言内容前先展开
+    page.locator('#opBodyToggleIcon').click()
+    wait_for(lambda: page.locator('#opBodyBlock').is_visible())
     detail = page.locator('#view-op-detail').inner_text()
     assert op['content'] in detail                      # 正文快照
-    assert '执行历史' in detail
+    assert page.locator('#opHistorySelect').count() == 1
     # 执行历史下拉：默认选最后一条
     sel_count = page.evaluate("document.getElementById('opHistorySelect').options.length")
     assert sel_count == 1

@@ -148,6 +148,8 @@ var WFCanvas = (function () {
     if (opts.nodeStatus) st = opts.nodeStatus(id, n);
     if (st && st.cls) cls += ' ' + st.cls;
     if (n.outdated) cls += ' outdated';
+    if (n.noRecord) cls += ' no-record';
+    if (n.noRecord) el.title = '该节点无执行记录';
     if (opts.editable && opts.selectedId === id) cls += ' selected';
     if (!opts.editable && opts.highlightId === id) cls += ' selected';
     el.className = cls;
@@ -192,6 +194,7 @@ var WFCanvas = (function () {
     el.addEventListener('click', function (e) {
       e.stopPropagation();
       if (opts.suppressClick) { opts.suppressClick = false; return; }
+      if (n.noRecord) return;   // 无执行记录：不可点击
       if (opts.onNodeClick) opts.onNodeClick(id, n);
     });
 
