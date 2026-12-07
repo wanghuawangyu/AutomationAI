@@ -10,20 +10,23 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::time::{sleep, Duration};
+use tokio_cron_scheduler::{Job, JobScheduler};
+use chrono::Local;
 
 pub struct LiveRun {
     pub cancel: AtomicBool,
     pub reason: Mutex<Option<&'static str>>,   // "timeout" | "user"
 }
 
+pub type DbPool = r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>;
+
 pub struct App {
-    pub db: Mutex<rusqlite::Connection>,
+    pub db: DbPool,
     pub settings: Mutex<crate::settings::Settings>,
     pub run_dir: PathBuf,
     pub static_dir: PathBuf,
     pub live: Mutex<HashMap<String, Arc<LiveRun>>>,
     pub started_at: i64,
-    pub fired: Mutex<HashSet<(String, i64)>>,
 }
 
 impl App {
@@ -44,144 +47,29 @@ impl App {
     }
 }
 
-pub fn cron_matches(cron: &str, at_ms: i64) -> bool {
-    let fields: Vec<&str> = cron.split_whitespace().collect();
-    if fields.len() != 5 { return false; }
-    let (min, hour, day, mon, dow) = split_local(at_ms);
-    field_match(fields[0], min) && field_match(fields[1], hour) && field_match(fields[2], day)
-        && field_match(fields[3], mon) && field_match(fields[4], dow)
-}
-
-/// cron 的“本机时区”时间分量（固定 Local，含夏令时）。
-/// Windows 下用 `SystemTimeToTzSpecificLocalTime` 转换；其他平台退回 UTC（项目部署目标为 Windows）。
-pub fn split_local(at_ms: i64) -> (i64, i64, i64, i64, i64) {
-    #[cfg(windows)]
-    {
-        local_parts_from_utc_ms(at_ms)
-    }
-    #[cfg(not(windows))]
-    {
-        split_utc(at_ms)
+/// 将用户输入归一化为 `tokio-cron-scheduler` 可解析的 6/7 字段表达式。
+/// 标准 5 字段 cron（分 时 日 月 周）在秒位补 `0`，其余 6/7 字段原样交给 crate。
+pub fn normalize_cron(expr: &str) -> Result<String, String> {
+    let expr = expr.trim();
+    let n = expr.split_whitespace().count();
+    match n {
+        5 => Ok(format!("0 {}", expr)),
+        6 | 7 => Ok(expr.to_string()),
+        _ => Err(format!("需要 5/6/7 个字段，实际 {} 个", n)),
     }
 }
 
-/// 纯 UTC 时间分量（0=周日），用于测试和时区转换的输入。
-pub fn split_utc(at_ms: i64) -> (i64, i64, i64, i64, i64) {
-    let secs = at_ms.div_euclid(1000);
-    let days = secs.div_euclid(86400);
-    let rem = secs.rem_euclid(86400);
-    let hour = rem / 3600;
-    let min = (rem % 3600) / 60;
-    let (y, mo, d) = civil_from_days(days);
-    let dow = (days + 4).rem_euclid(7);   // 1970-01-01 = 周四 → 0=周日
-    let _ = y;
-    (min, hour, d, mo, dow)
-}
-
-#[cfg(windows)]
-#[repr(C)]
-pub(crate) struct WinSystemTime {
-    pub(crate) w_year: u16,
-    pub(crate) w_month: u16,
-    pub(crate) w_day_of_week: u16,
-    pub(crate) w_day: u16,
-    pub(crate) w_hour: u16,
-    pub(crate) w_minute: u16,
-    pub(crate) w_second: u16,
-    pub(crate) w_milliseconds: u16,
-}
-
-#[cfg(windows)]
-#[link(name = "kernel32")]
-extern "system" {
-    pub(crate) fn SystemTimeToTzSpecificLocalTime(
-        time_zone_information: *const core::ffi::c_void,
-        universal_time: *const WinSystemTime,
-        local_time: *mut WinSystemTime,
-    ) -> i32;
-}
-
-#[cfg(windows)]
-fn local_parts_from_utc_ms(at_ms: i64) -> (i64, i64, i64, i64, i64) {
-    let (min, hour, day, mon, dow) = split_utc(at_ms);
-    let secs = at_ms.div_euclid(1000);
-    let days = secs.div_euclid(86400);
-    let rem = secs.rem_euclid(86400);
-    let (y, mo, d) = civil_from_days(days);
-    let utc = WinSystemTime {
-        w_year: y as u16,
-        w_month: mo as u16,
-        w_day_of_week: 0,
-        w_day: d as u16,
-        w_hour: hour as u16,
-        w_minute: min as u16,
-        w_second: (rem % 60) as u16,
-        w_milliseconds: (rem % 1000) as u16,
-    };
-    let mut local: WinSystemTime = unsafe { std::mem::zeroed() };
-    // 传 null 表示使用当前系统时区；API 会按目标日期处理夏令时。
-    let ok = unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) };
-    if ok == 0 {
-        // 转换失败时退回 UTC，至少保持调度器可用。
-        return (min, hour, day, mon, dow);
-    }
-    let local_dow = (days_from_civil(
-        local.w_year as i64,
-        local.w_month as i64,
-        local.w_day as i64,
-    ) + 4)
-        .rem_euclid(7);
-    (
-        local.w_minute as i64,
-        local.w_hour as i64,
-        local.w_day as i64,
-        local.w_month as i64,
-        local_dow,
-    )
-}
-
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = (z - era * 146097) as i64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
-pub fn field_match(field: &str, val: i64) -> bool {
-    field.split(',').any(|p| {
-        if p == "*" { return true; }
-        if let Some(st) = p.strip_prefix("*/") {
-            let n: i64 = st.parse().unwrap_or(1);
-            return n > 0 && val % n == 0;
-        }
-        if let Some(idx) = p.find('-') {
-            let a: i64 = p[..idx].parse().unwrap_or(-1);
-            let b: i64 = p[idx + 1..].parse().unwrap_or(-1);
-            return a >= 0 && b >= 0 && val >= a && val <= b;
-        }
-        p.parse::<i64>().map(|n| n == val).unwrap_or(false)
-    })
+/// 使用 `tokio-cron-scheduler` 的解析器校验 cron；返回归一化后的表达式。
+pub fn validate_cron(expr: &str) -> Result<String, String> {
+    let normalized = normalize_cron(expr)?;
+    Job::new_async_tz(normalized.as_str(), Local, |_, _| Box::pin(async {}))
+        .map_err(|e| e.to_string())?;
+    Ok(normalized)
 }
 
 fn db<F, T>(app: &App, f: F) -> T
 where F: FnOnce(&rusqlite::Connection) -> T {
-    let conn = app.db.lock().unwrap();
+    let conn = app.db.get().expect("获取数据库连接失败");
     f(&conn)
 }
 
@@ -563,37 +451,114 @@ fn resolve_bindings(run: &Value, bindings: &Value, app: &App, run_id: &str) -> V
     Value::Object(out)
 }
 
-// ==================== Scheduler（cron 到点触发，固定 skip 语义） ====================
+// ==================== Scheduler（tokio-cron-scheduler 驱动，固定 skip 语义） ====================
+/// 使用 `tokio-cron-scheduler` 解析 cron 并按本机时区触发。
+/// 后台每秒与数据库对账一次：新增/修改 cron/启停/失效 Job 会同步注册或移除。
 pub fn spawn_scheduler(app: Arc<App>) {
     tokio::spawn(async move {
+        let scheduler = match JobScheduler::new().await {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("[scheduler] 初始化失败: {e}");
+                return;
+            }
+        };
+        if let Err(e) = scheduler.start().await {
+            eprintln!("[scheduler] 启动失败: {e}");
+            return;
+        }
+
+        // jobId -> (已注册的 Job 句柄, 原始 cron, 归一化 cron)；句柄用于后续 remove
+        let mut registered: HashMap<String, (Job, String, String)> = HashMap::new();
         loop {
-            sleep(Duration::from_millis(500)).await;
             let jobs = db(&app, |c| repo::list_jobs(c));
-            let now = now_ms();
-            let minute = now / 60000;
-            let waiting_max = app.settings_snapshot().waiting_max();
+            // jobId -> (归一化 cron, 原始 cron)
+            let mut desired: HashMap<String, (String, String)> = HashMap::new();
+
             for job in &jobs {
                 let trig = &job["trigger"];
                 if trig["kind"].as_str() != Some("schedule") { continue; }
                 if !job["enabled"].as_bool().unwrap_or(false) { continue; }
                 if job["needsUpdate"].as_bool().unwrap_or(false) { continue; }
+
+                let job_id = job["jobId"].as_str().unwrap_or_default().to_string();
+                if job_id.is_empty() { continue; }
                 let cron = trig["cron"].as_str().unwrap_or("");
-                if !cron_matches(cron, now) { continue; }
-                let key = (job["jobId"].as_str().unwrap_or_default().to_string(), minute);
-                {
-                    let mut fired = app.fired.lock().unwrap();
-                    if fired.contains(&key) { continue; }
-                    fired.insert(key);
-                    if fired.len() > 10000 { fired.clear(); }
+                // 原始表达式未变则沿用已注册结果，避免每秒重复解析
+                if let Some((_, raw, normalized)) = registered.get(&job_id) {
+                    if raw == cron {
+                        desired.insert(job_id, (normalized.clone(), raw.clone()));
+                        continue;
+                    }
                 }
-                if db(&app, |c| repo::job_has_active(c, job["jobId"].as_str().unwrap_or(""))) { continue; }
-                if db(&app, |c| repo::count_runs_status(c, &["waiting"])) >= waiting_max { continue; }
-                if let Some(rid) = create_run_for_job(&app, job, "schedule") {
-                    spawn_run(app.clone(), rid);
+                let normalized = match validate_cron(cron) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("[scheduler] job={job_id} cron 非法 ({cron}): {e}");
+                        continue;
+                    }
+                };
+                desired.insert(job_id, (normalized, cron.to_string()));
+            }
+
+            // 移除已删除、停用、needsUpdate 或 cron 已变化的旧注册
+            let stale: Vec<String> = registered
+                .iter()
+                .filter(|(id, (_, _, sig))| desired.get(*id).map(|(s, _)| s) != Some(sig))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in stale {
+                if let Some((old, _, _)) = registered.remove(&id) {
+                    if let Err(e) = scheduler.remove(&old.guid()).await {
+                        eprintln!("[scheduler] 移除 job={id} 失败: {e}");
+                    }
                 }
             }
+
+            // 注册新增或 cron 已变化的 Job
+            for (job_id, (normalized, raw)) in desired {
+                if registered.contains_key(&job_id) { continue; }
+                let app2 = app.clone();
+                let id2 = job_id.clone();
+                let built = Job::new_async_tz(normalized.as_str(), Local, move |_, _| {
+                    let app = app2.clone();
+                    let job_id = id2.clone();
+                    Box::pin(async move { fire_scheduled_job(app, job_id).await; })
+                });
+                match built {
+                    Ok(job) => {
+                        let handle = job.clone();
+                        match scheduler.add(job).await {
+                            Ok(_) => { registered.insert(job_id, (handle, raw, normalized)); }
+                            Err(e) => eprintln!("[scheduler] 注册 job={job_id} 失败: {e}"),
+                        }
+                    }
+                    Err(e) => eprintln!("[scheduler] 构建 job={job_id} 失败: {e}"),
+                }
+            }
+
+            sleep(Duration::from_secs(1)).await;
         }
     });
+}
+
+/// cron 到点回调：重新读取 Job 当前状态并执行既有的并发/在途检查。
+async fn fire_scheduled_job(app: Arc<App>, job_id: String) {
+    let job = match db(&app, |c| repo::job_by_id(c, &job_id)) {
+        Some(j) => j,
+        None => return,
+    };
+    let trig = &job["trigger"];
+    if trig["kind"].as_str() != Some("schedule") { return; }
+    if !job["enabled"].as_bool().unwrap_or(false) { return; }
+    if job["needsUpdate"].as_bool().unwrap_or(false) { return; }
+
+    if db(&app, |c| repo::job_has_active(c, &job_id)) { return; }
+    let waiting_max = app.settings_snapshot().waiting_max();
+    if db(&app, |c| repo::count_runs_status(c, &["waiting"])) >= waiting_max { return; }
+    if let Some(rid) = create_run_for_job(&app, &job, "schedule") {
+        spawn_run(app.clone(), rid);
+    }
 }
 
 /// 由 Job 创建 persistent Run（快照 target/inputs/workspace；triggered_by=manual/schedule）

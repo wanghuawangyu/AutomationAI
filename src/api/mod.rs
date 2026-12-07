@@ -14,6 +14,7 @@ use crate::engine::App;
 use axum::http::StatusCode;
 use axum::Json;
 use serde_json::Value;
+use tower_http::trace::TraceLayer;
 
 pub type Resp = (StatusCode, Json<Value>);
 
@@ -74,6 +75,7 @@ pub fn build_router(app: std::sync::Arc<App>) -> axum::Router {
         .route("/api/runs/:id/can-retry", get(run::run_can_retry))
         .fallback(static_file::static_file)
         .with_state(app)
+        .layer(TraceLayer::new_for_http())
 }
 
 

@@ -1,14 +1,17 @@
-// 包装脚本 run.xxx（crud-01 §5.5）：源码位于仓库 `resource/scripts/`，编译期嵌入二进制；
+// 包装脚本 run.xxx（crud-01 §5.5）：源码位于仓库 `resource/scripts/`，由 rust-embed 编译期嵌入；
 // 运行期还原到 exe 同级 `.automation/scripts/`。签名固定 5 个参数：
 //   run.xxx <workspace> <main_file> <stdout_file> <stderr_file> <rc_file>
 // 执行时第一层子进程 cwd = 本脚本目录，脚本内部再 cd 到 workspace 执行用户脚本。
+use crate::assets::Assets;
 use std::path::{Path, PathBuf};
 
-pub const RUN_BASH: &str = include_str!("../resource/scripts/run.bash");
-pub const RUN_PY: &str = include_str!("../resource/scripts/run.py");
-pub const RUN_PS1: &str = include_str!("../resource/scripts/run.ps1");
-pub const RUN_PROMPT_BASH: &str = include_str!("../resource/scripts/run.prompt.bash");
-pub const RUN_PROMPT_PS1: &str = include_str!("../resource/scripts/run.prompt.ps1");
+const SCRIPT_NAMES: [&str; 5] = [
+    "run.bash",
+    "run.py",
+    "run.ps1",
+    "run.prompt.bash",
+    "run.prompt.ps1",
+];
 
 /// 运行期还原目录：`<exe 同级>/.automation/scripts`
 pub fn resource_scripts_dir() -> PathBuf {
@@ -26,21 +29,17 @@ pub fn ensure_scripts() -> PathBuf {
 
 fn write_scripts(dir: &Path) -> PathBuf {
     let _ = std::fs::create_dir_all(dir);
-    for (name, body) in [
-        ("run.bash", RUN_BASH),
-        ("run.py", RUN_PY),
-        ("run.ps1", RUN_PS1),
-        ("run.prompt.bash", RUN_PROMPT_BASH),
-        ("run.prompt.ps1", RUN_PROMPT_PS1),
-    ] {
-        let _ = std::fs::write(dir.join(name), encode_script(name, body));
+    for name in SCRIPT_NAMES {
+        let Some(file) = Assets::get(&format!("scripts/{name}")) else { continue };
+        let Ok(text) = std::str::from_utf8(&file.data) else { continue };
+        let _ = std::fs::write(dir.join(name), encode_script(name, text));
     }
     dir.to_path_buf()
 }
 
 /// 按脚本类型生成待落盘的字节：Windows 脚本 CRLF，`.ps1` 另加 UTF-8 BOM（PowerShell 5.1
-/// 对无 BOM 文件按 ANSI 解析，中文会乱码）。include_str! 会把源文件内容规整为 LF 并保留 BOM，
-/// 故这里先剥 BOM、统一 LF，再按目标重建，保证落盘结果只有一份 BOM、换行符合规范。
+/// 对无 BOM 文件按 ANSI 解析，中文会乱码）。rust-embed 读取源文件字节后先剥 BOM、统一 LF，
+/// 再按目标重建，保证落盘结果只有一份 BOM、换行符合规范。
 fn encode_script(name: &str, body: &str) -> Vec<u8> {
     let text = body.strip_prefix('\u{feff}').unwrap_or(body).replace("\r\n", "\n");
     let is_win_script = name.ends_with(".ps1") || name.ends_with(".bat") || name.ends_with(".cmd");

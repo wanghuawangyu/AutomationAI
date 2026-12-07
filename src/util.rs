@@ -1,11 +1,8 @@
 // 通用工具：UUID / 时间 / base64 / 错误响应
 use base64::Engine as _;
-use rand::Rng;
 
 pub fn uuid32() -> String {
-    const HEX: &[u8] = b"0123456789abcdef";
-    let mut rng = rand::thread_rng();
-    (0..32).map(|_| HEX[rng.gen_range(0..16)] as char).collect()
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 pub fn now_ms() -> i64 {

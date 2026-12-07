@@ -224,3 +224,17 @@ engine 的调度与 DAG 纯函数层：cron 表达式匹配（固定本机时区
 cargo test engine::tests
 cargo test
 ```
+
+## 9. 2026-12-07 追加：cron 解析器改为 tokio-cron-scheduler
+
+本节为追加说明，上方历史用例与覆盖矩阵保留原文以便追溯。
+
+- 旧的 `cron_matches` / `field_match` / `split_utc` / `split_local` / `civil_from_days` / Windows FFI 已移除，不再作为被测接口。
+- 新增 `normalize_cron(expr) -> Result<String, String>`：标准 5 字段补秒位 `0 `，6/7 字段原样返回，其他字段数报错。
+- 新增 `validate_cron(expr) -> Result<String, String>`：用 `tokio_cron_scheduler::Job::new_async_tz(..., chrono::Local, ...)` 解析，成功返回归一化表达式。
+- 调度器改为 `tokio_cron_scheduler::JobScheduler`；每秒与数据库对账，新增/修改 cron/启停 Job 会同步注册或移除；回调内保留 enabled、needsUpdate、在途 Run、waiting 上限检查。
+- 当前 cron 用例口径：
+  - `ut_001_normalize_cron_field_count`：5 字段补秒、6 字段保留、4/8 字段报错。
+  - `ut_002_validate_standard_cron_forms`：通配、步进、范围、列表、英文月份/星期、6 字段均可解析；非法文本报错。
+  - `ut_003_validate_cron_uses_local_timezone`：crate 计算的下一次触发落在本机时区指定小时。
+- 风险边界：`tokio-cron-scheduler` 的时区偏移在 Job 创建时固化为固定偏移；本机（中国时区）无夏令时，当前不受影响。若未来部署到有夏令时的时区，需要按偏移变化重建注册。

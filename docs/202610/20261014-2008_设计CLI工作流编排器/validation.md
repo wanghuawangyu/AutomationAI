@@ -250,3 +250,26 @@
 - 用例：新增 `test_tc_r1a_only_name_clickable`，将 `openRunById` 替换为 spy，断言点击非名称单元格不触发、行光标不是 `pointer`、点击名称触发一次。
 - 验证：`pytest tests/ui/test_runs.py -q` 6 passed；`pytest tests/ui/test_history.py -q` 11 passed。
 - 缺口：未跑完整 `pytest tests/ui -q`；未发布到 `C:\develop\ai-automation`；未执行 `git commit` / `git push`。
+
+### 2026-12-07 修正：Cron 解析器替换为 tokio-cron-scheduler
+
+- 现象：原 `cron_matches` / `field_match` 为自维护解析器，仅接受 5 个空白分隔字段，只支持 `*`、数字、`a-b`、`*/n`、逗号列表；月份/星期英文名、`?`、`L`、`W`、`#`、`a-b/n`、6/7 字段等标准/扩展表达式无法识别。API 校验也只检查 5 字段，导致非法表达式可能保存后静默不触发。
+- 实现：移除自维护 `cron_matches`、`field_match`、`split_utc`、`split_local`、`civil_from_days`、Windows `SystemTimeToTzSpecificLocalTime` FFI；新增 `normalize_cron`（5 字段补前导秒 `0`，6/7 字段原样）与 `validate_cron`（`tokio_cron_scheduler::Job::new_async_tz(..., chrono::Local, ...)` 解析）。`api/job.rs` 的 `CRON_INVALID` 校验改用同一函数，保证“保存成功即可被调度器解析”。
+- 调度：`spawn_scheduler` 改为 `tokio_cron_scheduler::JobScheduler` 驱动；每秒读取 `repo::list_jobs` 对账，按 jobId 注册/移除 `Job`，cron 变化会重新注册；回调内重新读取 Job 并保留 `enabled`、`needsUpdate`、在途 Run、waiting 上限检查。删除 `App.fired` 的分钟去重。
+- 兼容：标准 5 字段保持原语义（分 时 日 月 周）；6/7 字段直接交给 crate（秒在最前）。`chrono::Local` 保持设计要求的本机时区。
+- 验证：`cargo test` 110 passed；`pytest tests/ui/test_job.py -q` 3 passed；`pytest tests/ui/test_x5.py -q` 32 passed。
+- 端到端：临时 debug 实例（7879）创建 `* * * * *` 的 5 字段 Cron Job（18:08:54 创建），18:09:00 生成一条 `triggeredBy=schedule` 的成功 Run；对账比较修复后复验通过。临时实例与目录已清理，生产 7878 未触碰。
+- 缺口：未跑完整 `pytest tests/ui -q`；未执行 `cargo build --release` / 发布到 `C:\develop\ai-automation`；未执行 `git commit` / `git push`。
+- 风险：crate 的时区偏移在 Job 创建时固化为固定偏移；中国时区无夏令时，当前不受影响；未来部署到有夏令时的时区需按偏移变化重建注册。
+
+### 2026-12-07 依赖栈调整：axum / r2d2 / rust-embed，移除 build.rs
+
+- 背景：按指定技术栈收敛依赖，并去掉仅用于拷 UI 与链接 winsqlite3 的 `build.rs`。
+- 依赖：Web `axum 0.7` + `tokio 1` + `tower 0.5` + `tower-http 0.6`；CLI `clap 4`，`status` / `version` 子命令通过 `reqwest 0.13` 调 daemon；数据库 `rusqlite 0.43`（bundled）+ `r2d2 0.8.9` + `r2d2_sqlite 0.38`；调度 `tokio-cron-scheduler 0.15.1`；内嵌资源 `rust-embed 8`；工具类 `uuid`、`zip 0.6`、`rust_xlsxwriter`（用户写的 `rust_xlswriter` 实际 crate 名为 `rust_xlsxwriter`）、`regex`、`lru`、`chrono`、`tempfile`、`walkdir`、`base64`；日志 `log` + `fern`；`windows-service 0.8` 仅在 `cfg(windows)` 下编译。
+- 兼容固定：r2d2 0.8.10 的传递依赖 scheduled-thread-pool 0.2.8 会引入 parking_lot 0.13（要求 rustc 1.95），当前工具链 1.89 无法编译；`Cargo.toml` 固定 `r2d2 = "=0.8.9"`，`Cargo.lock` 固定 scheduled-thread-pool 0.2.7。
+- 移除 `build.rs`：schema 通过 `rust-embed` 读取 `resource/schema.sql`；包装脚本从 `resource/scripts/*` 内嵌后启动时还原到 exe 同级 `.automation/scripts`；静态 UI 优先磁盘目录，缺失时回退 `resource/ui/*` 内嵌资源，部署不再依赖 build.rs 拷贝。
+- 数据库：`App.db` 从 `Mutex<Connection>` 改为 r2d2 连接池；每个连接设置 `busy_timeout=5s` 与 `foreign_keys=ON`，WAL 由 schema 建库时设置一次，避免并发建连同时切换 WAL 导致 `database is locked`。
+- 日志：`fern` 同时写 stderr 与 `<run_dir>/logs/ai-automation.log`，启动信息改用 `log::info!`。
+- 验证：`cargo test` 110 passed；`cargo build --release` 成功。
+- Release 冒烟（临时 7896，`--static` 指向不存在目录）：`status` 返回 `{"status":"running","activeRuns":0}`；`/`、`/api.js`、`/workflow.html` 均 200，字节数分别为 98137 / 24014 / 117879，证明内嵌 UI 回退生效；stderr 中 `ERROR` 计数为 0；新库 `PRAGMA journal_mode=wal`，建表 10 张。
+- 缺口：`rust_xlsxwriter`、`lru`、`walkdir`、`tempfile`、`regex` 本轮只入依赖，现有手写 xlsx 生成器尚未替换、部分工具依赖暂无调用点；`windows-service` 尚未实现 install/uninstall/run 子命令。未发布到 `C:\develop\ai-automation`；未执行 `git commit` / `git push`。

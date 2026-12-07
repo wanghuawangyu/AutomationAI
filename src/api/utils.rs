@@ -18,7 +18,7 @@ pub fn db<F, T>(app: &App, f: F) -> T
 where
     F: FnOnce(&rusqlite::Connection) -> T,
 {
-    let conn = app.db.lock().unwrap();
+    let conn = app.db.get().expect("获取数据库连接失败");
     f(&conn)
 }
 

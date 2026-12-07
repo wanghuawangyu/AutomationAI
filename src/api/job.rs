@@ -64,7 +64,9 @@ fn validate_job_body(app: &App, b: &Value) -> Result<(), (StatusCode, String, St
     }
     if trig["kind"].as_str() == Some("schedule") {
         let cron = trig["cron"].as_str().unwrap_or("");
-        if cron.split_whitespace().count() != 5 { return Err((StatusCode::BAD_REQUEST, "CRON_INVALID".into(), format!("cron 表达式非法: {}", cron))); }
+        if engine::validate_cron(cron).is_err() {
+            return Err((StatusCode::BAD_REQUEST, "CRON_INVALID".into(), format!("cron 表达式非法: {}", cron)));
+        }
     }
     // 引用存在性
     let (op_missing, wf_missing, cl_missing) = db(app, |c| {
