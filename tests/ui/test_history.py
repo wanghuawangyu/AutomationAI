@@ -161,10 +161,15 @@ def test_history_job_page(page, ctx, history_seed):
     assert h == ['开始时间', '触发方式', '结果', '耗时', '操作']
     view = page.locator('.detail-panel [data-view]').first
     assert view.evaluate('el => el.tagName') == 'A'
+    assert view.get_attribute('class') == 'btn btn-sm'
+    assert view.evaluate('el => getComputedStyle(el).display') == 'inline-block'
     assert view.get_attribute('href').startswith('index.html?runId=')
     assert page.locator('.detail-panel .badge-waiting').count() >= 1
     assert page.locator('.detail-panel .badge-running').count() >= 1
     assert page.locator('.detail-panel .badge-terminating').count() >= 1
+    assert page.locator('.detail-panel .badge-success').first.evaluate('el => getComputedStyle(el).color') == 'rgb(22, 163, 74)'
+    assert page.locator('.detail-panel .badge-failed').first.evaluate('el => getComputedStyle(el).color') == 'rgb(220, 38, 38)'
+    assert page.locator('.detail-panel .badge-terminating').first.evaluate('el => getComputedStyle(el).color') == 'rgb(217, 119, 6)'
     rows = page.locator('.detail-panel .ht-table tbody tr')
     assert '手动' in rows.nth(0).inner_text()
     assert '定时' in rows.nth(1).inner_text()
@@ -176,6 +181,7 @@ def test_history_job_page(page, ctx, history_seed):
     assert 'page=2' in resp2.value.url
     wait_for(lambda: page.locator('.detail-panel .ht-table tbody tr').count() == 5)
     assert '第 2 / 3 页 · 共 12 条' in page.locator('.detail-panel .ht-pager').inner_text()
+    assert page.locator('.detail-panel .badge-timeout').first.evaluate('el => getComputedStyle(el).color') == 'rgb(180, 83, 9)'
 
     # 切回详情再切执行历史 → 重新请求 page=1
     page.locator('.detail-panel .ht-tab').first.click()
@@ -205,7 +211,11 @@ def test_history_workflow_and_op_page(page, ctx, history_seed):
     assert 'WF-A' in page.locator('.detail-panel').inner_text()
     wf_view = page.locator('.detail-panel [data-view]').first
     assert wf_view.evaluate('el => el.tagName') == 'A'
+    assert wf_view.get_attribute('class') == 'btn btn-sm'
+    assert wf_view.evaluate('el => getComputedStyle(el).display') == 'inline-block'
     assert wf_view.get_attribute('href').startswith('index.html?runId=')
+    assert page.locator('.detail-panel .badge-success').first.evaluate('el => getComputedStyle(el).color') == 'rgb(22, 163, 74)'
+    assert page.locator('.detail-panel .badge-failed').first.evaluate('el => getComputedStyle(el).color') == 'rgb(220, 38, 38)'
 
     page.goto(ctx.url('op.html'))
     wait_for(lambda: 'OP-A' in page.content())
@@ -224,6 +234,10 @@ def test_history_workflow_and_op_page(page, ctx, history_seed):
     # OP 查看：真实 <a href>，URL 带三元组，深链打开 OP 执行详情（vop0 为 OP 单次运行）
     view = page.locator('.detail-panel [data-view]').nth(0)
     assert view.evaluate('el => el.tagName') == 'A'
+    assert view.get_attribute('class') == 'btn btn-sm'
+    assert view.evaluate('el => getComputedStyle(el).display') == 'inline-block'
+    assert page.locator('.detail-panel .badge-success').first.evaluate('el => getComputedStyle(el).color') == 'rgb(22, 163, 74)'
+    assert page.locator('.detail-panel .badge-failed').first.evaluate('el => getComputedStyle(el).color') == 'rgb(220, 38, 38)'
     op_href = view.get_attribute('href')
     assert op_href.startswith('index.html?runId=') and 'stepId=st_op' in op_href
     assert 'activationSeq=' in op_href and 'retrySeq=' in op_href
@@ -412,6 +426,14 @@ def test_run_history_name_is_link(page, ctx, history_seed):
     page.goto(ctx.url('index.html'))
     wait_for(lambda: page.locator('a.run-name').count() > 0)
     link = page.locator('a.run-name').first
+    assert link.evaluate('el => getComputedStyle(el).color') == 'rgb(31, 36, 48)'
+    assert link.evaluate('el => getComputedStyle(el).textDecorationLine') == 'none'
+    row = page.locator('#view-list tbody tr', has_text='run-r00').first
+    tag = row.locator('.tag-ver')
+    assert tag.inner_text().strip() == 'v1', '名称右侧应展示 Job 版本号'
+    cell_box = row.locator('td').first.bounding_box()
+    tag_box = tag.bounding_box()
+    assert tag_box['x'] + tag_box['width'] <= cell_box['x'] + cell_box['width'], '版本标签不得被名称列裁切'
     href = link.get_attribute('href')
     assert href.startswith('index.html?runId=')
     link.click()

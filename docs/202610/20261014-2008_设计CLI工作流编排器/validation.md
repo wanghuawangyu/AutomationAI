@@ -225,3 +225,11 @@
 - 部署实测：`GET /api/runs` 返回 20 条，均含 `canRetry`/`canRetryReason`，其中 2 条失败 Workflow Run 为 true；运行历史页加载仅请求一次 `/api/runs`，未出现任何 `/can-retry` 请求；页面存在 1 个可用“重试”按钮、10 个置灰“重试”按钮。
 - 发布：`.build\release.ps1` 成功，`http://127.0.0.1:7878` version=0.1.0。
 - 缺口：本轮未跑完整 `pytest tests/ui -q`；未执行 `git commit` / `git push`。
+
+### 2026-12-07 补充：管理页执行历史与运行历史视觉统一
+
+- 改动：三个管理页执行历史“查看”改为 `btn btn-sm` 按钮形态，仍保留原生 `<a href>`；`history-tabs.js` 注入结果徽标样式，补齐 OP / Workflow 页缺失的 `.badge-*` 颜色；运行历史名称改为正文色、500 字重并保留链接，名称右侧补 Job 快照版本 `v{jobVersion}`；手动 Job 的“是否启用”列表与详情由长横杠 `—` 改为短横杠 `-`。
+- 验证：`pytest tests/ui/test_history.py tests/ui/test_job.py tests/ui/test_op.py tests/ui/test_workflow.py tests/ui/test_runs.py tests/ui/test_lazy_loading.py -q` 38 passed。
+- 用例覆盖：三页历史“查看”均为 `<a class="btn btn-sm">` 且 `display:inline-block`；成功色 `rgb(22,163,74)`、失败色 `rgb(220,38,38)`、终止中/超时黄色断言；运行历史名称 `rgb(31,36,48)`、`text-decoration:none`、Job 版本标签 `v1` 且未被名称列裁切；手动 Job 列表与详情状态为 `-`。
+- 部署实测：`http://127.0.0.1:7878`，version=0.1.0；实时页面 `echo-chiness-job` 名称右侧显示 `v1`，Job 历史“查看”为按钮，Workflow 历史成功/失败颜色正确，OP 历史失败颜色正确；实时数据无 timeout Run，超时/终止黄色由 `test_history` 固定种子数据验证。
+- 缺口：未跑完整 `pytest tests/ui -q`；未执行 `git commit` / `git push`。

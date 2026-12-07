@@ -50,7 +50,8 @@ def test_tc_j1_job_lifecycle(page, server, ctx):
     wait_for(lambda: any(N in t for t in rows_text(page)), desc='job row')
     row = page.locator('tbody tr', has_text=N).first
     txt = row.inner_text()
-    assert '手动' in txt and '—' in txt
+    assert '手动' in txt
+    assert row.locator('td').nth(3).inner_text().strip() == '-', '非 Cron 的启用列应显示短横杠'
     toggle = row.locator('button[data-action="toggle-job"]')
     assert toggle.count() == 1, '手动任务应保留一个占位启停按钮以保持列对齐'
     assert toggle.is_disabled(), '手动任务的启停按钮应置灰'
@@ -123,7 +124,9 @@ def test_tc_j1_job_lifecycle(page, server, ctx):
     wait_for(lambda: 'op_prompt_review' in page.locator('.detail-row:visible').inner_text(), desc='job detail loaded')
     detail = page.locator('.detail-row:visible').inner_text()
     assert 'op_prompt_review' in detail and '手动' in detail and 'j1-code' in detail
-    assert '—' in detail and '✅ 启用' not in detail, '手动任务详情状态应为 —'
+    status_cell = page.locator('.detail-row:visible .detail-table tr').first.locator('td').nth(3)
+    assert status_cell.inner_text().strip() == '-', '非 Cron 的详情状态应显示短横杠'
+    assert '✅ 启用' not in detail, '手动任务详情不应显示启用状态'
     row.locator('button:has-text("编辑")').click()
     wait_for(lambda: page.input_value('#jobName') == N)
     assert page.input_value('#jobWorkspace') == '/path/to/workspace'

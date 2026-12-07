@@ -70,6 +70,14 @@
       '.ht-table{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}' +
       '.ht-table th{text-align:left;padding:8px;color:var(--text-dim,#6b7280);font-weight:500;border-bottom:1px solid var(--border,#e5e7eb);white-space:nowrap}' +
       '.ht-table td{padding:8px;border-bottom:1px solid var(--border-soft,#f0f0f0);vertical-align:middle;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+      '.badge{display:inline-block;font-size:11.5px;font-weight:600;padding:2px 9px;border-radius:999px;white-space:nowrap}' +
+      '.badge-success{color:#16a34a;background:#e8f7ee}' +
+      '.badge-failed{color:#dc2626;background:#fdecec}' +
+      '.badge-timeout{color:#b45309;background:#fef3c7}' +
+      '.badge-running{color:#1d6df0;background:rgba(29,109,240,.1)}' +
+      '.badge-waiting{color:#6b7280;background:#f0f1f4}' +
+      '.badge-terminating{color:#d97706;background:#fef3c7}' +
+      '.badge-off{color:#6b7280;background:#f0f1f4}' +
       '.ht-empty{padding:18px 8px;text-align:center;color:var(--text-dim,#6b7280)}' +
       '.ht-error{padding:12px 8px;color:#b91c1c;background:#fef2f2;border-radius:4px;margin:6px 0}' +
       '.ht-pager{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 4px 2px;font-size:12px;color:var(--text-dim,#6b7280)}' +

@@ -78,9 +78,10 @@
   .run-icon{width:34px;height:34px;flex:0 0 34px;border-radius:9px;background:#f3f5f9;border:1px solid var(--border-soft);display:flex;align-items:center;justify-content:center;font-size:15px}
   .run-main{flex:1;min-width:0}
   .run-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-  .run-name{font-size:14px;font-weight:620;color:var(--accent);cursor:pointer;text-decoration:underline;text-decoration-color:transparent;transition:text-decoration-color .15s}
-  .run-name:hover{text-decoration-color:currentColor}
+  .run-name{font-size:14px;font-weight:500;color:var(--text);cursor:pointer;text-decoration:none}
+  .run-name:hover{color:var(--accent);text-decoration:underline}
   .tag{font-size:11px;padding:2px 7px;border-radius:5px;background:#f1f3f7;color:#5b6474;border:1px solid #e6e9ef;white-space:nowrap}
+  .tag-ver{background:#eef4ff;color:#3b6ef6;border-color:#d9e6ff}
   .tag-op{background:#eef4ff;color:#3b6ef6;border-color:#d9e6ff}
   .tag-wf{background:#f3eeff;color:#7a4bff;border-color:#e5dbff}
   .tag-job{background:#eefaf3;color:#12a150;border-color:#d6f0e2}
@@ -844,8 +845,8 @@
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
       '<thead>' +
         '<tr style="border-bottom:2px solid var(--border)">' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:13%">名称</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:18%">Target</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%">名称</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:15%">Target</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">失败节点</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">工作区</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%">触发方式</th>' +
@@ -866,6 +867,10 @@
       // G1：执行版本取 Run 快照版本（§12.5 版本对比）
       // 名称使用真实 <a href> 入口：左键当前窗口、右键可新窗口打开；深链只带 runId，由 initDeepLink 选择默认最新 step
       var runHref = 'index.html?runId=' + encodeURIComponent(r.runId);
+      // 名称右侧的版本号取 Job 快照版本（jobVersion）；单次 OP/Workflow 运行没有 Job 版本，不展示标签
+      var jobVersionTag = (r.jobVersion == null || r.jobVersion === '')
+        ? ''
+        : ' <span class="tag tag-ver">v' + escText(r.jobVersion) + '</span>';
       // 按钮可用性：严格按 can-retry 五条件 / 重跑前提（M2：重试可点性经 GET /api/runs/{runId}/can-retry 获取）
       var retryInfo = canRetryInfo(r);
       var rerunInfo = canRerunOf(r);
@@ -896,8 +901,8 @@
       var triggerText = triggerTextOf(r.triggeredBy);   // G7：triggeredBy 五值统一映射（含 single_workflow）
       var durationText = (r.durationMs == null) ? '-' : (r.durationMs / 1000).toFixed(1) + 's';
       html += '<tr style="border-bottom:1px solid var(--border);cursor:pointer" onclick="openRunById(\'' + escText(r.runId) + '\')">' +
-        '<td style="padding:10px 8px">' +
-          '<a class="run-name" href="' + escText(runHref) + '" onclick="event.preventDefault();event.stopPropagation();openRunById(\'' + escText(r.runId) + '\')">' + escText(r.name) + '</a>' +
+        '<td style="padding:10px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+          '<a class="run-name" href="' + escText(runHref) + '" onclick="event.preventDefault();event.stopPropagation();openRunById(\'' + escText(r.runId) + '\')">' + escText(r.name) + '</a>' + jobVersionTag +
         '</td>' +
         '<td style="padding:10px 8px;font-family:monospace;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
           '<span class="tag ' + tagClass + '">' + escText(targetKind) + '</span> ' + escText(targetName) + ' v' + escText(targetVersion) +
