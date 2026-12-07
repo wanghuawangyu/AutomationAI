@@ -52,9 +52,22 @@ pub fn cron_matches(cron: &str, at_ms: i64) -> bool {
         && field_match(fields[3], mon) && field_match(fields[4], dow)
 }
 
-/// 极简本地时间分量（cron 测试用 `* * * * *` 每分钟触发，时区不敏感 → 按 UTC 计算）
+/// cron 的“本机时区”时间分量（固定 Local，含夏令时）。
+/// Windows 下用 `SystemTimeToTzSpecificLocalTime` 转换；其他平台退回 UTC（项目部署目标为 Windows）。
 pub fn split_local(at_ms: i64) -> (i64, i64, i64, i64, i64) {
-    let secs = at_ms / 1000;
+    #[cfg(windows)]
+    {
+        local_parts_from_utc_ms(at_ms)
+    }
+    #[cfg(not(windows))]
+    {
+        split_utc(at_ms)
+    }
+}
+
+/// 纯 UTC 时间分量（0=周日），用于测试和时区转换的输入。
+pub fn split_utc(at_ms: i64) -> (i64, i64, i64, i64, i64) {
+    let secs = at_ms.div_euclid(1000);
     let days = secs.div_euclid(86400);
     let rem = secs.rem_euclid(86400);
     let hour = rem / 3600;
@@ -63,6 +76,78 @@ pub fn split_local(at_ms: i64) -> (i64, i64, i64, i64, i64) {
     let dow = (days + 4).rem_euclid(7);   // 1970-01-01 = 周四 → 0=周日
     let _ = y;
     (min, hour, d, mo, dow)
+}
+
+#[cfg(windows)]
+#[repr(C)]
+pub(crate) struct WinSystemTime {
+    pub(crate) w_year: u16,
+    pub(crate) w_month: u16,
+    pub(crate) w_day_of_week: u16,
+    pub(crate) w_day: u16,
+    pub(crate) w_hour: u16,
+    pub(crate) w_minute: u16,
+    pub(crate) w_second: u16,
+    pub(crate) w_milliseconds: u16,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    pub(crate) fn SystemTimeToTzSpecificLocalTime(
+        time_zone_information: *const core::ffi::c_void,
+        universal_time: *const WinSystemTime,
+        local_time: *mut WinSystemTime,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+fn local_parts_from_utc_ms(at_ms: i64) -> (i64, i64, i64, i64, i64) {
+    let (min, hour, day, mon, dow) = split_utc(at_ms);
+    let secs = at_ms.div_euclid(1000);
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let (y, mo, d) = civil_from_days(days);
+    let utc = WinSystemTime {
+        w_year: y as u16,
+        w_month: mo as u16,
+        w_day_of_week: 0,
+        w_day: d as u16,
+        w_hour: hour as u16,
+        w_minute: min as u16,
+        w_second: (rem % 60) as u16,
+        w_milliseconds: (rem % 1000) as u16,
+    };
+    let mut local: WinSystemTime = unsafe { std::mem::zeroed() };
+    // 传 null 表示使用当前系统时区；API 会按目标日期处理夏令时。
+    let ok = unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) };
+    if ok == 0 {
+        // 转换失败时退回 UTC，至少保持调度器可用。
+        return (min, hour, day, mon, dow);
+    }
+    let local_dow = (days_from_civil(
+        local.w_year as i64,
+        local.w_month as i64,
+        local.w_day as i64,
+    ) + 4)
+        .rem_euclid(7);
+    (
+        local.w_minute as i64,
+        local.w_hour as i64,
+        local.w_day as i64,
+        local.w_month as i64,
+        local_dow,
+    )
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
 }
 
 fn civil_from_days(z: i64) -> (i64, i64, i64) {

@@ -427,3 +427,16 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 | T17.3 | 运行历史名称改为正文色/500 字重，保留链接，右侧补 `jobVersion` 标签 | proposal-01 §22.2 | 名称与管理页一致，Job 运行显示 `v{jobVersion}`，单次运行不显示 | 已完成 |
 | T17.4 | 非 Cron Job“是否启用”列表与详情由 `—` 改为 `-` | proposal-01 §22.3 | 列表与详情均为短横杠，定时 Job 状态不变 | 已完成 |
 | T17.5 | 补测试并同步 proposal-01 / validation | 本次增量文档 | 覆盖按钮形态、颜色、名称版本与短横杠 | 已完成 |
+
+---
+
+## T18 增量补充：Cron 按本机时区解释（2026-12-07）
+
+> 本节只追加任务，不修改 T1–T17。调度语义以 proposal-02 crud-04「时区固定本机时区（Local）」为准。
+
+| ID | 子任务 | 参考 | 产出 / 验收 | 状态 |
+|-|-|-|-|-|
+| T18.1 | `split_local` 由 UTC 分量改为 Windows 本机时区分量，保留 `split_utc` 作为纯 UTC 计算 | crud-04 4.5 | 同一 epoch 毫秒在 UTC+8 下得到本地时/分/日/月/周 | 已完成 |
+| T18.2 | 用 `kernel32!SystemTimeToTzSpecificLocalTime` 转换，按目标日期处理夏令时；不新增第三方依赖 | crud-04 4.5 | release 编译通过，无新增 Cargo 依赖 | 已完成 |
+| T18.3 | 更新 `ut_003` 为 `split_utc`，新增“本机时区与系统 API 一致”“cron_matches 使用本机时区”用例 | `src/tests/UT-engine.md` | Rust 全量 115 passed | 已完成 |
+| T18.4 | 同步 UT-engine 文档与 validation | 本次增量文档 | 文档口径与实现一致 | 已完成 |

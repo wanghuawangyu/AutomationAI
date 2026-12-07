@@ -233,3 +233,12 @@
 - 用例覆盖：三页历史“查看”均为 `<a class="btn btn-sm">` 且 `display:inline-block`；成功色 `rgb(22,163,74)`、失败色 `rgb(220,38,38)`、终止中/超时黄色断言；运行历史名称 `rgb(31,36,48)`、`text-decoration:none`、Job 版本标签 `v1` 且未被名称列裁切；手动 Job 列表与详情状态为 `-`。
 - 部署实测：`http://127.0.0.1:7878`，version=0.1.0；实时页面 `echo-chiness-job` 名称右侧显示 `v1`，Job 历史“查看”为按钮，Workflow 历史成功/失败颜色正确，OP 历史失败颜色正确；实时数据无 timeout Run，超时/终止黄色由 `test_history` 固定种子数据验证。
 - 缺口：未跑完整 `pytest tests/ui -q`；未执行 `git commit` / `git push`。
+
+### 2026-12-07 修正：Cron 按本机时区解释
+
+- 现象：配置 `0 9 * * *` 等 Cron Job 后不按本机时间运行；代码检查发现 `split_local` 实际按 UTC 取时/分/日/月/周，与 crud-04「时区固定本机时区（Local）」不一致。UTC+8 下 `0 9 * * *` 会落到 17:00，`0 15 * * *` 会落到 23:00。
+- 实现：保留纯 UTC 的 `split_utc`；`split_local` 在 Windows 下调用 `kernel32!SystemTimeToTzSpecificLocalTime`，按当前系统时区及目标日期的夏令时规则转换为本地分量；周几按本地年月日重新计算。未新增 Cargo 依赖。
+- 兼容：非 Windows 构建退回 UTC；项目部署目标为 Windows。转换失败时也退回 UTC，避免调度器停摆。
+- 验证：`cargo test` 115 passed；`cargo build --release` 成功。
+- 端到端：复制生产库到临时运行目录，启动临时 release 实例（7879），创建 `7 16 * * *` 的 Cron Job（创建时间 16:05:51），16:07:00 生成 `triggeredBy=schedule` 的 Run 记录；证明按本机 16:07 触发。临时实例与数据已清理，未触碰生产库。
+- 缺口：未执行完整 `pytest tests/ui -q`（本次为后端调度语义改动）；未发布到 `C:\develop\ai-automation`；未执行 `git commit` / `git push`。

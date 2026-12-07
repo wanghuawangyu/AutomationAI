@@ -1,7 +1,7 @@
 //! src/engine.rs 的单元测试。文档：src/tests/UT-engine.md
 //!
-//! 覆盖纯函数层：cron 表达式匹配（cron_matches/field_match）、UTC 日历分量（split_local/
-//! civil_from_days）、DAG 边分组（group_edges）与收敛判定（end_reached_for）、重试退避
+//! 覆盖纯函数层：cron 表达式匹配（cron_matches/field_match）、UTC/本机时区日历分量（split_utc/
+//! split_local/civil_from_days）、DAG 边分组（group_edges）与收敛判定（end_reached_for）、重试退避
 //! （retry_backoff）。异步引擎主流程（drive_wf/drive_op）不在此测——由 tests/ui/ 集成
 //! 用例覆盖（test_x5 系列）。
 
@@ -85,12 +85,58 @@ fn ut_002_cron_matches_specific_minute() {
 
 /// 已知时刻拆分为分/时/日/月/星期分量（UTC，0=周日），边界
 #[test]
-fn ut_003_split_local_known_instant_components() {
-    let (min, hour, d, mo, dow) = split_local(1_767_225_900_000i64);
+fn ut_003_split_utc_known_instant_components() {
+    let (min, hour, d, mo, dow) = split_utc(1_767_225_900_000i64);
     assert_eq!(
         (min, hour, d, mo, dow),
         (5, 0, 1, 1, 4),
         "2026-01-01 周四 → dow=4"
+    );
+}
+
+/// Windows 下 split_local 必须返回本机时区分量，而不是 UTC；用系统 API 对照固定时刻
+#[cfg(windows)]
+#[test]
+fn ut_003b_split_local_matches_windows_local_time() {
+    use crate::engine::{SystemTimeToTzSpecificLocalTime, WinSystemTime};
+
+    // 2026-01-01 00:05:00 UTC
+    let at = 1_767_225_900_000i64;
+    let utc = WinSystemTime {
+        w_year: 2026,
+        w_month: 1,
+        w_day_of_week: 0,
+        w_day: 1,
+        w_hour: 0,
+        w_minute: 5,
+        w_second: 0,
+        w_milliseconds: 0,
+    };
+    let mut local: WinSystemTime = unsafe { std::mem::zeroed() };
+    let ok = unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) };
+    assert!(ok != 0, "SystemTimeToTzSpecificLocalTime 失败");
+
+    let (min, hour, d, mo, _) = split_local(at);
+    assert_eq!(
+        (min, hour, d, mo),
+        (
+            local.w_minute as i64,
+            local.w_hour as i64,
+            local.w_day as i64,
+            local.w_month as i64,
+        ),
+        "cron 必须按本机时区计算"
+    );
+}
+
+/// cron_matches 必须使用本机时区分量，而不是 UTC
+#[test]
+fn ut_003c_cron_matches_uses_local_time() {
+    let at = 1_767_225_900_000i64;
+    let (min, hour, _, _, _) = split_local(at);
+    assert!(
+        cron_matches(&format!("{} {} * * *", min, hour), at),
+        "cron 表达式应命中本机时区的时分"
     );
 }
 

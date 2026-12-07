@@ -8,26 +8,27 @@
 | 模块路径 | `crate::engine` |
 | 测试文件 | `src/tests/engine.rs` |
 | 锚点 | `#[cfg(test)] #[path = "tests/engine.rs"] mod tests;` |
-| 用例数 | 12 |
-| 覆盖项 | `cron_matches`、`split_local`、`civil_from_days`、`field_match`、`group_edges`、`end_reached_for`、`retry_backoff` |
+| 用例数 | 16 |
+| 覆盖项 | `cron_matches`、`split_utc`、`split_local`、`civil_from_days`、`field_match`、`group_edges`、`end_reached_for`、`retry_backoff` |
 | 未覆盖项 | 异步引擎主流程 `drive_op` / `drive_wf` / `run_node_once` / `resolve_bindings`（见 §7） |
 
 ## 2. 被测范围
 
-engine 的调度与 DAG 纯函数层：cron 表达式匹配（UTC 口径）、UTC 日历分量推导、边分组与 End 收敛判定、节点重试退避计算。异步状态机（Run 派发、边状态机、绑定解析）依赖 DB 与 tokio 运行时，划归集成测试，不在此文件测。
+engine 的调度与 DAG 纯函数层：cron 表达式匹配（固定本机时区口径）、UTC/本机时区日历分量推导、边分组与 End 收敛判定、节点重试退避计算。异步状态机（Run 派发、边状态机、绑定解析）依赖 DB 与 tokio 运行时，划归集成测试，不在此文件测。
 
 ## 3. 依赖与环境
 
-- 测试依赖：`std`、`serde_json`（主依赖复用）
+- 测试依赖：`std`、`serde_json`（主依赖复用）、Windows `kernel32`（仅本机时区转换）
 - 外部资源：无
-- 前置条件：无（不依赖系统时区，统一 UTC 口径）
+- 前置条件：无；`cron_matches` 依赖本机时区，`split_utc` 的 UTC 断言与系统时区无关
 
 ## 4. 接口清单
 
 | 编号 | 被测项 | 签名 | 可见性 | 对应用例 |
 |---|---|---|---|---|
-| I-1 | `cron_matches` | `fn(cron: &str, at_ms: i64) -> bool` | `pub` | `ut_001` ~ `ut_002` |
-| I-2 | `split_local` | `fn(at_ms: i64) -> (i64, i64, i64, i64, i64)` | `pub` | `ut_003` |
+| I-1 | `cron_matches` | `fn(cron: &str, at_ms: i64) -> bool` | `pub` | `ut_001` ~ `ut_003c` |
+| I-2 | `split_utc` | `fn(at_ms: i64) -> (i64, i64, i64, i64, i64)` | `pub` | `ut_003` |
+| I-2b | `split_local` | `fn(at_ms: i64) -> (i64, i64, i64, i64, i64)` | `pub` | `ut_003b` ~ `ut_003c` |
 | I-3 | `civil_from_days` | `fn(z: i64) -> (i64, i64, i64)` | 私有 | `ut_004` |
 | I-4 | `field_match` | `fn(field: &str, val: i64) -> bool` | `pub` | `ut_005` ~ `ut_006` |
 | I-5 | `group_edges` | `fn(edges: &[Value], by_target: bool) -> HashMap<String, Vec<(String, String, String)>>` | 私有 | `ut_007` ~ `ut_008` |
@@ -62,13 +63,31 @@ engine 的调度与 DAG 纯函数层：cron 表达式匹配（UTC 口径）、UT
     4. 调用 `cron_matches("0-10 * * * *", at)`
         - 期望：`true`
 
-### ut_003_split_local_known_instant_components
+### ut_003_split_utc_known_instant_components
 
 - 测试目标：已知时刻拆分为分/时/日/月/星期分量（UTC，0=周日），边界
 - 前置：`at = 1_767_225_900_000`（2026-01-01T00:05:00Z，周四）
 - 步骤：
-    1. 调用 `split_local(at)`
+    1. 调用 `split_utc(at)`
         - 期望：返回 `(5, 0, 1, 1, 4)`
+
+### ut_003b_split_local_matches_windows_local_time
+
+- 测试目标：Windows 下 `split_local` 返回本机时区分量，而不是 UTC
+- 前置：`at = 1_767_225_900_000`（2026-01-01T00:05:00Z）
+- 步骤：
+    1. 用 `SystemTimeToTzSpecificLocalTime` 计算同一时刻的系统本地分量
+    2. 调用 `split_local(at)`
+        - 期望：分/时/日/月与系统 API 一致
+
+### ut_003c_cron_matches_uses_local_time
+
+- 测试目标：`cron_matches` 使用本机时区分量，而不是 UTC
+- 前置：`at = 1_767_225_900_000`
+- 步骤：
+    1. 从 `split_local(at)` 取分、时
+    2. 调用 `cron_matches("<分> <时> * * *", at)`
+        - 期望：`true`
 
 ### ut_004_civil_from_days_epoch_leap_and_normal
 
@@ -184,18 +203,20 @@ engine 的调度与 DAG 纯函数层：cron 表达式匹配（UTC 口径）、UT
 
 | 被测项 | 行覆盖关注点 | 用例 | 状态 |
 |---|---|---|---|
-| `cron_matches` | 通配/字段数/指定分钟/步进/范围 | `ut_001` ~ `ut_002` | 已覆盖 |
-| `split_local` / `civil_from_days` | 已知时刻分量/纪元/闰年/普通年 | `ut_003` ~ `ut_004` | 已覆盖 |
+| `cron_matches` | 通配/字段数/指定分钟/步进/范围/本机时区 | `ut_001` ~ `ut_003c` | 已覆盖 |
+| `split_utc` / `split_local` / `civil_from_days` | 已知时刻分量/本机时区/纪元/闰年/普通年 | `ut_003` ~ `ut_004` | 已覆盖 |
 | `field_match` | 通配/精确/范围/步进/组合/非法 | `ut_005` ~ `ut_006` | 已覆盖 |
 | `group_edges` | 双分组键/默认条件/空集 | `ut_007` ~ `ut_008` | 已覆盖 |
 | `end_reached_for` | 单入边四态/双入边 AND | `ut_009` ~ `ut_010` | 已覆盖 |
 | `retry_backoff` | 三模式/缺省/钳制/封顶 | `ut_011` ~ `ut_012` | 已覆盖 |
+| `create_run_for_job` / `create_virtual_run` | Job 名称快照/虚拟 Run 名称 | `ut_013` ~ `ut_014` | 已覆盖 |
 
 ## 7. 未覆盖项与风险
 
 - `drive_op` / `drive_wf` / `run_node_once`：异步状态机，依赖 DB 连接、tokio 与 `LiveRun` 原子标记；由 `tests/ui/test_x5.py`（重跑/终止/重试/调度变体）端到端覆盖。
 - `resolve_bindings`：需要 `App` + DB 上下文，由同一批集成用例间接覆盖。
 - 风险：cron 仅实现 `*/step`、范围、逗号组合（设计口径：调度器只用 `*/1`），不支持英文月份/星期名等扩展语法——属既定设计边界。
+- 本机时区转换在 Windows 下通过 `kernel32!SystemTimeToTzSpecificLocalTime` 实现（含夏令时）；非 Windows 构建退回 UTC，项目部署目标为 Windows。
 
 ## 8. 运行方式
 
