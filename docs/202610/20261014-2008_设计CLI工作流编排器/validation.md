@@ -273,3 +273,13 @@
 - 验证：`cargo test` 110 passed；`cargo build --release` 成功。
 - Release 冒烟（临时 7896，`--static` 指向不存在目录）：`status` 返回 `{"status":"running","activeRuns":0}`；`/`、`/api.js`、`/workflow.html` 均 200，字节数分别为 98137 / 24014 / 117879，证明内嵌 UI 回退生效；stderr 中 `ERROR` 计数为 0；新库 `PRAGMA journal_mode=wal`，建表 10 张。
 - 缺口：`rust_xlsxwriter`、`lru`、`walkdir`、`tempfile`、`regex` 本轮只入依赖，现有手写 xlsx 生成器尚未替换、部分工具依赖暂无调用点；`windows-service` 尚未实现 install/uninstall/run 子命令。未发布到 `C:\develop\ai-automation`；未执行 `git commit` / `git push`。
+
+### 2026-12-07 依赖版本定点
+
+- 版本约束：`tokio ~1.40`、`clap ~4.5`、`tokio-cron-scheduler ~0.13`、`rust-embed ~8.5`、`rusqlite ~0.31`、`r2d2_sqlite ~0.24`。
+- 连带调整：`r2d2_sqlite 0.24` 依赖 `rusqlite ^0.31`（`libsqlite3-sys 0.28`），与 `rusqlite 0.43`（`libsqlite3-sys 0.40`）的 `links = "sqlite3"` 冲突，cargo 无法解析，故 `rusqlite` 同步降到 0.31。
+- 锁文件：`tokio 1.40.0`、`clap 4.5.61`、`tokio-cron-scheduler 0.13.0`、`rust-embed 8.5.0`、`rusqlite 0.31.0`、`r2d2_sqlite 0.24.0`、`libsqlite3-sys 0.28.0`；`scheduled-thread-pool` 仍固定 0.2.7（`cargo update` 会把它升到 0.2.8 并带入 parking_lot 0.13，需重新 `--precise 0.2.7`）。
+- 说明：`~1.40` / `~4.5` / `~8.5` 在 Cargo 语义下等价于 `>=1.40,<2.0`、`>=4.5,<5.0`、`>=8.5,<9.0`，实际锁版效果来自 `~0.13`（锁 `0.13.x`）。
+- 验证：`cargo check` 通过（21 条既有 dead_code 警告，无新增）；`cargo test --offline` 110 passed；`pytest tests/ui/test_job.py` 3 passed（rusqlite 0.31 下服务启动、cron 与 Job CRUD 正常）。
+- 环境注意：`libsqlite3-sys 0.28` bundled 依赖 mingw gcc，编译前需 `C:\develop\MSYS64\mingw64\bin` 在 PATH 中，否则 `cc-rs` 报 `Compiler family detection failed`。
+- 缺口：完整 `pytest tests/ui` 未跑；未发布到 `C:\develop\ai-automation`。

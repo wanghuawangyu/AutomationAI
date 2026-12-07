@@ -6,20 +6,20 @@ edition = "2021"
 [dependencies]
 # Web
 axum = "0.7"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "~1.40", features = ["full"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace"] }
 
 # CLI -> daemon
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "~4.5", features = ["derive"] }
 
 # Database
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "~0.31", features = ["bundled"] }
 # 0.8.10+ 的传递依赖 scheduled-thread-pool 0.2.8 会引入 parking_lot 0.13（要求 rustc 1.95）；
 # 本项目工具链为 1.89，故固定 r2d2 0.8.9，并由 Cargo.lock 固定 scheduled-thread-pool 0.2.7。
 r2d2 = "=0.8.9"
-r2d2_sqlite = "0.38"
+r2d2_sqlite = "~0.24"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -27,10 +27,10 @@ serde_json = "1"
 serde_yaml = "0.9"
 
 # Scheduler
-tokio-cron-scheduler = "0.15.1"
+tokio-cron-scheduler = "~0.13"
 
 # Embedded resources
-rust-embed = "8"
+rust-embed = "~8.5"
 
 # Utilities
 uuid = { version = "1", features = ["v4"] }
