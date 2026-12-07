@@ -416,3 +416,45 @@ page_size 可选值：10 / 50 / 100 / 1000。
 | run_edge_state | Engine (可选 checkpoint: 边状态快照) |
 | run_node_state | Engine (可选 checkpoint: 节点就绪快照) |
 | ~~settings~~（已废弃） | 配置迁移至 `ai-automation.json`（见 crud-06） |
+
+---
+
+## 补充（2026-12-07）
+
+### 3.7 [新增] 查询分层：轻型列表与全量详情
+
+> 本节只定义总原则；各接口字段以 `proposal-02-后端crud-02/03/04` 的补充节为准。原文保留。
+
+- 管理页列表接口与单对象详情接口职责分离：
+  - **轻型列表查询**：只返回列表展示、筛选、排序所需字段；不返回正文、节点、绑定等重字段。OP 的 `inputs / outputs` 作为轻量元数据保留，供 OP 库、节点绑定与 Job 入参渲染引用。
+  - **单对象全量详情查询**：按 id 返回完整对象，用于展开详情、编辑、执行、复制。
+- 既有详情路径不变，不新增接口：
+  - `GET /api/ops/{opId}`
+  - `GET /api/workflows/{workflowId}`
+  - `GET /api/jobs/{jobId}`
+- 受影响列表：
+
+| 接口 | 本次调整 |
+|-|-|
+| `GET /api/ops` | 只返回列表字段，不含 `content / workspace`；保留 `inputs / outputs` |
+| `GET /api/workflows` | 只返回列表字段与计数字段，不含 `nodes / edges / inputs / outputs / workspace` |
+| `GET /api/jobs` | 只返回列表字段，不含 `inputs`；补 `targetName` |
+| `GET /api/clients` | 不拆分，保持完整对象；只修正前端加载次数 |
+
+- `needsUpdate` 必须在轻型查询内计算，不得为了计算它加载完整 Workflow 节点对象：
+  - Job：只查目标版本 + Workflow 节点 OP 版本/存在性。
+  - Workflow：只做 `workflow_nodes` 与 `ops` 的版本/存在性判断。
+- Repository 层应提供独立轻型列表函数，不复用完整对象构造后再裁剪；避免“查全量再丢字段”的假优化。
+- 前端通过既有 `mockFetch` 缓存刷新机制 upsert 详情对象；列表刷新不得覆盖正在使用的详情快照。
+
+### 3.8 [新增] 删除引用完整性：被引用的 OP / Workflow 禁止删除
+
+> 本节补充 3.2.5、3.3.5 的删除约束；原文保留。
+
+- **OP 删除约束**：只要存在任一 Workflow 节点的 `workflow_nodes.op_id` 指向该 OP，或任一 `Job.target.kind=op` 且 `target.opId` 指向该 OP，删除返回 `409 OP_REFERENCED`。
+- **Workflow 删除约束**：只要存在任一 `Job.target.kind=workflow` 且 `target.workflowId` 指向该 Workflow，删除返回 `409 WORKFLOW_REFERENCED`。
+- 被引用的 OP / Workflow **仍允许 PUT 修改**；引用关系不锁编辑。
+- 引用检查下沉到 repository 的 `delete_op` / `delete_workflow`，与 DELETE 在同一数据库连接与互斥锁内执行；API handler 只负责映射状态码与错误体，其他调用方不得直接执行裸 DELETE 绕过。
+- `Job.target` 是 JSON 逻辑引用，无数据库外键；统一由 `jobs_referencing(kind, id)` 解析检查。引用查询失败必须返回 500，禁止按“无引用”放行删除。
+- 409 响应结构保持 `{"error":{"code","message"}}`；`message` 列出引用方名称，并明确“仅可修改”，例如 `OP 正被 Workflow「审批流」、Job「每日构建」引用，不能删除；请先解除引用，或仅修改 OP 定义`。
+- 不提供强制删除、级联清理或“忽略引用”开关。

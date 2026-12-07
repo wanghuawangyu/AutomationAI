@@ -90,6 +90,7 @@ def test_tc_w3_workflow_list(page, server, ctx):
     # 1~5. 展开预览 / 节点高亮 / 连线颜色 / 互斥（每页 50：全部行可见）
     page.locator('tbody tr', has_text='wf_deploy_prod').first.locator('td').first.click()
     wait_for(lambda: page.locator('.detail-row:visible').count() == 1)
+    wait_for(lambda: page.locator('.detail-row:visible .dag-node').count() == 3, desc='detail canvas loaded')
     assert page.locator('.detail-row:visible .dag-node').count() == 3
     page.locator('.detail-row:visible .dag-node', has_text='op_prompt_review').click()
     wait_for(lambda: '节点配置' in page.locator('.detail-row:visible .dc-right').first.inner_text())
@@ -449,8 +450,9 @@ def test_tc_w1_workflow_editor(page, server, ctx):
     assert 'v1' in txt and '1' in txt   # 节点数 1
     st, r = api_request(None, server.base, '/api/workflows')
     wf = [w for w in r['items'] if w['name'] == N][0]
-    assert wf['version'] == 1 and len([n for n in wf['nodes'] if n['kind'] == 'op']) == 1
-    opn = [n for n in wf['nodes'] if n['kind'] == 'op'][0]
+    st, wf_detail = api_request(None, server.base, '/api/workflows/' + wf['workflowId'])
+    assert wf['version'] == 1 and len([n for n in wf_detail['nodes'] if n['kind'] == 'op']) == 1
+    opn = [n for n in wf_detail['nodes'] if n['kind'] == 'op'][0]
     assert opn['bindings']['code']['kind'] == 'literal'
     assert opn['clientId']
 

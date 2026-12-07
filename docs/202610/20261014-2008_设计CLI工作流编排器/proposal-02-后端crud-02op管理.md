@@ -398,3 +398,79 @@ POST /api/ops/{opId}/execute {clientId, inputs, workspace}
 - **界面状态刷新**：Task Runner 在状态变化时更新 JobRun 记录，前端通过运行历史（crud-05）轮询/刷新即可看到 waiting→running→终态 的实时状态，无需 OP 接口参与。
 - **Executor 接收 Client 实例**：步骤 1 先把 `clientId` 解析为完整 Client 实例，随 `OpRunRequest` 传入 Task Runner（最终喂给 Executor）；Executor 据此选 run.xxx、组装命令、解析出参（若只传 id 无从得知 command/binaryPath/inputMode 等配置）。
 - **client test 例外（不入队、不入历史）**：`POST /api/clients/{clientId}/test` 不走 Task Runner，在同一 Worker 任务内 `await` `Executor::execute`（对该 Worker 语义上阻塞，不占用额外线程）并实时返回，不建 JobRun/step_record、不进运行历史（见 crud-01 3.1.6）。
+
+---
+
+## 补充（2026-12-07）
+
+### 3.2.9 [新增] OP 列表改为轻型查询
+
+> 本节替代 3.2.1 的列表响应口径；3.2.1 原文保留作历史记录。详情接口 3.2.2 不变。
+
+**功能说明**：`GET /api/ops` 只支撑 OP 管理列表的展示、搜索、类型筛选与分页；不返回正文、工作区等重字段；`inputs / outputs` 仅作为轻量元数据保留。展开详情、编辑、执行、复制时按 `opId` 请求 `GET /api/ops/{opId}` 取完整定义。
+
+**列表项字段**：
+
+| 字段 | 类型 | 说明 |
+|-|-|-|
+| `opId` | string | 32 位 UUID |
+| `name` | string | OP 名称 |
+| `type` | enum | prompt / bash / python / powershell |
+| `description` | string \| null | 描述 |
+| `version` | integer | 当前版本 |
+| `timeoutSeconds` | integer | 超时秒数 |
+| `inputs` | array | 入参定义（Workflow OP 库、节点绑定、Job 入参渲染所需，轻量元数据） |
+| `outputs` | array | 出参定义（Workflow 节点输出选择所需，轻量元数据） |
+| `updatedAtMs` | string | 毫秒时间戳 |
+
+**列表不返回**：`content`、`workspace`、`interactive`、`createdAtMs`。
+
+> 实现校正（2026-12-07）：`inputs / outputs` 是 Workflow OP 库与 Job 入参渲染的必需元数据，体量小；若列表完全不返回，只能为每个 OP 逐个请求详情，违背“进入编辑器只加载一次 OP 库”的目标。因此保留这两个字段，仍不返回 OP 正文 `content`。
+
+**成功响应**：
+
+```json
+{ "items": [OP_SUMMARY, ...], "total": 23, "page": 1, "page_size": 10 }
+```
+
+**约束**：
+
+- Repository 必须使用独立轻型查询，不得先构造完整 OP 再删除字段。
+- 列表查询只投影 `inputs` / `outputs` 原文并解析为数组，不读取/解析 `content`、`workspace`。
+- 详情接口仍返回完整 OP，供 `content`、入参、出参、工作区渲染。
+- 前端初始化只调用一次 `GET /api/ops`；展开/编辑/执行/复制再取详情。
+
+**验收**：
+
+1. 列表项不含上列“不返回”字段。
+2. 列表仍能按名称、类型、描述正确展示与筛选。
+3. 详情接口字段不变，编辑保存不丢正文/入参/出参。
+
+### 3.2.10 [新增] 删除引用完整性加固
+
+> 本节补充 3.2.5；原文的 409 `OP_REFERENCED` 口径不变，只加强实现位置与可消费信息。
+
+**触发条件**（满足任一即拒绝）：
+
+- `workflow_nodes.op_id` 等于待删除 `opId`（任一 Workflow 的任一节点）。
+- 任一 `jobs.target` 满足 `kind=op` 且 `opId` 等于待删除 `opId`。
+
+**行为**：
+
+- `DELETE /api/ops/{opId}` → `409`，错误码 `OP_REFERENCED`。
+- `message` 返回引用方名称，并明确仅可修改，例如：`OP 正被 Workflow「wf-a」、Job「job-b」引用，不能删除；请先解除引用，或仅修改 OP 定义`。
+- OP 记录及 Workflow / Job 引用保持不变，不级联删除。
+- 同一 OP 的 `PUT /api/ops/{opId}` 正常通过；被引用不限制修改。
+
+**实现约束**：
+
+- 引用检查与 DELETE 位于 `repo::delete_op`，在同一数据库连接和互斥锁内完成。
+- Job 引用统一调用 `repo::jobs_referencing("op", opId)`，不得用完整 Job 对象列表代替。
+- 引用查询出错返回 500，不得吞掉错误后继续删除。
+
+**验收**：
+
+1. 仅被 Workflow 节点引用：删除 409，消息含 Workflow 名称；OP 仍存在且可修改。
+2. 仅被 Job 引用：删除 409，消息含 Job 名称；OP 仍存在。
+3. 无引用：删除 200，随后 GET 404。
+4. 引用检查失败时不会误删。

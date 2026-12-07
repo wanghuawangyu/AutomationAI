@@ -10,7 +10,7 @@ use rusqlite::params;
 use serde_json::{json, Value};
 
 pub async fn ops_list(State(app): State<std::sync::Arc<App>>) -> Resp {
-    ok(list_json(db(&app, |c| repo::list_ops(c))))
+    ok(list_json(db(&app, |c| repo::list_ops_summary(c))))
 }
 
 fn validate_op_body(b: &Value) -> Result<(), String> {
@@ -67,20 +67,10 @@ pub async fn op_put(State(app): State<std::sync::Arc<App>>, Path(id): Path<Strin
 }
 
 pub async fn op_delete(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
-    let res = db(&app, |c| {
-        let op = match repo::op_by_id(c, &id) { Some(o) => o, None => return Err("OP_NOT_FOUND".to_string()) };
-        let wf_ref: bool = c.query_row("SELECT 1 FROM workflow_nodes WHERE op_id=?1 LIMIT 1", params![id], |_| Ok(())).is_ok();
-        let jobs = repo::list_jobs(c);
-        let job_ref = jobs.iter().any(|j| j["target"]["kind"].as_str() == Some("op") && j["target"]["opId"].as_str() == Some(id.as_str()));
-        if wf_ref || job_ref { return Err("OP_REFERENCED".to_string()); }
-        let _ = &op;
-        c.execute("DELETE FROM ops WHERE op_id=?1", params![id]).unwrap();
-        Ok(())
-    });
-    match res {
-        Err(e) if e == "OP_NOT_FOUND" => err(StatusCode::NOT_FOUND, "OP_NOT_FOUND", "OP 不存在"),
-        Err(e) if e == "OP_REFERENCED" => err(StatusCode::CONFLICT, "OP_REFERENCED", "OP 正被 Workflow 节点或 Job 引用，删除被拒绝"),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e),
+    match db(&app, |c| repo::delete_op(c, &id)) {
+        Err(repo::DeleteError::NotFound) => err(StatusCode::NOT_FOUND, "OP_NOT_FOUND", "OP 不存在"),
+        Err(repo::DeleteError::Referenced(refs)) => err(StatusCode::CONFLICT, "OP_REFERENCED", format!("OP 正被 {} 引用，不能删除；请先解除引用，或仅修改 OP 定义", refs)),
+        Err(repo::DeleteError::Db(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e),
         Ok(()) => ok(json!({"ok": true})),
     }
 }

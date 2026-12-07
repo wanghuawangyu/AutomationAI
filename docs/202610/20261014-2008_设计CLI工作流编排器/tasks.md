@@ -322,3 +322,52 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 |-|-|-|
 | C1 | 应用形态 | **非 Tauri**；普通 Rust 单体二进制。构建时将前端全部静态文件（HTML/JS/CSS）**打包进二进制**；运行时二进制**在自身所在目录把静态文件释放到磁盘**，并由同一进程的 HTTP 服务对外提供；浏览器请求接口时理解为对应的前端 HTML/JS/CSS 资源与 `/api` 接口。 |
 | C2 | 时间筛选枚举 | `timeRange` 去掉自定义区间，固定为 `last_1h / last_24h / last_2d / last_3d / last_5d / last_7d / last_30d`；不含 `startMs` / `endMs`。（`last_7d` 为 D2 之后补充的选项） |
+
+---
+
+## T11 增量补充：共享侧边栏、按页加载、列表/详情分层（2026-12-07）
+
+> 本节只追加任务，不修改 T1–T10 既有任务。状态列用于本次增量回写。
+
+| ID | 子任务 | 参考 | 产出 / 验收 | 状态 |
+|-|-|-|-|-|
+| T11.1 | 抽取共享侧边栏 `sidebar.css` + `sidebar.js`，6 页接入 | proposal-01 §21.1 | 6 页菜单/样式一致；active 正确；设置页仅设置入口高亮 | 已完成 |
+| T11.2 | `api.js` 删除全局预热，新增 `ensureOps/ensureClients/ensureWorkflows/ensureXxxDetail/ensureSettingsMeta` | proposal-01 §21.2/§21.4 | 页面不再自动请求 6 个接口；按需加载并发去重；`targetNameOf` 优先用后端字段 | 已完成 |
+| T11.3 | OP 列表后端改轻型查询 | crud-02 §3.2.9 | 列表不含 `content/workspace/interactive/createdAtMs`；保留 `inputs/outputs` 轻量元数据；详情不变 | 已完成 |
+| T11.4 | Workflow 列表后端改轻型查询 + `needsUpdate` 轻量 SQL | crud-03 §3.3.12 | 列表只含计数字段；不加载完整节点；详情不变 | 已完成 |
+| T11.5 | Job 列表后端改轻型查询 + `targetName` + `needsUpdate` 轻量 SQL | crud-04 §3.4.13 | 列表不含 `inputs`；目标名称正确；目标删除返回 `(已删除)` | 已完成 |
+| T11.6 | Client 页移除预热影响，仅保留一次 `GET /api/clients` | proposal-01 §21.2；crud-01 §3.1.9 | 无重复请求；Client 功能不倒退 | 已完成 |
+| T11.7 | OP 页懒加载：详情/编辑/执行/复制/导入 | proposal-01 §21.4 | 首屏只请求 `ops`；详情能看到正文/入参/出参/工作区 | 已完成 |
+| T11.8 | Workflow 页懒加载：展开画布/编辑/复制/工作区 | proposal-01 §21.4 | 首屏只请求 `workflows`；列表计数正确；画布与编辑器正常 | 已完成 |
+| T11.9 | Job 页懒加载：详情/编辑/复制/运行/引用下拉 | proposal-01 §21.4 | 首屏只请求 `jobs`；详情、编辑、复制、运行正常 | 已完成 |
+| T11.10 | 增加请求次数、字段边界、懒加载、侧边栏一致性测试 | proposal-01 §21.5 | 新增用例通过；现有 `tests/ui` 回归通过 | 已完成 |
+| T11.11 | 文档一致性校验与代码审查修复 | 本次八阶段流程 | `validation.md` 记录结论；无阻断项 | 已完成 |
+| T11.12 | 修复集成测试暴露的运行历史交互：整行点击打开详情；Workflow 执行详情按需补 OP 名称 | proposal-01 §21.4 | 运行历史点击任意单元格可打开详情；Workflow 执行画布节点显示 OP 名称而非“OP 已删除” | 已完成 |
+
+---
+
+## T12 增量补充：删除引用完整性加固（2026-12-07）
+
+> 本节只追加任务，不修改 T1–T11。目标：被引用的 OP / Workflow 禁止删除，但仍可修改。
+
+| ID | 子任务 | 参考 | 产出 / 验收 | 状态 |
+|-|-|-|-|-|
+| T12.1 | 新增 `repo::jobs_referencing(kind,id)`，统一解析 Job.target 逻辑引用并返回 Job 名称 | proposal-02 §3.8；crud-04 §3.4.14 | OP / Workflow 删除共用；解析失败可区分；不吞查询错误 | 已完成 |
+| T12.2 | 新增 `repo::delete_op`：检查 `workflow_nodes.op_id` 与 `Job.target(kind=op)` 后删除 | crud-02 §3.2.10 | 被引用返回 `Referenced`；无引用可删；查询错误返回 `Db` | 已完成 |
+| T12.3 | 新增 `repo::delete_workflow`：检查 `Job.target(kind=workflow)` 后删除 | crud-03 §3.3.13 | 被引用返回 `Referenced`；无引用删除并级联节点 | 已完成 |
+| T12.4 | API 删除接口改用 repo 删除函数，409 message 列出引用方名称 | crud-02 §3.2.10；crud-03 §3.3.13 | `OP_REFERENCED` / `WORKFLOW_REFERENCED`；被引用对象仍可 PUT | 已完成 |
+| T12.5 | 补 repo 单元测试与 API 集成测试 | `src/tests/repo/op.rs`、`src/tests/repo/workflow.rs`、`tests/ui/test_reference_integrity.py` | 覆盖 Workflow 引用 OP、Job 引用 OP、Job 引用 Workflow、无引用删除、被引用仍可修改 | 已完成 |
+| T12.6 | 同步 proposal / UT 文档 / 集成测试用例 / validation | 本次增量文档 | 文档与实现、测试一致；无历史原文删除 | 已完成 |
+
+---
+
+## T13 增量补充：Job 启用列仅对定时任务生效（2026-12-07）
+
+> 本节只追加任务，不修改 T1–T12。手动 Job 无启停概念，`enabled` 字段保留用于接口兼容。
+
+| ID | 子任务 | 参考 | 产出 / 验收 | 状态 |
+|-|-|-|-|-|
+| T13.1 | Job 列表“是否启用”列按 `trigger.kind` 分流；手动显示灰色 `—`，隐藏启用/禁用按钮；`toggleJob` 增加手动任务守卫；手动保存统一 `enabled=true` | proposal-01 §21.7 | 手动 Job 无启停入口且不残留禁用状态；定时 Job 启停不倒退 | 已完成 |
+| T13.2 | Job 详情状态同步：手动显示 `—`，定时显示启用/禁用 | proposal-01 §21.7 | 列表与详情口径一致 | 已完成 |
+| T13.3 | 更新 Job 用例：手动行断言 `—` 且无启停按钮；补详情断言；保留定时 Job 启停用例 | `tests/ui/test_job.py` | 新契约有测试锁定；J3 定时启停回归通过 | 已完成 |
+| T13.4 | 同步 proposal-01 与 validation | proposal-01 §21.7 | 文档记录展示口径与验收结果 | 已完成 |

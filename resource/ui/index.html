@@ -6,6 +6,7 @@
 <title>运行历史 · AI 自动化</title>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="api.js"></script>
+<link rel="stylesheet" href="sidebar.css" />
 <script>
  /* M3：「全部导出」依赖 CDN 的 SheetJS。轻量检测：CDN 不可达时在按钮旁给出可见提示（不引入新依赖、不阻断页面）。
     真正的拦截在 exportAll()/doExport() 中（明确 alert + 复位弹窗，不得静默无响应或抛未捕获异常）。 */
@@ -36,24 +37,6 @@
   }
   body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
   .app{display:flex;min-height:100vh}
-
-  /* ---------- 左侧固定菜单栏 ---------- */
-  .sidebar{width:224px;flex:0 0 224px;background:var(--sidebar);color:#c8cedb;display:flex;flex-direction:column;position:sticky;top:0;height:100vh;border-right:1px solid #0f131b}
-  .brand{display:flex;align-items:center;gap:10px;padding:20px 18px 18px;border-bottom:1px solid rgba(255,255,255,.06)}
-  .brand-mark{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,#4b7dff,#7a4bff);display:flex;align-items:center;justify-content:center;font-size:17px;flex:0 0 34px}
-  .brand-name{color:#fff;font-size:15px;font-weight:600;letter-spacing:.3px}
-  .brand-desc{font-size:11px;color:#7d8598;margin-top:1px}
-  .menu{padding:12px 10px;display:flex;flex-direction:column;gap:2px;flex:1}
-  .menu-item{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:0;border-radius:8px;background:transparent;color:#b9c0ce;font-size:13.5px;font-family:inherit;text-align:left;cursor:pointer;text-decoration:none;transition:background .15s,color .15s}
-  .menu-item:hover{background:var(--sidebar-hover);color:#e8ecf4}
-  .menu-item.active{background:linear-gradient(90deg,rgba(75,125,255,.22),rgba(75,125,255,.08));color:#fff;font-weight:600;box-shadow:inset 2px 0 0 #4b7dff}
-  .mi-icon{font-size:15px;width:18px;text-align:center}
-  .star{margin-left:auto;color:#ffcb45;font-size:12px}
-  .sidebar-foot{padding:12px 12px 14px;font-size:11px;color:#5f6779;border-top:1px solid rgba(255,255,255,.06)}
-  .foot-settings{display:flex;align-items:center;gap:9px;width:100%;padding:8px 12px;margin-bottom:8px;border:0;border-radius:8px;background:transparent;color:#b9c0ce;font-size:13px;font-family:inherit;text-align:left;cursor:pointer;text-decoration:none;transition:background .15s,color .15s}
-  .foot-settings:hover{background:var(--sidebar-hover);color:#e8ecf4}
-  .foot-settings.active{background:linear-gradient(90deg,rgba(75,125,255,.22),rgba(75,125,255,.08));color:#fff;font-weight:600;box-shadow:inset 2px 0 0 #4b7dff}
-  .foot-hint{padding:0 4px;color:#5f6779}
 
   /* ---------- 右侧内容区 ---------- */
   .content{flex:1;min-width:0;padding:22px 26px 40px}
@@ -209,26 +192,8 @@
 <div class="app">
 
   <!-- ==================== 左侧固定菜单栏 ==================== -->
-  <aside class="sidebar">
-    <div class="brand">
-      <div class="brand-mark">⚡</div>
-      <div>
-        <div class="brand-name">AI 自动化</div>
-        <div class="brand-desc">CLI 工作流编排器</div>
-      </div>
-    </div>
-    <nav class="menu">
-      <a class="menu-item" href="client.html"><span class="mi-icon">🧩</span>Client 管理</a>
-      <a class="menu-item" href="op.html"><span class="mi-icon">📦</span>OP 管理</a>
-      <a class="menu-item" href="workflow.html"><span class="mi-icon">📋</span>Workflow 管理</a>
-      <a class="menu-item" href="job.html"><span class="mi-icon">⏰</span>Job 管理</a>
-      <a class="menu-item active" href="index.html"><span class="mi-icon">📜</span>运行历史<span class="star">★</span></a>
-    </nav>
-    <div class="sidebar-foot">
-      <a class="foot-settings" href="settings.html"><span class="mi-icon">⚙️</span>设置</a>
-      <div class="foot-hint">执行点只有 Job · 后台运行</div>
-    </div>
-  </aside>
+  <aside id="app-sidebar" class="sidebar" data-page="runs"></aside>
+  <script src="sidebar.js"></script>
 
   <!-- ==================== 右侧内容区 ==================== -->
   <main class="content">
@@ -928,9 +893,9 @@
       var workspace = r.workspace || '-';
       var triggerText = triggerTextOf(r.triggeredBy);   // G7：triggeredBy 五值统一映射（含 single_workflow）
       var durationText = (r.durationMs == null) ? '-' : (r.durationMs / 1000).toFixed(1) + 's';
-      html += '<tr style="border-bottom:1px solid var(--border)">' +
+      html += '<tr style="border-bottom:1px solid var(--border);cursor:pointer" onclick="openRunById(\'' + escText(r.runId) + '\')">' +
         '<td style="padding:10px 8px">' +
-          '<a class="run-name" href="' + escText(runHref) + '">' + escText(r.name) + '</a>' +
+          '<a class="run-name" href="' + escText(runHref) + '" onclick="event.preventDefault();event.stopPropagation();openRunById(\'' + escText(r.runId) + '\')">' + escText(r.name) + '</a>' +
         '</td>' +
         '<td style="padding:10px 8px;font-family:monospace;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
           '<span class="tag ' + tagClass + '">' + escText(targetKind) + '</span> ' + escText(targetName) + ' v' + escText(targetVersion) +
@@ -940,7 +905,7 @@
         '<td style="padding:10px 8px;font-size:12px">' + escText(triggerText) + '</td>' +
         '<td style="padding:10px 8px;font-size:12px"><span class="badge ' + badgeClass + '">' + badgeText + '</span> ' + durationText + '</td>' +
         '<td style="padding:10px 8px;font-family:monospace;font-size:12px;color:var(--text-dim);white-space:nowrap">' + fmtTime(r.createdAtMs) + '</td>' +
-        '<td style="padding:10px 8px">' + actions + '</td>' +
+        '<td style="padding:10px 8px" onclick="event.stopPropagation()">' + actions + '</td>' +
       '</tr>';
     });
     html += '</tbody></table>';
@@ -1309,11 +1274,11 @@
     mockFetch('/api/runs/' + runId).then(function(run) {
       if (!run) return;
 
-      // 查找对应的 Workflow 定义（run.target 为快照，取 target.workflowId）
+      // 查找对应的 Workflow 定义（run.target 为快照，取 target.workflowId）；画布标题需要 OP 名称
       var wfVersion = run.target ? run.target.workflowVersion : run.jobVersion;
       var wfId = run.target ? run.target.workflowId : null;
-      return mockFetch('/api/workflows/' + wfId).then(function(wf) {
-        return { run: run, wf: wf, wfVersion: wfVersion };
+      return Promise.all([mockFetch('/api/workflows/' + wfId), ensureOps()]).then(function(arr) {
+        return { run: run, wf: arr[0], wfVersion: wfVersion };
       });
     }).then(function(result) {
       if (!result || !result.wf) return;
@@ -1762,9 +1727,11 @@
     var p = new URLSearchParams(window.location.search);
     var runId = p.get('runId');
     if (!runId) return;
-    var stepId = p.get('stepId');
-    var activationSeq = p.get('activationSeq');
-    var retrySeq = p.get('retrySeq');
+    openRunById(runId, p.get('stepId'), p.get('activationSeq'), p.get('retrySeq'));
+  }
+
+  /* 列表行 / 深链共用：按 runId 打开 OP 或 Workflow 执行详情 */
+  function openRunById(runId, stepId, activationSeq, retrySeq) {
     mockFetch('/api/runs/' + encodeURIComponent(runId)).then(function (run) {
       if (!run || run.error || !run.runId) {
         alert('运行记录不存在');

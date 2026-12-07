@@ -643,3 +643,84 @@ cron 到点 (jobId):
 | 启动注册时 cron 非法 | 记 error 日志，跳过该 Job（Daemon 不因单个 Job 崩溃） |
 | 到点时 needsUpdate=true | 跳过 + warning 日志 |
 | 注册 / 取消注册失败 | 记 error 日志，重试下一轮扫描（下次 Job 变更或重启时重建） |
+
+---
+
+## 补充（2026-12-07）
+
+### 3.4.13 [新增] Job 列表改为轻型查询并补 targetName
+
+> 本节替代 3.4.1 的列表响应口径；3.4.1 原文保留作历史记录。详情接口 3.4.2 不变。
+
+**功能说明**：`GET /api/jobs` 只支撑 Job 管理列表的展示、搜索、筛选与分页；不返回 `inputs`。展开详情、编辑、复制、运行确认时按 `jobId` 请求 `GET /api/jobs/{jobId}` 取完整配置。
+
+**列表项字段**：
+
+| 字段 | 类型 | 说明 |
+|-|-|-|
+| `jobId` | string | 32 位 UUID |
+| `name` | string | Job 名称 |
+| `description` | string \| null | 描述 |
+| `kind` | string | 恒为 `persistent` |
+| `version` | integer | 当前版本 |
+| `target` | object | 目标 id / 版本，结构不变 |
+| `targetName` | string | 目标名称，后端 join 生成 |
+| `workspace` | string | 工作区 |
+| `trigger` | object | 触发配置 |
+| `concurrency` | string | 并发策略 |
+| `enabled` | boolean | 是否启用 |
+| `needsUpdate` | boolean | 是否需要更新 |
+| `lastRun` | object \| null | 最近一次执行摘要，固定 5 字段 |
+| `createdAtMs` | string | 毫秒时间戳 |
+| `updatedAtMs` | string | 毫秒时间戳 |
+
+**列表不返回**：`inputs`。
+
+**`targetName` 口径**：
+
+- `target.kind=op`：按 `target.opId` 查 `ops.name`。
+- `target.kind=workflow`：按 `target.workflowId` 查 `workflows.name`。
+- 目标不存在：返回 `"(已删除)"`。
+- 详情接口也返回同一 `targetName` 计算字段。
+
+**`needsUpdate` 轻量计算**：
+
+- OP 目标：只查 `ops.version` 与 `target.opVersion` 比较；OP 不存在 → `true`。
+- Workflow 目标：只查 `workflows.version` 与 `target.workflowVersion` 比较；再判断该 Workflow 是否存在 OP 节点缺失/版本不一致。
+- 不调用 `wf_by_id` 构造完整节点，不加载 Workflow 的 `edges` / `inputs` / `outputs`。
+
+**约束**：
+
+- Repository 使用独立轻型列表函数；`list_jobs` 完整查询保留给内部引用检查等场景。
+- `lastRun` 摘要字段集仍固定为 `runId / status / startedAtMs / finishedAtMs / durationMs`。
+- 前端初始化只调用一次 `GET /api/jobs`；`targetName` 直接取后端字段，不再依赖本地 OP / Workflow 缓存。
+- 编辑、复制、运行确认先取详情；选择 OP / Workflow 带出入参时再取所选对象详情。
+
+**验收**：
+
+1. 列表项不含 `inputs`。
+2. `targetName` 正确；目标删除时显示 `(已删除)`。
+3. `needsUpdate` 与旧逻辑结果一致，且不加载完整 Workflow。
+4. 详情接口字段不变，编辑表单能完整回填 `inputs / target / trigger`。
+
+### 3.4.14 [新增] Job.target 作为引用完整性来源
+
+> 本节补充 3.4.13 的“列表轻型查询”说明；Job 的删除逻辑本身不变。
+
+- `Job.target` 是 JSON 逻辑引用，不建数据库外键；OP / Workflow 删除前必须读取并解析该字段。
+- Repository 统一提供 `jobs_referencing(kind, id)`：
+  - `kind=op` 匹配 `target.opId`；
+  - `kind=workflow` 匹配 `target.workflowId`；
+  - 返回引用该对象的 Job 名称，按名称排序，供 409 消息直接消费。
+- `list_jobs` 不再作为删除前引用检查的默认入口；避免为一次检查构造每个 Job 的 `targetName`、`needsUpdate` 等派生字段。
+- 修改 Job.target 解除引用后，被引用的 OP / Workflow 才可删除；删除 Job 本身不影响 OP / Workflow。
+- 引用查询失败按 500 处理，不得降级为“无引用”。
+
+### 3.4.15 [新增] enabled 字段与手动 Job 的展示口径
+
+> 本节只说明前后端字段语义，不改变 `jobs.enabled` 存储与接口结构。
+
+- `jobs.enabled` 仅对 `trigger.kind=schedule` 的定时 Job 有业务意义；调度器只消费定时 Job 的启用状态。
+- `trigger.kind=manual` 的手动 Job 没有启用/停用概念：接口仍返回 `enabled` 以保持兼容，管理页显示灰色 `—`，不提供启用/停用按钮。
+- 手动 Job 编辑保存时统一提交 `enabled=true`；新建默认 `true`，避免定时 Job 改为手动后残留已禁用状态。接口契约不变。
+- 定时 Job 的列表与详情继续展示 `✅ 启用` / `⏸ 禁用`，并保留启用/禁用操作。

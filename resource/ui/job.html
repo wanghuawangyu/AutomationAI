@@ -1,10 +1,11 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Job 管理 · AI 自动化</title>
 <script src="api.js"></script>
+<link rel="stylesheet" href="sidebar.css" />
 <script src="history-tabs.js"></script>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
@@ -20,24 +21,6 @@
   }
   body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
   .app{display:flex;min-height:100vh}
-
-  /* ---------- 左侧固定菜单栏 ---------- */
-  .sidebar{width:224px;flex:0 0 224px;background:var(--sidebar);color:#c8cedb;display:flex;flex-direction:column;position:sticky;top:0;height:100vh;border-right:1px solid #0f131b}
-  .brand{display:flex;align-items:center;gap:10px;padding:20px 18px 18px;border-bottom:1px solid rgba(255,255,255,.06)}
-  .brand-mark{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,#4b7dff,#7a4bff);display:flex;align-items:center;justify-content:center;font-size:17px;flex:0 0 34px}
-  .brand-name{color:#fff;font-size:15px;font-weight:600;letter-spacing:.3px}
-  .brand-desc{font-size:11px;color:#7d8598;margin-top:1px}
-  .menu{padding:12px 10px;display:flex;flex-direction:column;gap:2px;flex:1}
-  .menu-item{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:0;border-radius:8px;background:transparent;color:#b9c0ce;font-size:13.5px;font-family:inherit;text-align:left;cursor:pointer;text-decoration:none;transition:background .15s,color .15s}
-  .menu-item:hover{background:var(--sidebar-hover);color:#e8ecf4}
-  .menu-item.active{background:linear-gradient(90deg,rgba(75,125,255,.22),rgba(75,125,255,.08));color:#fff;font-weight:600;box-shadow:inset 2px 0 0 #4b7dff}
-  .mi-icon{font-size:15px;width:18px;text-align:center}
-  .star{margin-left:auto;color:#ffcb45;font-size:12px}
-  .sidebar-foot{padding:12px 12px 14px;font-size:11px;color:#5f6779;border-top:1px solid rgba(255,255,255,.06)}
-  .foot-settings{display:flex;align-items:center;gap:9px;width:100%;padding:8px 12px;margin-bottom:8px;border:0;border-radius:8px;background:transparent;color:#b9c0ce;font-size:13px;font-family:inherit;text-align:left;cursor:pointer;text-decoration:none;transition:background .15s,color .15s}
-  .foot-settings:hover{background:var(--sidebar-hover);color:#e8ecf4}
-  .foot-settings.active{background:linear-gradient(90deg,rgba(75,125,255,.22),rgba(75,125,255,.08));color:#fff;font-weight:600;box-shadow:inset 2px 0 0 #4b7dff}
-  .foot-hint{padding:0 4px;color:#5f6779}
 
   /* ---------- 右侧内容区 ---------- */
   .content{flex:1;min-width:0;padding:22px 26px 40px}
@@ -198,26 +181,8 @@
 <div class="app">
 
   <!-- ==================== 左侧固定菜单栏 ==================== -->
-  <aside class="sidebar">
-    <div class="brand">
-      <div class="brand-mark">⚡</div>
-      <div>
-        <div class="brand-name">AI 自动化</div>
-        <div class="brand-desc">CLI 工作流编排器</div>
-      </div>
-    </div>
-    <nav class="menu">
-      <a class="menu-item" href="client.html"><span class="mi-icon">🧩</span>Client 管理</a>
-      <a class="menu-item" href="op.html"><span class="mi-icon">📦</span>OP 管理</a>
-      <a class="menu-item" href="workflow.html"><span class="mi-icon">📋</span>Workflow 管理</a>
-      <a class="menu-item active" href="job.html"><span class="mi-icon">⏰</span>Job 管理</a>
-      <a class="menu-item" href="index.html"><span class="mi-icon">📜</span>运行历史<span class="star">★</span></a>
-    </nav>
-    <div class="sidebar-foot">
-      <a class="foot-settings" href="settings.html"><span class="mi-icon">⚙️</span>设置</a>
-      <div class="foot-hint">执行点只有 Job · 后台运行</div>
-    </div>
-  </aside>
+  <aside id="app-sidebar" class="sidebar" data-page="job"></aside>
+  <script src="sidebar.js"></script>
 
   <!-- ==================== 右侧内容区 ==================== -->
   <main class="content">
@@ -562,11 +527,10 @@
 
   /* M8：工作区选择器 = 手工输入 + [最近使用▾]（GET /api/workspaces 回填；proposal-01 §19.6） */
   function loadRecentWorkspaces() {
-    mockFetch('/api/workspaces').then(function (res) {
-      var items = (res && res.items) || [];
+    return ensureWorkspaces().then(function (items) {
       var sel = document.getElementById('jobWorkspaceRecent');
       if (!sel) return;
-      sel.innerHTML = '<option value="">最近使用 ▾</option>' + items.map(function (w) {
+      sel.innerHTML = '<option value="">最近使用 ▾</option>' + (items || []).map(function (w) {
         return '<option value="' + escText(w) + '">' + escText(w) + '</option>';
       }).join('');
     });
@@ -617,9 +581,12 @@
       '<tbody>';
 
     pageData.forEach(function(j) {
-      var enabledBadge = j.enabled
-        ? '<span class="badge badge-success">✅ 启用</span>'
-        : '<span class="badge badge-off">⏸ 已禁用</span>';
+      var isCron = !!(j.trigger && j.trigger.kind === 'schedule');
+      var enabledBadge = !isCron
+        ? '<span style="color:var(--text-dim)" title="手动任务无启用/停用概念">—</span>'
+        : j.enabled
+          ? '<span class="badge badge-success">✅ 启用</span>'
+          : '<span class="badge badge-off">⏸ 已禁用</span>';
       var warnTag = j.needsUpdate ? ' <span class="tag tag-warn">⚠ 需要更新</span>' : '';
       // S3：trigger / target 为 null 时列表渲染必须容错（crud-04 3.4.3 已在接口侧拦截，前端不再抛 TypeError）
       var cronText = (j.trigger && j.trigger.kind === 'schedule') ? 'Cron: ' + (j.trigger.cron || '') : '手动';
@@ -642,9 +609,11 @@
       var runBtn = j.needsUpdate
         ? '<button class="btn btn-sm" disabled title="需要更新后才能运行">运行</button>'
         : '<button class="btn btn-sm btn-ghost-primary" data-action="run" data-name="' + escText(j.name) + '" data-target-type="' + escText(targetType) + '" data-target-name="' + escText(targetName) + '" data-target-version="v' + escText(targetVersion) + '">运行</button>';   // R6-S1：data-* 传参
-      var toggleBtn = j.enabled
-        ? '<button class="btn btn-sm" data-action="toggle-job" data-name="' + escText(j.name) + '">禁用</button>'
-        : '<button class="btn btn-sm" data-action="toggle-job" data-name="' + escText(j.name) + '">启用</button>';
+      var toggleBtn = isCron
+        ? (j.enabled
+          ? '<button class="btn btn-sm" data-action="toggle-job" data-name="' + escText(j.name) + '">禁用</button>'
+          : '<button class="btn btn-sm" data-action="toggle-job" data-name="' + escText(j.name) + '">启用</button>')
+        : '';
       html += '<tr style="border-bottom:1px solid var(--border)">' +
         '<td style="padding:10px 8px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" data-action="toggle-detail" data-name="' + escText(j.name) + '" data-version="v' + escText(j.version) + '" data-target-kind="' + escText(j.target ? j.target.kind : '') + '">' +
           '<span class="expand-arrow">▶</span> <span style="font-weight:500">' + escText(j.name) + '</span> <span class="tag tag-ver">v' + escText(j.version) + '</span>' + warnTag +
@@ -683,8 +652,10 @@
   function refreshJobList() {
     mockFetch('/api/jobs').then(function (res) { fetchedJobs = listItems(res); applyJobFilters(); });
   }
-  refreshJobList();
-  loadRecentWorkspaces();
+  function initJobList() {
+    ensureJobs().then(function (res) { fetchedJobs = listItems(res || JOBS); applyJobFilters(); });
+  }
+  initJobList();
 
   /* R6-S1：列表行一律用 data-* 传参 + 事件委托（name 允许任意 UTF-8 字符，不得拼进 onclick） */
   document.getElementById('jobList').addEventListener('click', function (e) {
@@ -718,7 +689,29 @@
     });
     if (!isOpen && detailRow) {
       var panel = detailRow.querySelector('.detail-panel');
-      if (!panel.dataset.loaded) {
+      panel.style.display = 'block';
+      detailRow.style.display = 'table-row';
+      el.querySelector('.expand-arrow').textContent = '▼';
+
+      if (panel.dataset.loaded) {
+        if (panel._historyTabs) panel._historyTabs.showDetail();
+        return;
+      }
+      if (panel.dataset.loading) return;
+
+      var summary = JOB_BY_NAME[name];
+      if (!summary) {
+        panel.innerHTML = '<div class="dt-empty">Job 不存在或已删除</div>';
+        return;
+      }
+      panel.dataset.loading = '1';
+      panel.innerHTML = '<div style="padding:8px 0;color:var(--text-3)">正在加载 Job 详情…</div>';
+      Promise.all([ensureJobDetail(summary.jobId), ensureClients()]).then(function(results) {
+        delete panel.dataset.loading;
+        if (!results[0] || results[0].error) {
+          panel.innerHTML = '<div style="color:var(--failed)">' + escText(errorText(results[0]) || '加载 Job 详情失败') + '</div>';
+          return;
+        }
         var job = JOB_BY_NAME[name];
         var ctrl = HistoryTabs.mount(panel, {
           detailHtml: buildDetailTable(name, version, type),
@@ -741,12 +734,10 @@
         });
         panel._historyTabs = ctrl;
         panel.dataset.loaded = '1';
-      } else if (panel._historyTabs) {
-        panel._historyTabs.showDetail();
-      }
-      panel.style.display = 'block';
-      detailRow.style.display = 'table-row';
-      el.querySelector('.expand-arrow').textContent = '▼';
+      }, function() {
+        delete panel.dataset.loading;
+        panel.innerHTML = '<div style="color:var(--failed)">加载 Job 详情失败</div>';
+      });
     }
   }
 
@@ -756,19 +747,23 @@
     var t = job.target;
     if (!t) return '<table class="detail-table"><tr><td class="dt-k">目标</td><td class="dt-v">未配置</td></tr></table>';   // S3：target 缺失时容错
     var targetText = t.kind === 'op'
-      ? 'OP ' + escText(OP_BY_ID[t.opId] ? OP_BY_ID[t.opId].name : '(已删除)') + ' v' + escText(t.opVersion)
-      : 'Workflow ' + escText(WORKFLOW_BY_ID[t.workflowId] ? WORKFLOW_BY_ID[t.workflowId].name : '(已删除)') + ' v' + escText(t.workflowVersion);
+      ? 'OP ' + escText(job.targetName || (OP_BY_ID[t.opId] ? OP_BY_ID[t.opId].name : '(已删除)')) + ' v' + escText(t.opVersion)
+      : 'Workflow ' + escText(job.targetName || (WORKFLOW_BY_ID[t.workflowId] ? WORKFLOW_BY_ID[t.workflowId].name : '(已删除)')) + ' v' + escText(t.workflowVersion);
     var clientName = (t.kind === 'op' && t.clientId)
       ? escText(CLIENT_BY_ID[t.clientId] ? CLIENT_BY_ID[t.clientId].name : '(已删除)')
       : null;
     var cronText = (job.trigger && job.trigger.kind === 'schedule') ? 'Cron: ' + (job.trigger.cron || '') : '手动触发';
+    var isCron = !!(job.trigger && job.trigger.kind === 'schedule');
+    var enabledText = isCron
+      ? (job.enabled ? '✅ 启用' : '⏸ 禁用')
+      : '<span style="color:var(--text-dim)" title="手动任务无启用/停用概念">—</span>';
     var note = job.needsUpdate ? '需要更新' : '';
     var params = job.inputs || {};
 
     var html = '<table class="detail-table">';
     html += '<tr>' +
       '<td class="dt-k">类型</td><td class="dt-v">' + (t.kind === 'op' ? 'OP' : 'Workflow') + '</td>' +
-      '<td class="dt-k">状态</td><td class="dt-v">' + (job.enabled ? '✅ 启用' : '⏸ 禁用') + '</td>' +
+      '<td class="dt-k">状态</td><td class="dt-v">' + enabledText + '</td>' +
       '<td class="dt-k">备注</td><td class="dt-v">' + (note || '-') + '</td>' +
       '</tr>';
     html += '<tr><td class="dt-k">目标</td><td class="dt-v mono" colspan="5">' + escText(targetText) + '</td></tr>';
@@ -808,10 +803,10 @@
     openEditor(name + '_copy', (job.target && job.target.kind) || 'workflow', name);
   }
 
-  /* 启用 / 禁用：POST /api/jobs/{jobId}/enable|disable（仅停/开定时，不影响手动运行） */
+  /* 启用 / 禁用：仅对定时（Cron）Job 生效；手动 Job 无启停概念，不展示按钮 */
   function toggleJob(name) {
     var job = JOB_BY_NAME[name];
-    if (!job) return;
+    if (!job || !job.trigger || job.trigger.kind !== 'schedule') return;
     var action = job.enabled ? 'disable' : 'enable';
     mockFetch('/api/jobs/' + job.jobId + '/' + action, { method: 'POST' }).then(function () { refreshJobList(); });
   }
@@ -832,6 +827,22 @@
      - name 为已有 Job 名 → 编辑（editingJobId 非空 → PUT）
      - copyFromName 非空 → 复制（以该 Job 配置回填，name 为新名，editingJobId 保持空 → POST 新建） */
   function openEditor(name, targetKind, copyFromName) {
+    var sourceName = copyFromName || name;
+    var source = sourceName ? JOB_BY_NAME[sourceName] : null;
+    if (sourceName && !source) { alert('Job 不存在或已删除'); return; }
+    var load = source ? ensureJobDetail(source.jobId) : Promise.resolve(null);
+    Promise.all([load, ensureOps(), ensureClients(), ensureWorkflows(), ensureWorkspaces()]).then(function(results) {
+      if (source && (!results[0] || results[0].error)) {
+        alert(errorText(results[0]) || '加载 Job 详情失败');
+        return;
+      }
+      initSelects();
+      loadRecentWorkspaces();
+      openEditorWithData(name, targetKind, copyFromName);
+    }, function() { alert('加载编辑器所需数据失败'); });
+  }
+
+  function openEditorWithData(name, targetKind, copyFromName) {
     var copySrc = copyFromName ? (JOB_BY_NAME[copyFromName] || null) : null;
     var jobDef = copySrc || (name ? JOB_BY_NAME[name] : null);   // 编辑 / 复制时按 mock（API 结构）回填，不硬编码
     var isNew = !jobDef;   // 无任何配置来源 = 全新（复制有来源，但仍是新建：走 POST）
@@ -912,7 +923,7 @@
     document.getElementById('cronRow').style.display = (kind === 'schedule') ? 'flex' : 'none';
   }
 
-  /* 下拉选项统一由 mock 数据（API 结构）生成：value = id，label = name */
+  /* 下拉选项统一由 API 列表摘要生成：value = id，label = name；进入编辑器时加载并初始化 */
   function initSelects() {
     document.getElementById('opSelect').innerHTML = '<option value="">— 请选择 OP —</option>' +
       OPS.map(function (o) { return '<option value="' + escText(o.opId) + '">' + escText(o.name) + '</option>'; }).join('');
@@ -921,12 +932,6 @@
     document.getElementById('wfSelect').innerHTML = '<option value="">— 请选择 Workflow —</option>' +
       WORKFLOWS.map(function (w) { return '<option value="' + escText(w.workflowId) + '">' + escText(w.name) + '</option>'; }).join('');
   }
-  initSelects();
-  // api.js 预热为异步：数据到位后重建下拉（避免 OP/Client 列表为空）
-  (function __waitForPreheat() {
-    if ((OPS && OPS.length) || (CLIENTS && CLIENTS.length)) { initSelects(); return; }
-    setTimeout(__waitForPreheat, 100);
-  })();
 
   /* 选择 OP 后带出参数（opSelect.value = opId；参数名取自 OP 定义） */
   function onOpSelected() {
@@ -935,11 +940,15 @@
     renderInitialInputs((op.inputs || []).map(function (i) { return i.name; }));
   }
 
-  /* 选择 Workflow 后带出参数（wfSelect.value = workflowId；参数名取自 Workflow.inputs） */
+  /* 选择 Workflow 后带出参数（wfSelect.value = workflowId；参数名取自 Workflow 详情） */
   function onWfSelected() {
-    var wf = WORKFLOW_BY_ID[document.getElementById('wfSelect').value];
+    var id = document.getElementById('wfSelect').value;
+    var wf = WORKFLOW_BY_ID[id];
     if (!wf) { renderInitialInputs([]); return; }
-    renderInitialInputs((wf.inputs || []).map(function (i) { return i.name; }));
+    ensureWorkflowDetail(id).then(function(full) {
+      if (!full || full.error) { renderInitialInputs([]); return; }
+      renderInitialInputs((full.inputs || []).map(function (i) { return i.name; }));
+    }, function() { renderInitialInputs([]); });
   }
 
   /* 渲染初始入参：name 只读，value 由用户填写 */
@@ -970,6 +979,15 @@
 
   /* ==================== 手动运行 ==================== */
   function openRun(name, type, target, version, trigger) {
+    var summary = JOB_BY_NAME[name];
+    if (!summary) { alert('Job 不存在或已删除'); return; }
+    ensureJobDetail(summary.jobId).then(function(job) {
+      if (!job || job.error) { alert(errorText(job) || '加载 Job 详情失败'); return; }
+      openRunWithData(name, type, target, version, trigger);
+    }, function() { alert('加载 Job 详情失败'); });
+  }
+
+  function openRunWithData(name, type, target, version, trigger) {
     // M9：运行确认弹窗展示**已配置的参数**（proposal-01 §19.4）：工作区与初始入参取自 Job 配置
     var job = JOB_BY_NAME[name];
     document.getElementById('runJobName').textContent = name;
@@ -1099,7 +1117,7 @@
       // M10：定时触发时以 cron 行的「启用」勾选框（#cronEnabled）为准（enabled 默认 true；manual Job 恒视为 true）
       enabled: (trigEl && trigEl.value === 'schedule')
         ? document.getElementById('cronEnabled').checked
-        : (editingJobId && JOB_BY_ID[editingJobId] ? !!JOB_BY_ID[editingJobId].enabled : true)
+        : true
     };
   }
 

@@ -3097,3 +3097,121 @@ Client ←（执行时下拉选择）← OP ← Workflow（含入参 / 出参 + 
 - **Workflow 管理**：定义"按什么顺序做，节点如何重试，用哪个 Client"，左侧 OP 库 + 中间画布（含 Start / End）+ 右侧节点详情（常驻）。
 - **Job 管理**：定义"什么时候做、在哪做"，展示最近执行结果。
 - **运行历史**（首页）：记录"做过什么、结果如何、用的哪个版本"，支持从失败 OP 重试。
+
+---
+
+## 补充（2026-12-07）
+
+> 本节为增量补充，原文保留。涉及与原 §19.7「详情数据来自列表接口、无需新增 API」冲突之处，以本节为准；原表述仅作历史记录。
+
+### 21.1 [新增] 共享侧边栏组件
+
+- 6 个页面（`client.html` / `op.html` / `workflow.html` / `job.html` / `index.html` / `settings.html`）不再各自维护侧边栏 HTML 与样式。
+- 新增共享文件：
+  - `resource/ui/sidebar.css`：侧边栏全部样式。
+  - `resource/ui/sidebar.js`：菜单配置、HTML 注入、active 状态。
+- 页面只保留挂载点，例如 `<div id="app-sidebar" data-page="client"></div>`；`sidebar.js` 在挂载点之后同步执行。
+- `data-page` 与 active 映射：
+
+| 页面 | `data-page` | active 项 |
+|-|-|-|
+| `client.html` | `client` | Client 管理 |
+| `op.html` | `op` | OP 管理 |
+| `workflow.html` | `workflow` | Workflow 管理 |
+| `job.html` | `job` | Job 管理 |
+| `index.html` | `runs` | 运行历史 |
+| `settings.html` | `settings` | 左下角设置 |
+
+- 菜单项、图标、文案、顺序、尺寸、运行历史 `★`、左下角设置入口均保持不变。
+- 不引入构建步骤，不改变静态资源交付形态。
+
+### 21.2 [新增] 页面加载契约
+
+- 删除 `api.js` 的全局预热。页面加载不得再统一请求 `settings / clients / ops / workflows / jobs / runs`。
+- 每个管理页进入时只加载渲染列表所必需的接口：
+
+| 页面 | 页面初始化只请求 |
+|-|-|
+| Client 管理 | `GET /api/clients` |
+| OP 管理 | `GET /api/ops` |
+| Workflow 管理 | `GET /api/workflows` |
+| Job 管理 | `GET /api/jobs` |
+| 运行历史 | 保持现有页面自身所需请求 |
+| 设置 | 保持现有页面自身所需请求 |
+
+- 同一列表接口在一次页面加载中不得重复请求。
+- `GET /api/workspaces` 不再随 OP / Workflow / Job 页面初始化加载，改为打开需要工作区下拉的编辑器 / 执行对话框时加载。
+- 跨实体引用数据（OP / Client / Workflow）只在需要时加载，不进入管理列表首屏。
+
+### 21.3 [新增] 列表轻量、详情全量
+
+- 四个管理列表仍采用行内展开，不跳转新页面。
+- OP / Workflow / Job 三个管理界面按以下口径：
+  - 列表接口只返回列表展示与筛选所需字段。
+  - 单对象详情接口返回完整定义。
+  - 展开详情、编辑、执行、复制等操作按对象维度请求详情。
+  - OP 列表保留 `inputs / outputs` 轻量元数据，供 Workflow OP 库、节点绑定和 Job 入参渲染使用；不含 `content` 正文与 `workspace`。
+- Client 列表接口本次不拆分，继续返回完整对象；只修正页面加载次数。
+- 列表与详情字段边界以后端 crud 文档补充节为准。
+
+### 21.4 [新增] 按需加载时机
+
+| 页面 | 操作 | 按需请求 |
+|-|-|-|
+| OP | 展开详情 | `GET /api/ops/{opId}` |
+| OP | 编辑 / 复制 | `GET /api/ops/{opId}` |
+| OP | 执行 | `GET /api/ops/{opId}` + `GET /api/clients` + `GET /api/workspaces` |
+| OP | 打开导入弹窗 | `GET /api/settings`（仅取 `__meta`） |
+| Workflow | 展开只读画布 | `GET /api/workflows/{workflowId}` + `GET /api/ops` + `GET /api/clients` |
+| Workflow | 编辑 / 复制 | `GET /api/workflows/{workflowId}` + `GET /api/ops` + `GET /api/clients` |
+| Job | 展开详情 | `GET /api/jobs/{jobId}` + `GET /api/clients` |
+| Job | 编辑 / 复制 | `GET /api/jobs/{jobId}` + `GET /api/ops` + `GET /api/clients` + `GET /api/workflows` + `GET /api/workspaces` |
+| Job | 运行确认 | `GET /api/jobs/{jobId}` |
+| Job | 选择 OP 带出入参 | OP 出入参已随 `GET /api/ops` 列表返回，无需再取详情 |
+| Job | 选择 Workflow 带入参 | `GET /api/workflows/{workflowId}` |
+
+- 按需加载需做并发去重：同一资源在数据未返回前不重复发请求。
+- 加载期间入口应防止重复点击；数据未就绪不得切换到空表单。
+
+### 21.5 [新增] 验收口径
+
+1. Client / OP / Workflow / Job 页面初始化分别只出现一次 `clients / ops / workflows / jobs` 请求。
+2. 管理页不再自动请求与当前列表无关的 `settings / clients / ops / workflows / jobs / runs`。
+3. 6 个页面侧边栏结构与样式一致，active 正确；设置页仅设置入口高亮。
+4. OP 展开详情能看到正文、入参、出参、工作区；编辑、执行、复制正常。
+5. Workflow 列表节点数、入参/出参数正确；展开画布、编辑、复制正常。
+6. Job 列表目标名称、最近运行结果正确；展开详情、编辑、复制、手动运行正常。
+7. 目标已删除时 Job 列表目标名称统一显示 `(已删除)`。
+8. 现有功能入口、菜单、画布尺寸不倒退；600px 编辑容器改动不扩散到其它页面。
+
+### 21.6 [新增] 本次不涉及
+
+- 不改运行历史、配置管理接口。
+- 不改 Client 列表/详情接口口径。
+- 不新增接口路径，不改数据库表结构。
+- 不重构执行器、调度器、画布渲染。
+- 不新建 `design.md`。
+
+### 21.7 [新增] Job 启用列仅对定时任务生效
+
+> 补充 Job 管理页“是否启用”列与详情状态展示。手动 Job 没有启用/停用概念，`enabled` 字段仅为接口兼容保留。
+
+- 列表“是否启用”列：
+  - `trigger.kind=schedule`：显示 `✅ 启用` / `⏸ 已禁用`，操作列显示对应“禁用” / “启用”按钮。
+  - `trigger.kind=manual`：显示灰色 `—`，操作列不显示启用/停用按钮。
+- 详情面板“状态”：
+  - 定时 Job：显示 `✅ 启用` / `⏸ 禁用`。
+  - 手动 Job：显示灰色 `—`，不展示启用/禁用状态。
+- 编辑表单：仅定时触发显示“启用”勾选框；手动触发不展示，保存时统一提交 `enabled=true`，避免从已禁用定时 Job 改为手动后残留 `false`。
+- 后端 `enabled` 字段、接口结构、调度器过滤逻辑均不变；本次只改展示与入口。
+
+**验收**：
+
+1. 手动 Job 行显示 `—`，且没有启用/禁用按钮。
+2. 定时 Job 行仍可启用/禁用，状态与操作按钮同步。
+3. 手动 Job 详情状态为 `—`；定时 Job 详情状态正确。
+4. 新建/编辑/复制/导入手动 Job 不因隐藏启停入口而改变保存结果。
+
+## 待确认（2026-12-07）
+
+- 无。阶段二已确认 Client 仅修加载次数；阶段三已确认文档落点与共享侧边栏方案。

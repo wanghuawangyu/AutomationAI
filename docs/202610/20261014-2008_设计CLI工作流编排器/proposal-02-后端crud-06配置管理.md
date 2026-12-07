@@ -372,3 +372,16 @@ WorkerPool **不设本地滞留队列**（废弃 `worker_queue_depth`）。**任
 | v2.1 | 路径拼接职责统一（一律后端拼接绝对路径下发，前端不拼）；可配置项/派生只读项来源说清；`job_queue_waiting_max` 上限放宽到 1000（默认 20，超出即拒新建，用户可调）；`history_max_age_days` 硬上限 180；`max_loop_multiplier` 合法取值 0 或 1..10000；`db_version` 界面不展示 |
 | v2.2 | **WorkerPool 定稿为 DB 排队**：入队（派发）总是成功、池满不报错（删除 Err(NoIdleWorker)）；等待中的 step 可直接 cancel、running 的不可 cancel；术语「入队/执行失败/DB 错误」分立 |
 | v2.3 | 前端原型（mock / index / workflow / job / client / op）严格对齐 API 结构；bindings 定稿结构化对象（outputName/inputName）、EdgeCondition 定稿字符串枚举；遣词修正：「与并发阈值无关」→「数值派生自同一配置、语义不同」 |
+
+---
+
+## 补充（2026-12-07）
+
+### 3.7 [新增] 本次不涉及
+
+- `GET /api/settings`、`PUT /api/settings`、`POST /api/settings/reset`、`GET /api/workspaces` 的路径、字段、`__meta` 结构均不变。
+- 本次只调整前端调用时机：
+  - 删除 `api.js` 全局预热，管理页不再默认请求 `GET /api/settings`。
+  - OP 导入弹窗需要 `op.op_import_max_bytes` 时，按需请求 `GET /api/settings` 并读取 `__meta`；元数据未就绪时由后端校验兜底。
+  - Workflow / Job 编辑器需要最近工作区时，按需请求 `GET /api/workspaces`。
+- 配置存储、写回、重启生效规则不变。

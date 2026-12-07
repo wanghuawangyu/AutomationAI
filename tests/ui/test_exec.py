@@ -85,6 +85,7 @@ def test_tc_x2_execute_op(page, server, ctx, ctype):
         op_name = {'bash': 'op_bash_clean', 'python': 'op_python_report', 'powershell': 'op_ps_restart'}[ctype]
     st, r = ctx.api('/api/ops')
     op = [o for o in r['items'] if o['name'] == op_name][0]
+    st, op_detail = ctx.api('/api/ops/' + op['opId'])
     other_type = 'bash' if ctype != 'bash' else 'prompt'
 
     # 1. UI 执行对话框 Client 下拉按类型过滤（11 个 OP 跨 2 页 → 先切 pageSize=50）
@@ -138,7 +139,7 @@ def test_tc_x2_execute_op(page, server, ctx, ctype):
     page.locator('#opBodyToggleIcon').click()
     wait_for(lambda: page.locator('#opBodyBlock').is_visible())
     detail = page.locator('#view-op-detail').inner_text()
-    assert op['content'] in detail                      # 正文快照
+    assert op_detail['content'] in detail                  # 正文快照
     assert page.locator('#opHistorySelect').count() == 1
     # 执行历史下拉：默认选最后一条
     sel_count = page.evaluate("document.getElementById('opHistorySelect').options.length")
@@ -194,8 +195,9 @@ def test_tc_x3_execute_workflow(page, server, ctx):
 
     # 5. needsUpdate → 409
     st, opid = None, [o for o in ctx.api('/api/ops')[1]['items'] if o['name'] == 'op_prompt_review'][0]
+    st, op_def = ctx.api('/api/ops/' + opid['opId'])
     ctx.api('/api/ops/%s' % opid['opId'], 'PUT',
-            {'op': {k: opid[k] for k in ('name', 'type', 'description', 'content', 'timeoutSeconds', 'inputs', 'outputs')},
+            {'op': {k: op_def[k] for k in ('name', 'type', 'description', 'content', 'timeoutSeconds', 'inputs', 'outputs')},
              'bumpVersion': True})
     st, r = ctx.api('/api/workflows/%s/execute' % wf['workflowId'], 'POST',
                     {'inputs': {}, 'workspace': '/path/to/workspace'})

@@ -1,6 +1,32 @@
 //! src/repo/workflow.rs 的单元测试。文档：src/tests/repo/UT-workflow.md
 use super::*;
+use crate::repo::DeleteError;
 use serde_json::json;
+
+const SCHEMA: &str = include_str!("../../../resource/schema.sql");
+
+fn mem_schema() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn
+}
+
+fn seed_wf(conn: &Connection) {
+    insert_workflow(
+        conn,
+        &json!({"name": "wf-a", "workspace": "", "inputs": [], "outputs": [], "edges": [], "nodes": []}),
+        "wid", 1, "1",
+    );
+}
+
+fn seed_job(conn: &Connection) {
+    crate::repo::insert_job(
+        conn,
+        &json!({"name": "job-ref", "target": {"kind": "workflow", "workflowId": "wid", "workflowVersion": 1},
+                "workspace": "/ws", "inputs": {}, "trigger": {"kind": "manual"}, "concurrency": "skip", "enabled": true}),
+        "jid", 1, "1",
+    );
+}
 
 /// insert_workflow 落库 workspace，正常路径
 #[test]
@@ -19,4 +45,33 @@ fn ut_001_insert_workflow_persists_workspace() {
         )
         .unwrap();
     assert_eq!(ws, "/wf-ws");
+}
+
+#[test]
+fn ut_002_delete_workflow_blocked_by_job_target() {
+    let conn = mem_schema();
+    seed_wf(&conn);
+    seed_job(&conn);
+    match delete_workflow(&conn, "wid") {
+        Err(DeleteError::Referenced(msg)) => assert!(msg.contains("Job「job-ref」"), "msg={msg}"),
+        other => panic!("expected referenced, got {other:?}"),
+    }
+    assert!(wf_by_id(&conn, "wid").is_some(), "被 Job 引用的 Workflow 必须保留");
+    let nodes: i64 = conn.query_row("SELECT COUNT(*) FROM workflow_nodes WHERE workflow_id='wid'", [], |r| r.get(0)).unwrap();
+    assert_eq!(nodes, 0);
+}
+
+#[test]
+fn ut_003_delete_workflow_allows_unreferenced_and_cascades_nodes() {
+    let conn = mem_schema();
+    insert_workflow(
+        &conn,
+        &json!({"name": "wf-a", "workspace": "", "inputs": [], "outputs": [], "edges": [],
+                "nodes": [{"workflowNodeId": "n1", "label": "op-a", "kind": "op", "opId": "oid", "opVersion": 1}]}),
+        "wid", 1, "1",
+    );
+    assert_eq!(delete_workflow(&conn, "wid"), Ok(()));
+    assert!(wf_by_id(&conn, "wid").is_none());
+    let nodes: i64 = conn.query_row("SELECT COUNT(*) FROM workflow_nodes WHERE workflow_id='wid'", [], |r| r.get(0)).unwrap();
+    assert_eq!(nodes, 0, "workflow_nodes 应随 Workflow 级联删除");
 }

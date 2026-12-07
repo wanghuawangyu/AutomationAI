@@ -1331,3 +1331,77 @@ impl WorkerHandle {
     pub fn is_finished(&self) -> bool;
 }
 ```
+
+---
+
+## 补充（2026-12-07）
+
+### 3.3.12 [新增] Workflow 列表改为轻型查询
+
+> 本节替代 3.3.1 的列表响应口径；3.3.1 原文保留作历史记录。详情接口 3.3.2 不变。
+
+**功能说明**：`GET /api/workflows` 只支撑 Workflow 管理列表的展示、搜索、状态筛选与分页；不返回 `nodes / edges / inputs / outputs / workspace`。展开只读画布、进入编辑器、复制时按 `workflowId` 请求 `GET /api/workflows/{workflowId}` 取完整定义。
+
+**列表项字段**：
+
+| 字段 | 类型 | 说明 |
+|-|-|-|
+| `workflowId` | string | 32 位 UUID |
+| `name` | string | Workflow 名称 |
+| `description` | string \| null | 描述 |
+| `version` | integer | 当前版本 |
+| `inputCount` | integer | 入参数量 |
+| `outputCount` | integer | 出参数量 |
+| `nodeCount` | integer | OP 节点数，不含 Start / End |
+| `needsUpdate` | boolean | 是否存在 OP 引用过期/缺失 |
+| `createdAtMs` | string | 毫秒时间戳 |
+| `updatedAtMs` | string | 毫秒时间戳 |
+
+**列表不返回**：`nodes`、`edges`、`inputs`、`outputs`、`workspace`。
+
+**`needsUpdate` 轻量计算**：
+
+- 只查 `workflow_nodes` 中 `kind='op'` 的 `op_id` / `op_version`，与 `ops` 左连判断：
+  - OP 不存在 → `true`。
+  - OP 版本不一致 → `true`。
+- 不构造完整节点对象，不解析 `bindings` / `retry`。
+- `nodeCount` 用 `COUNT(*)` 统计 `kind='op'`；`inputCount` / `outputCount` 用 `json_array_length` 或等价轻量方式统计。
+
+**约束**：
+
+- Repository 使用独立轻型查询，不得先 `wf_by_id` 全量加载再裁剪。
+- 详情接口仍返回完整 Workflow（含 `nodes` / `edges` / `inputs` / `outputs`）。
+- `GET /api/workflows/{workflowId}/outdated-nodes` 与 `needs-update` 接口保持不变。
+- 前端初始化只调用一次 `GET /api/workflows`；列表使用 `nodeCount / inputCount / outputCount / needsUpdate`，不读取 `nodes` / `inputs`。
+
+**验收**：
+
+1. 列表项不含 `nodes / edges / inputs / outputs / workspace`。
+2. 节点数只统计 OP 节点，不含 Start / End。
+3. 存在 OP 缺失或版本不一致时 `needsUpdate=true`。
+4. 详情接口字段不变，编辑器能完整加载节点、连线、入参、出参。
+
+### 3.3.13 [新增] 删除引用完整性加固
+
+> 本节补充 3.3.5；原文的 409 `WORKFLOW_REFERENCED` 口径不变，只加强实现位置与可消费信息。
+
+**触发条件**：任一 `jobs.target` 满足 `kind=workflow` 且 `workflowId` 等于待删除 `workflowId`。
+
+**行为**：
+
+- `DELETE /api/workflows/{workflowId}` → `409`，错误码 `WORKFLOW_REFERENCED`。
+- `message` 列出引用方 Job，并明确仅可修改，例如：`Workflow 正被 Job「job-a」引用，不能删除；请先解除引用，或仅修改 Workflow 定义`。
+- Workflow 记录与 Job 引用保持不变；不级联删除 Job。
+- 同一 Workflow 的 `PUT /api/workflows/{workflowId}` 正常通过；被引用不限制修改。
+- 无 Job 引用时允许删除，`workflow_nodes` 仍由外键 `ON DELETE CASCADE` 清理。
+
+**实现约束**：
+
+- 引用检查与 DELETE 位于 `repo::delete_workflow`，在同一数据库连接与互斥锁内完成。
+- Job 引用统一调用 `repo::jobs_referencing("workflow", workflowId)`；查询失败返回 500，不得放行。
+
+**验收**：
+
+1. 被 Job 引用时删除 409，消息含 Job 名称；Workflow 仍存在且可修改。
+2. 无 Job 引用时删除 200，节点随 Workflow 级联清理。
+3. 引用检查失败时不会误删。

@@ -149,6 +149,7 @@ def test_history_job_page(page, ctx, history_seed):
     assert '2026-12-05' in row.inner_text(), '最近运行时间应取 lastRun.startedAtMs'
     row.locator('[data-action="toggle-detail"]').click()
     wait_for(lambda: page.locator('.detail-panel').first.is_visible())
+    wait_for(lambda: page.locator('.detail-panel .ht-tab').count() == 2, desc='history tabs loaded')
     assert page.locator('.detail-panel .ht-tab').count() == 2
     assert page.locator('.detail-panel .ht-tab').first.inner_text() == '详情'
 
@@ -194,6 +195,7 @@ def test_history_workflow_and_op_page(page, ctx, history_seed):
     row = page.locator('#workflowList tbody tr', has_text='WF-A').first
     row.locator('[data-action="toggle-detail"]').click()
     wait_for(lambda: page.locator('.detail-panel').first.is_visible())
+    wait_for(lambda: page.locator('.detail-panel .ht-tab').count() == 2, desc='history tabs loaded')
     assert page.locator('.detail-panel .ht-tab').count() == 2
     page.locator('.detail-panel .ht-tab').nth(1).click()
     wait_for(lambda: page.locator('.detail-panel .ht-table tbody tr').count() == 5)
@@ -210,6 +212,7 @@ def test_history_workflow_and_op_page(page, ctx, history_seed):
     row = page.locator('#opList tbody tr', has_text='OP-A').first
     row.locator('[data-action="toggle-detail"]').click()
     wait_for(lambda: page.locator('.detail-panel').first.is_visible())
+    wait_for(lambda: page.locator('.detail-panel .ht-tab').count() == 2, desc='history tabs loaded')
     assert page.locator('.detail-panel .ht-tab').count() == 2
     page.locator('.detail-panel .ht-tab').nth(1).click()
     wait_for(lambda: page.locator('.detail-panel .ht-table tbody tr').count() == 5)

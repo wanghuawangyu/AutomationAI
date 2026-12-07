@@ -55,3 +55,19 @@ workflows / workflow_nodes 表：Workflow DAG 定义、节点映射、needsUpdat
 cargo test crate::repo::workflow::tests
 cargo test
 ```
+
+## 补充（2026-12-07）：删除引用完整性
+
+| 被测项 | 签名 | 用例 |
+|---|---|---|
+| `delete_workflow` | `fn(&Connection, id) -> Result<(), DeleteError>` | `ut_002` ~ `ut_003` |
+
+### ut_002_delete_workflow_blocked_by_job_target
+- 目标：Job.target(kind=workflow) 引用 Workflow 时拒绝删除
+- 期望：`DeleteError::Referenced`，消息含 Job 名称；Workflow 仍存在，节点未级联清理
+
+### ut_003_delete_workflow_allows_unreferenced_and_cascades_nodes
+- 目标：无引用时正常删除并级联清理节点
+- 期望：Workflow 与 `workflow_nodes` 均不存在
+
+运行：`cargo test delete_workflow`。

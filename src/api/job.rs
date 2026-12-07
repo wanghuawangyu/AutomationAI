@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub async fn jobs_list(State(app): State<std::sync::Arc<App>>) -> Resp {
-    let mut items = db(&app, |c| repo::list_jobs(c));
+    let mut items = db(&app, |c| repo::list_jobs_summary(c));
     for it in items.iter_mut() {
         it["lastRun"] = db(&app, |c| last_run_summary(c, it["jobId"].as_str().unwrap_or("")));
     }

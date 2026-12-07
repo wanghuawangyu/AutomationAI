@@ -11,11 +11,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub async fn workflows_list(State(app): State<std::sync::Arc<App>>) -> Resp {
-    let mut items = db(&app, |c| repo::list_workflows(c));
-    for it in items.iter_mut() {
-        it["nodeCount"] = json!(db(&app, |c| repo::node_count(c, it["workflowId"].as_str().unwrap_or(""))));
-    }
-    ok(list_json(items))
+    ok(list_json(db(&app, |c| repo::list_workflows_summary(c))))
 }
 
 pub async fn workflow_get(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
@@ -133,19 +129,10 @@ pub async fn workflow_put(State(app): State<std::sync::Arc<App>>, Path(id): Path
 }
 
 pub async fn workflow_delete(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
-    let res = db(&app, |c| {
-        if repo::wf_by_id(c, &id).is_none() { return Err("WORKFLOW_NOT_FOUND".to_string()); }
-        let jobs = repo::list_jobs(c);
-        if jobs.iter().any(|j| j["target"]["kind"].as_str() == Some("workflow") && j["target"]["workflowId"].as_str() == Some(id.as_str())) {
-            return Err("WORKFLOW_REFERENCED".to_string());
-        }
-        c.execute("DELETE FROM workflows WHERE workflow_id=?1", params![id]).unwrap();
-        Ok(())
-    });
-    match res {
-        Err(e) if e == "WORKFLOW_NOT_FOUND" => err(StatusCode::NOT_FOUND, "WORKFLOW_NOT_FOUND", "Workflow 不存在"),
-        Err(e) if e == "WORKFLOW_REFERENCED" => err(StatusCode::CONFLICT, "WORKFLOW_REFERENCED", "Workflow 正被 Job 引用，删除被拒绝"),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e),
+    match db(&app, |c| repo::delete_workflow(c, &id)) {
+        Err(repo::DeleteError::NotFound) => err(StatusCode::NOT_FOUND, "WORKFLOW_NOT_FOUND", "Workflow 不存在"),
+        Err(repo::DeleteError::Referenced(refs)) => err(StatusCode::CONFLICT, "WORKFLOW_REFERENCED", format!("Workflow 正被 {} 引用，不能删除；请先解除引用，或仅修改 Workflow 定义", refs)),
+        Err(repo::DeleteError::Db(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e),
         Ok(()) => ok(json!({"ok": true})),
     }
 }

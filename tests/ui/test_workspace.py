@@ -30,7 +30,9 @@ def test_ws1_op_workflow_crud_workspace_field(ctx):
                                           'timeoutSeconds': 30, 'inputs': [], 'outputs': []})
     assert st == 200 and op['workspace'] == '', (st, op)
     st, lst = ctx.api('/api/ops')
-    assert st == 200 and all('workspace' in o for o in lst['items']), lst
+    assert st == 200 and all('content' not in o for o in lst['items']), lst
+    st, got0 = ctx.api('/api/ops/%s' % op['opId'])
+    assert got0['workspace'] == ''
     # PUT 修改 workspace 生效
     op['workspace'] = '/op-ws'
     st, upd = ctx.api('/api/ops/%s' % op['opId'], 'PUT', {'op': op, 'bumpVersion': False})
@@ -48,7 +50,10 @@ def test_ws1_op_workflow_crud_workspace_field(ctx):
                                                  'inputs': [], 'outputs': [], 'nodes': ns, 'edges': edges})
     assert st == 200 and wf2['workspace'] == '', (st, wf2)
     st, lst = ctx.api('/api/workflows')
-    assert all('workspace' in w for w in lst['items'])
+    assert all('nodeCount' in w and 'nodes' not in w for w in lst['items'])
+    for w in lst['items']:
+        st, detail = ctx.api('/api/workflows/' + w['workflowId'])
+        assert 'workspace' in detail
 
 
 def test_ws2_op_execute_falls_back_to_definition(page, server, ctx):
@@ -158,6 +163,7 @@ def test_ws7_ui_op_editor_workspace_roundtrip(page, server, ctx):
     # 执行对话框预填定义值（可临时覆盖）
     page.locator('tbody tr', has_text='ws_ui_op').first.locator('button:has-text("执行")').click()
     wait_for(lambda: page.locator('#execClientSelect').count() > 0)
+    wait_for(lambda: page.input_value('#execWorkspace') == '/ui-ws2', desc='op exec workspace prefill')
     assert page.input_value('#execWorkspace') == '/ui-ws2'
 
 
@@ -175,4 +181,5 @@ def test_ws8_ui_workflow_execute_dialog_prefill(page, server, ctx):
     page.locator('tbody tr', has_text='ws_uiwf').first.locator('td[data-action="toggle-detail"]').click()   # 收起
     page.locator('tbody tr', has_text='ws_uiwf').first.locator('button:has-text("执行")').click()
     wait_for(lambda: page.locator('#execWorkspace').count() > 0)
+    wait_for(lambda: page.input_value('#execWorkspace') == '/uiwf-ws', desc='workflow exec workspace prefill')
     assert page.input_value('#execWorkspace') == '/uiwf-ws'

@@ -50,7 +50,9 @@ def test_tc_j1_job_lifecycle(page, server, ctx):
     wait_for(lambda: any(N in t for t in rows_text(page)), desc='job row')
     row = page.locator('tbody tr', has_text=N).first
     txt = row.inner_text()
-    assert '手动' in txt and '启用' in txt
+    assert '手动' in txt and '—' in txt
+    assert row.locator('button:has-text("启用")').count() == 0, '手动任务不应展示启用按钮'
+    assert row.locator('button:has-text("禁用")').count() == 0, '手动任务不应展示禁用按钮'
     assert 'op_prompt_review' not in txt, 'Target 列已移除，行内不应展示目标名称'
 
     # 2. 编辑回显一致性
@@ -115,8 +117,10 @@ def test_tc_j1_job_lifecycle(page, server, ctx):
     assert 'v1' in row.inner_text()
     row.locator('td').first.click()
     wait_for(lambda: page.locator('.detail-row:visible').count() == 1)
+    wait_for(lambda: 'op_prompt_review' in page.locator('.detail-row:visible').inner_text(), desc='job detail loaded')
     detail = page.locator('.detail-row:visible').inner_text()
     assert 'op_prompt_review' in detail and '手动' in detail and 'j1-code' in detail
+    assert '—' in detail and '✅ 启用' not in detail, '手动任务详情状态应为 —'
     row.locator('button:has-text("编辑")').click()
     wait_for(lambda: page.input_value('#jobName') == N)
     assert page.input_value('#jobWorkspace') == '/path/to/workspace'
@@ -172,6 +176,7 @@ def test_tc_j2_job_list(page, server, ctx):
     # 1~2 展开互斥
     page.locator('tbody tr', has_text='job_deploy_prod').first.locator('td').first.click()
     wait_for(lambda: page.locator('.detail-row:visible').count() == 1)
+    wait_for(lambda: 'op_prompt_review' in page.locator('.detail-row:visible').inner_text(), desc='job detail loaded')
     assert 'op_prompt_review' in page.locator('.detail-row:visible').inner_text()
     page.locator('tbody tr', has_text='job_build').first.locator('td').first.click()
     wait_for(lambda: page.locator('.detail-row:visible').count() == 1)

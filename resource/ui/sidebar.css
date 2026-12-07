@@ -1,0 +1,17 @@
+/* 共享左侧菜单栏样式（6 个页面统一引用） */
+.sidebar{width:224px;flex:0 0 224px;background:var(--sidebar);color:#c8cedb;display:flex;flex-direction:column;position:sticky;top:0;height:100vh;border-right:1px solid #0f131b}
+.brand{display:flex;align-items:center;gap:10px;padding:20px 18px 18px;border-bottom:1px solid rgba(255,255,255,.06)}
+.brand-mark{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,#4b7dff,#7a4bff);display:flex;align-items:center;justify-content:center;font-size:17px;flex:0 0 34px}
+.brand-name{color:#fff;font-size:15px;font-weight:600;letter-spacing:.3px}
+.brand-desc{font-size:11px;color:#7d8598;margin-top:1px}
+.menu{padding:12px 10px;display:flex;flex-direction:column;gap:2px;flex:1}
+.menu-item{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:0;border-radius:8px;background:transparent;color:#b9c0ce;font-size:13.5px;font-family:inherit;text-align:left;cursor:pointer;text-decoration:none;transition:background .15s,color .15s}
+.menu-item:hover{background:var(--sidebar-hover);color:#e8ecf4}
+.menu-item.active{background:linear-gradient(90deg,rgba(75,125,255,.22),rgba(75,125,255,.08));color:#fff;font-weight:600;box-shadow:inset 2px 0 0 #4b7dff}
+.mi-icon{font-size:15px;width:18px;text-align:center}
+.star{margin-left:auto;color:#ffcb45;font-size:12px}
+.sidebar-foot{padding:12px 12px 14px;font-size:11px;color:#5f6779;border-top:1px solid rgba(255,255,255,.06)}
+.foot-settings{display:flex;align-items:center;gap:9px;width:100%;padding:8px 12px;margin-bottom:8px;border:0;border-radius:8px;background:transparent;color:#b9c0ce;font-size:13px;font-family:inherit;text-align:left;cursor:pointer;text-decoration:none;transition:background .15s,color .15s}
+.foot-settings:hover{background:var(--sidebar-hover);color:#e8ecf4}
+.foot-settings.active{background:linear-gradient(90deg,rgba(75,125,255,.22),rgba(75,125,255,.08));color:#fff;font-weight:600;box-shadow:inset 2px 0 0 #4b7dff}
+.foot-hint{padding:0 4px;color:#5f6779}

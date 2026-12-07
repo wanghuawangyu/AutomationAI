@@ -142,6 +142,7 @@ def test_tc_o1_op_lifecycle(page, server, ctx, ctype):
     page.locator('tbody tr', has_text=spec['name']).filter(has_not_text='_copy').first \
         .locator('td').first.click()
     wait_for(lambda: page.locator('.detail-row:visible').count() == 1)
+    wait_for(lambda: spec['desc'] in page.locator('.detail-row:visible').inner_text(), desc='op detail loaded')
     detail = page.locator('.detail-row:visible').inner_text()
     assert spec['type'] in detail and spec['desc'] in detail and B['inputs'][0]['name'] in detail
     page.locator('tbody tr', has_text=spec['name']).filter(has_not_text='_copy').first \
@@ -167,6 +168,7 @@ def test_tc_o2_op_list(page, server, ctx):
     # 1~3 展开/折叠
     page.locator('tbody tr', has_text='op_bash_clean').first.locator('td').first.click()
     wait_for(lambda: page.locator('.detail-row:visible').count() == 1)
+    wait_for(lambda: '清理缓存' in page.locator('.detail-row:visible').inner_text(), desc='op detail loaded')
     assert '清理缓存' in page.locator('.detail-row:visible').inner_text()
     page.locator('tbody tr', has_text='op_bash_build').first.locator('td').first.click()
     wait_for(lambda: page.locator('.detail-row:visible').count() == 1)

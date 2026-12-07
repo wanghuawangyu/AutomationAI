@@ -1,0 +1,190 @@
+# 文档校验记录
+
+## 2026-12-07 增量补充：共享侧边栏、按页加载、列表/详情分层
+
+### 校验范围
+
+- `proposal-01-界面设计.md` §21 补充节、§19.7 历史口径
+- `proposal-02-后端设计.md` §3.7 补充节
+- `proposal-02-后端crud-01client管理.md` §3.1.9
+- `proposal-02-后端crud-02op管理.md` §3.2.9
+- `proposal-02-后端crud-03workflow管理.md` §3.3.12
+- `proposal-02-后端crud-04job管理.md` §3.4.13
+- `proposal-02-后端crud-05运行历史.md` §3.5.11
+- `proposal-02-后端crud-06配置管理.md` §3.7
+- `tasks.md` T11.1–T11.12
+
+### 五维结论
+
+| 维度 | 结论 | 说明 |
+|-|-|-|
+| 完整性 | 通过 | 侧边栏、页面加载、OP/Workflow/Job 列表轻量、详情全量、懒加载、验收、任务均有落点 |
+| 一致性 | 通过 | `proposal-01` 的交互口径与 `proposal-02`、crud-02/03/04 的字段口径一致；Client 不拆分在三处一致 |
+| 无矛盾 | 通过（有历史口径标注） | §19.7 原“详情来自列表、无需新增 API”仍在，但 §21 开头已明确“以本节为准，原文仅作历史记录” |
+| 无越界 | 通过 | 未改运行历史/配置接口，未改表结构，未新增接口路径，未改 Client 列表接口 |
+| 不倒退 | 通过 | T1–T10 既有任务未改；T11 全部为本次新增任务，状态为“待做” |
+
+### 逐项对照
+
+| 需求 | proposal 落点 | 设计/接口落点 | 任务落点 | 结论 |
+|-|-|-|-|-|
+| 侧边栏统一 | §21.1 | `proposal-02` §3.7（前端资源约束） | T11.1 | 完整 |
+| Client 页只加载一次 clients | §21.2 | crud-01 §3.1.9（接口不拆分） | T11.2、T11.6 | 完整 |
+| OP 页只加载一次 ops | §21.2、§21.4 | crud-02 §3.2.9 | T11.3、T11.7 | 完整 |
+| Workflow 页只加载一次 workflows | §21.2、§21.4 | crud-03 §3.3.12 | T11.4、T11.8 | 完整 |
+| Job 页只加载一次 jobs | §21.2、§21.4 | crud-04 §3.4.13 | T11.5、T11.9 | 完整 |
+| OP 列表轻量 / 详情全量 | §21.3 | crud-02 §3.2.9 | T11.3 | 完整 |
+| Workflow 列表轻量 / 详情全量 | §21.3 | crud-03 §3.3.12 | T11.4 | 完整 |
+| Job 列表轻量 / 详情全量 | §21.3 | crud-04 §3.4.13 | T11.5 | 完整 |
+| Job `targetName` 后端返回 | §21.5 | crud-04 §3.4.13 | T11.5 | 完整 |
+| `needsUpdate` 轻量化 | §21.5 | `proposal-02` §3.7、crud-03 §3.3.12、crud-04 §3.4.13 | T11.4、T11.5 | 完整 |
+| 运行历史整行点击 / Workflow 执行详情 OP 名称 | §21.4 | `index.html` `openRunById` / `openWfDetail` | T11.12 | 完整 |
+| 验收口径 | §21.5 | — | T11.10、T11.11 | 完整 |
+
+### 发现与修复
+
+1. **`proposal-02-后端crud-06配置管理.md` 补充节缺少接续编号。**
+   - 处理：改为 `### 3.7 [新增] 本次不涉及`，与文件内 3.1–3.6 连续。
+   - 复检：通过。
+
+2. **§19.7 旧口径与本次“按对象取详情”冲突。**
+   - 处理：保留原文，在 §21 开头显式标注“以本节为准，原文仅作历史记录”；未覆盖历史内容。
+   - 复检：通过。
+
+3. **Client 是否拆分存在范围歧义。**
+   - 处理：阶段二已确认“只修加载次数”；`proposal-01` §21.3、crud-01 §3.1.9、`proposal-02` §3.7 三处统一写明 Client 不拆分。
+   - 复检：通过。
+
+### 复检记录
+
+- 第 1 轮：发现 crud-06 补充节编号缺失 → 已修复。
+- 第 2 轮：复核 §21、§3.7、crud-01/02/03/04/05/06、tasks T11 的术语与字段名，未发现新矛盾。
+- 第 3 轮：复核“不越界”和“不倒退”，未发现运行历史/配置接口被改写，未发现既有任务被标为待做。
+
+### 结论
+
+- 阻断项：0。
+- 建议项：0（编号问题已在第 1 轮修复）。
+- 待确认项：0。
+- 本次文档增量可作为阶段六实现依据；`tasks.md` T11.1–T11.12 已具备可执行验收口径。
+
+## 2026-12-07 阶段六实现与阶段七代码审查
+
+### 实现落点
+
+| 模块 | 实现 | 结论 |
+|-|-|-|
+| 共享侧边栏 | 新增 `resource/ui/sidebar.css`、`sidebar.js`；6 页改为 `#app-sidebar[data-page]` 挂载点 | 完成 |
+| 全局预热 | `api.js` 删除 `__preheat()`；新增 `__listLoaded`、`__once`、`ensure*`、`ensure*Detail` | 完成 |
+| OP 列表 | `repo::list_ops_summary` 只投影列表字段；保留 `inputs/outputs`，不含 `content/workspace/interactive/createdAtMs` | 完成 |
+| Workflow 列表 | `repo::list_workflows_summary` 只投影计数与状态；`wf_needs_update_light` 只查版本/存在性 | 完成 |
+| Job 列表 | `repo::list_jobs_summary` 不投影 `inputs`；`job_target_name` 返回 `targetName`；`job_needs_update` 轻量查询 | 完成 |
+| OP/Workflow/Job 页 | 首屏只请求自身列表；详情、编辑、执行、复制按对象取详情 | 完成 |
+| 运行历史 | 保留页面自身请求；补充整行点击打开详情、Workflow 执行详情按需加载 OP 名称 | 完成（T11.12） |
+
+### 代码审查
+
+- 后端：轻型列表均为独立 repository 函数，没有“查全量再丢字段”；`needsUpdate` 不再构造完整 Workflow；删除的 `list_ops/list_workflows/node_count/wf_needs_update` 已无调用。
+- 前端：`ensure*` 使用 `__once` 并发去重；详情对象 upsert 后保留在缓存；`HistoryTabs.mount` 仍以真实 `.detail-panel` 为 host；Workflow/Job 编辑器打开前完成引用数据加载。
+- 无新增接口路径、无表结构变更、未改 Client 列表/详情口径、未扩散 600px 编辑容器改动。
+
+### 验证记录
+
+| 范围 | 命令 | 结果 |
+|-|-|-|
+| 后端编译 | `cargo check` | 通过；21 条为项目既有 warning，新增代码无新增 dead_code |
+| 后端测试构建 | `cargo build` | 通过 |
+| OP/Workflow/Job 页面 | `pytest tests/ui/test_op.py tests/ui/test_workflow.py tests/ui/test_job.py -q` | 14 passed |
+| Client/配置/错误/编码 | `pytest tests/ui/test_client.py tests/ui/test_client_binding.py tests/ui/test_config.py tests/ui/test_errors.py tests/ui/test_encoding.py -q` | 26 passed |
+| 历史/运行/工作区 | `pytest tests/ui/test_history.py tests/ui/test_runs.py tests/ui/test_workspace.py -q` | 23 passed |
+| 执行链路 | `pytest tests/ui/test_exec.py -q` | 12 passed |
+| 重跑/终止/重试 | `pytest tests/ui/test_x5.py -q` | 32 passed |
+| 新增增量用例 | `pytest tests/ui/test_lazy_loading.py -q` | 5 passed（侧边栏一致性、首屏请求次数、列表/详情字段、OP 懒加载、Job 编辑器引用加载） |
+| 前端语法 | `node --check`（`api.js`、`sidebar.js`、6 页内联脚本） | 通过 |
+
+合计：112 个 UI 用例通过（14 + 26 + 23 + 12 + 32 + 5）。
+
+### 本轮发现与修复
+
+1. **Workflow 编辑器缺少 Client 列表。** 节点详情面板的 Client 下拉为空；已在打开编辑器和行内详情时并行 `ensureClients()`。
+2. **运行历史行点击未打开详情。** 只有名称链接可导航；已将整行设为可点击，操作列阻止冒泡，并抽出 `openRunById` 供深链与行点击共用。
+3. **Workflow 执行详情节点标题显示“OP 已删除”。** 移除预热后 `OP_BY_ID` 为空；已在 `openWfDetail` 中并行 `ensureOps()`，仅在打开执行详情时补 OP 名称。
+4. **旧用例依赖同步详情。** 行内展开改为异步后，OP/Workflow/Job/历史用例补充等待详情内容；属于契约变化后的用例适配，未放宽断言。
+5. **旧用例依赖列表全量字段。** Workflow 节点数、OP/Workflow 的 `workspace/content` 改为从详情接口读取；新增用例明确断言列表不含重字段。
+
+### 结论
+
+- 阻断项：0。
+- 建议项：0。
+- 待确认项：0。
+- 阶段六实现与阶段七审查通过；`tasks.md` T11.1–T11.12 已按验证结果回写为“已完成”。
+
+---
+
+## 2026-12-07 追加：删除引用完整性 + Job 启用列口径
+
+### 校验范围
+
+- `proposal-02-后端设计.md` §3.8
+- `proposal-02-后端crud-02op管理.md` §3.2.10
+- `proposal-02-后端crud-03workflow管理.md` §3.3.13
+- `proposal-02-后端crud-04job管理.md` §3.4.14、§3.4.15
+- `proposal-01-界面设计.md` §21.7
+- `tasks.md` T12.1–T12.6、T13.1–T13.4
+- `tests/集成测试用例.md` TC-R1–TC-R4
+- `src/tests/repo/UT-op.md`、`UT-workflow.md` 补充节
+
+### 五维结论
+
+| 维度 | 结论 | 说明 |
+|-|-|-|
+| 完整性 | 通过 | OP 的 Workflow / Job 两类引用、Workflow 的 Job 引用均有设计、实现、错误码、测试与任务落点 |
+| 一致性 | 通过 | 后端设计 §3.8 与 crud-02/03/04 的 409 口径一致；手动 Job 启用列在 `proposal-01` §21.7 与 crud-04 §3.4.15 一致 |
+| 无矛盾 | 通过 | 原 3.2.5 / 3.3.5 的“被引用拒绝删除”保留，新增节只补充实现位置、消息与“仍可修改” |
+| 无越界 | 通过 | 未新增接口、未改表结构、未改调度器；`enabled` 字段与 API 契约不变，仅改 Job 页展示与入口 |
+| 不倒退 | 通过 | 定时 Job 启停、Job 删除、Workflow 节点级联删除、既有 116 条 UI 用例均通过 |
+
+### 逐项对照
+
+| 需求 | 设计落点 | 实现落点 | 测试落点 | 结论 |
+|-|-|-|-|-|
+| OP 被 Workflow 节点引用时禁止删除 | crud-02 §3.2.10 | `repo::delete_op` + `workflow_nodes.op_id` 查询 | `ut_002`、TC-R1 | 完整 |
+| OP 被 Job 引用时禁止删除 | crud-02 §3.2.10 | `repo::delete_op` + `jobs_referencing("op", id)` | `ut_003`、TC-R2 | 完整 |
+| Workflow 被 Job 引用时禁止删除 | crud-03 §3.3.13 | `repo::delete_workflow` + `jobs_referencing("workflow", id)` | `ut_002`、TC-R3 | 完整 |
+| 被引用对象仍可修改 | §3.8、crud-02/03 | PUT 路径不加引用锁 | TC-R1、TC-R3 | 完整 |
+| 引用查询失败不得放行删除 | §3.8 | `jobs_referencing` 返回 `Result`；失败映射 `DeleteError::Db` → 500 | 代码审查 | 完整 |
+| 409 消息列出引用方并说明仅可修改 | §3.8 | API `OP_REFERENCED` / `WORKFLOW_REFERENCED` message | TC-R1–TC-R3 | 完整 |
+| 手动 Job 启用列显示 `—`、无启停按钮 | §21.7 | `job.html` 列表按 `trigger.kind` 分流 | `test_tc_j1_job_lifecycle` | 完整 |
+| 定时 Job 启用列与详情状态保持 | §21.7 | 定时分支保留原 badge / toggle | `test_tc_j3_enable_disable` | 完整 |
+| 手动 Job 详情状态显示 `—` | §21.7 | `job.html` 详情 `enabledText` | `test_tc_j1_job_lifecycle` | 完整 |
+
+### 验证记录
+
+| 范围 | 命令 | 结果 |
+|-|-|-|
+| 后端编译 | `cargo build` | 通过 |
+| 后端全量单测 | `cargo test` | 113 passed |
+| OP 删除引用约束 | `cargo test delete_op` | 3 passed |
+| Workflow 删除引用约束 | `cargo test delete_workflow` | 2 passed |
+| 引用完整性 API | `pytest tests/ui/test_reference_integrity.py -q` | 4 passed |
+| Job 页面（含手动/定时启停） | `pytest tests/ui/test_job.py -q` | 3 passed |
+| 完整 UI 回归 | `pytest tests/ui -q` | 116 passed，exit 0（随后手动 Job 保存的 `enabled` 归一为 `true`，已复跑 `test_job.py` 3 passed） |
+| Job 页内联 JS | `node --check`（提取 `job.html` 内联脚本） | 通过 |
+| 部署与健康检查 | `.build\release.ps1` + `GET /api/system/version` | 部署成功，`http://127.0.0.1:7878`，version=0.1.0 |
+| 部署页面校验 | 请求 `/job.html` | 200，包含手动任务启用列提示 |
+
+### 本轮发现与处理
+
+1. **原删除校验只存在于 API handler。** 已下沉到 `repo::delete_op` / `delete_workflow`，并新增 `jobs_referencing` 统一解析 Job.target；API 只做错误映射，避免未来调用方绕过。
+2. **Job 引用查询原用完整 `list_jobs`。** 改为轻量 `jobs_referencing`，只读 `name/target`，不再为一次删除检查构造 `targetName`、`needsUpdate`。
+3. **引用查询失败可能被当成“无引用”。** 新函数返回 `Result`，失败映射为 500，禁止静默放行。
+4. **手动 Job 仍展示启用/禁用。** 已按 `trigger.kind` 分流：手动显示灰色 `—`、隐藏按钮；详情状态同步；`toggleJob` 增加手动守卫。
+5. **测试契约更新。** Job 生命周期用例改为断言手动行 `—` 且无启停按钮；新增 4 条引用完整性 API 用例；原定时 Job 启停用例保持不变。
+
+### 结论
+
+- 阻断项：0。
+- 建议项：0。
+- 待确认项：0。
+- T12、T13 实现与文档一致；未执行 `git commit` / `git push`。
+

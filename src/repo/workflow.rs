@@ -1,6 +1,8 @@
 // workflows / workflow_nodes 表：Workflow DAG 与节点定义
+use super::job::jobs_referencing;
 use super::op::op_by_id;
 use super::utils::{q_map, stx, txt};
+use super::DeleteError;
 use crate::util::{now_ms, uuid32};
 use rusqlite::{params, Connection, Row};
 use serde_json::{json, Value};
@@ -45,32 +47,54 @@ pub fn workflow_json(conn: &Connection, row: &Row, with_nodes: bool) -> Value {
     wf
 }
 
+/// 列表轻型对象：只含列表展示/筛选字段与计数，不含 nodes / edges / inputs / outputs / workspace
+pub fn workflow_summary_json(row: &Row) -> Value {
+    let m = q_map(row, &["workflow_id", "name", "description", "version", "inputs", "outputs", "created_at_ms", "updated_at_ms", "node_count", "needs_update"]);
+    let input_count = m["inputs"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|v| v.as_array().map(|a| a.len())).unwrap_or(0);
+    let output_count = m["outputs"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|v| v.as_array().map(|a| a.len())).unwrap_or(0);
+    json!({
+        "workflowId": m["workflow_id"], "name": m["name"], "description": m["description"], "version": m["version"],
+        "inputCount": input_count, "outputCount": output_count, "nodeCount": m["node_count"],
+        "needsUpdate": m["needs_update"].as_i64().unwrap_or(0) != 0,
+        "createdAtMs": m["created_at_ms"], "updatedAtMs": m["updated_at_ms"]
+    })
+}
+
 pub fn wf_by_id(conn: &Connection, id: &str) -> Option<Value> {
     let wf = conn.query_row("SELECT * FROM workflows WHERE workflow_id=?1", params![id], |r| Ok(workflow_json(conn, r, false))).ok()?;
     let full = conn.query_row("SELECT * FROM workflows WHERE workflow_id=?1", params![id], |r| Ok(workflow_json(conn, r, true))).ok()?;
     let mut v = wf;
     v["nodes"] = full["nodes"].clone();
-    v["needsUpdate"] = json!(wf_needs_update(conn, &v));
+    v["needsUpdate"] = json!(wf_needs_update_light(conn, id));
     Some(v)
 }
 pub fn wf_by_name(conn: &Connection, name: &str) -> Option<Value> {
     let id: String = conn.query_row("SELECT workflow_id FROM workflows WHERE name=?1", params![name], |r| r.get(0)).ok()?;
     wf_by_id(conn, &id)
 }
-pub fn list_workflows(conn: &Connection) -> Vec<Value> {
-    let ids: Vec<String> = {
-        let mut st = conn.prepare("SELECT workflow_id FROM workflows ORDER BY created_at_ms DESC").unwrap();
-        st.query_map([], |r| r.get(0)).unwrap().filter_map(|x| x.ok()).collect()
-    };
-    ids.iter().filter_map(|id| wf_by_id(conn, id)).collect()
-}
-pub fn node_count(conn: &Connection, wid: &str) -> i64 {
-    conn.query_row("SELECT COUNT(*) FROM workflow_nodes WHERE workflow_id=?1 AND kind='op'", params![wid], |r| r.get(0)).unwrap_or(0)
+/// 管理列表专用：SQL 只投影列表字段并计算计数/状态，不构造节点、连线、入参、出参
+pub fn list_workflows_summary(conn: &Connection) -> Vec<Value> {
+    let mut st = conn.prepare(
+        "SELECT w.workflow_id,w.name,w.description,w.version,w.inputs,w.outputs,w.created_at_ms,w.updated_at_ms, \
+                (SELECT COUNT(*) FROM workflow_nodes n WHERE n.workflow_id=w.workflow_id AND n.kind='op') AS node_count, \
+                EXISTS(SELECT 1 FROM workflow_nodes n LEFT JOIN ops o ON o.op_id=n.op_id \
+                       WHERE n.workflow_id=w.workflow_id AND n.kind='op' \
+                         AND (o.op_id IS NULL OR o.version<>n.op_version)) AS needs_update \
+         FROM workflows w ORDER BY w.created_at_ms DESC").unwrap();
+    st.query_map([], |r| Ok(workflow_summary_json(r))).unwrap().filter_map(|x| x.ok()).collect()
 }
 
-/// crud-03 3.3.10：动态计算 needsUpdate（落后/超前/悬挂引用）
-pub fn wf_needs_update(conn: &Connection, wf: &Value) -> bool {
-    !outdated_nodes(conn, wf).is_empty()
+/// 轻量 needsUpdate：只查 workflow_nodes 与 ops 的版本/存在性，不构造完整节点
+pub fn wf_needs_update_light(conn: &Connection, workflow_id: &str) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflow_nodes n LEFT JOIN ops o ON o.op_id=n.op_id \
+                       WHERE n.workflow_id=?1 AND n.kind='op' \
+                         AND (o.op_id IS NULL OR o.version<>n.op_version))",
+        params![workflow_id],
+        |r| r.get::<_, i64>(0),
+    ).unwrap_or(1) != 0
 }
 pub fn outdated_nodes(conn: &Connection, wf: &Value) -> Vec<String> {
     let mut outs = Vec::new();
@@ -117,6 +141,20 @@ pub fn insert_node(conn: &Connection, wid: &str, n: &Value, idx: usize, now: &st
                 n["opVersion"].as_i64(), txt(&n["clientId"]), bindings, retry, px, py],
     ).unwrap();
     let _ = now;
+}
+
+/// 删除 Workflow。被 Job.target 引用时拒绝；workflow_nodes 由数据库外键级联清理。
+pub fn delete_workflow(conn: &Connection, id: &str) -> Result<(), DeleteError> {
+    if wf_by_id(conn, id).is_none() {
+        return Err(DeleteError::NotFound);
+    }
+    let jobs = jobs_referencing(conn, "workflow", id).map_err(|e| DeleteError::Db(e.to_string()))?;
+    if !jobs.is_empty() {
+        return Err(DeleteError::Referenced(format!("Job「{}」", jobs.join("、"))));
+    }
+    conn.execute("DELETE FROM workflows WHERE workflow_id=?1", params![id])
+        .map_err(|e| DeleteError::Db(e.to_string()))?;
+    Ok(())
 }
 
 #[cfg(test)]

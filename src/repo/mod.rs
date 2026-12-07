@@ -20,6 +20,15 @@ pub use utils::{q_map, stx, txt};
 pub use workflow::*;
 pub use workspace::*;
 
+/// 删除操作统一错误：引用检查下沉到 repo，任何调用方都不能绕过
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteError {
+    NotFound,
+    /// 已格式化的引用方描述，例如 `Workflow「审批流」、Job「每日构建」`
+    Referenced(String),
+    Db(String),
+}
+
 #[cfg(test)]
 #[path = "../tests/repo/mod.rs"]
 mod tests;

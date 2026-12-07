@@ -642,3 +642,14 @@ POST /api/runs/{runId}/terminate
 2. 原 Run.status ∈ failed / timeout / cancelled，**且存在失败或超时的 step**（success 为 false；cancelled 但终止前无任何失败/超时 step 也为 false）
 3. 原 target 的当前版本 == 原 Run 记录的版本
 4. 无 needsUpdate
+
+---
+
+## 补充（2026-12-07）
+
+### 3.5.11 [新增] 本次不涉及
+
+- 运行历史全部接口、列表/详情字段、筛选、导出、终止/重跑/重试逻辑不变。
+- 本次只删除 `api.js` 全局预热：OP / Workflow / Job 管理页不再顺带请求 `GET /api/runs`。
+- 运行历史页仍按自身页面逻辑请求 `GET /api/runs`，不受本次列表拆分影响。
+- 不在本次把 Run 列表改为轻型查询；如后续需要，另立增量需求。
