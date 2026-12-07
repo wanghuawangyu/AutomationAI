@@ -2,6 +2,7 @@ temp
 __pycache__
 .main*
 .build/*
-# 换行符校验工具随仓库分发，其余 .build 内容不入库
+# 工程脚本（发布、换行符校验）随仓库分发，其余 .build 内容不入库
 !.build/normalize_eol.py
+!.build/release.ps1
 .zcode/
