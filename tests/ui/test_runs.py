@@ -27,6 +27,29 @@ def _select(page, sel, value):
     page.wait_for_timeout(120)
 
 
+def test_tc_r1a_only_name_clickable(page, seeded):
+    """运行历史列表：只有名称链接进入详情，整行和其他单元格不响应点击。"""
+    page = seeded_page(page, seeded)
+    page.evaluate(
+        """() => {
+            window.__runClicks = [];
+            window.openRunById = function (id) { window.__runClicks.push(id); };
+        }"""
+    )
+    row = page.locator('#view-list tbody tr:not(.detail-row)').first
+
+    # 非名称单元格不触发详情
+    row.locator('td').nth(1).click()
+    assert page.evaluate('window.__runClicks.length') == 0
+
+    # 行本身不再表现为可点击
+    assert row.evaluate("el => getComputedStyle(el).cursor") != 'pointer'
+
+    # 名称链接仍可进入详情
+    row.locator('a.run-name').click()
+    assert page.evaluate('window.__runClicks.length') == 1
+
+
 def test_tc_r1b_runs_list_embeds_can_retry(page, server):
     """GET /api/runs 已返回 canRetry，运行历史首屏不再逐 Run 请求 can-retry。"""
     db_inject(server.run_dir, FIXTURES + '/tc_r1/seed.sql')

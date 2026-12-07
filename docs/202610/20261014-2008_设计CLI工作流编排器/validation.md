@@ -242,3 +242,11 @@
 - 验证：`cargo test` 115 passed；`cargo build --release` 成功。
 - 端到端：复制生产库到临时运行目录，启动临时 release 实例（7879），创建 `7 16 * * *` 的 Cron Job（创建时间 16:05:51），16:07:00 生成 `triggeredBy=schedule` 的 Run 记录；证明按本机 16:07 触发。临时实例与数据已清理，未触碰生产库。
 - 缺口：未执行完整 `pytest tests/ui -q`（本次为后端调度语义改动）；未发布到 `C:\develop\ai-automation`；未执行 `git commit` / `git push`。
+
+### 2026-12-07 修正：运行历史仅名称链接进入详情
+
+- 现象：运行历史列表 `<tr>` 绑定了 `onclick="openRunById(...)"` 且带 `cursor:pointer`，点击状态、时间、工作区等任意单元格都会进入执行详情。
+- 实现：移除整行 `onclick` 与 `cursor:pointer`；仅保留名称 `<a class="run-name">` 的点击入口；操作列原有的 `stopPropagation()` 兜底一并移除。
+- 用例：新增 `test_tc_r1a_only_name_clickable`，将 `openRunById` 替换为 spy，断言点击非名称单元格不触发、行光标不是 `pointer`、点击名称触发一次。
+- 验证：`pytest tests/ui/test_runs.py -q` 6 passed；`pytest tests/ui/test_history.py -q` 11 passed。
+- 缺口：未跑完整 `pytest tests/ui -q`；未发布到 `C:\develop\ai-automation`；未执行 `git commit` / `git push`。

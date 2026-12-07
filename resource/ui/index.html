@@ -900,9 +900,10 @@
       var workspace = r.workspace || '-';
       var triggerText = triggerTextOf(r.triggeredBy);   // G7：triggeredBy 五值统一映射（含 single_workflow）
       var durationText = (r.durationMs == null) ? '-' : (r.durationMs / 1000).toFixed(1) + 's';
-      html += '<tr style="border-bottom:1px solid var(--border);cursor:pointer" onclick="openRunById(\'' + escText(r.runId) + '\')">' +
+      // 只有名称链接可进入详情；整行不绑定点击，避免点空白/状态/时间也误跳转
+      html += '<tr style="border-bottom:1px solid var(--border)">' +
         '<td style="padding:10px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
-          '<a class="run-name" href="' + escText(runHref) + '" onclick="event.preventDefault();event.stopPropagation();openRunById(\'' + escText(r.runId) + '\')">' + escText(r.name) + '</a>' + jobVersionTag +
+          '<a class="run-name" href="' + escText(runHref) + '" onclick="event.preventDefault();openRunById(\'' + escText(r.runId) + '\')">' + escText(r.name) + '</a>' + jobVersionTag +
         '</td>' +
         '<td style="padding:10px 8px;font-family:monospace;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
           '<span class="tag ' + tagClass + '">' + escText(targetKind) + '</span> ' + escText(targetName) + ' v' + escText(targetVersion) +
@@ -912,7 +913,7 @@
         '<td style="padding:10px 8px;font-size:12px">' + escText(triggerText) + '</td>' +
         '<td style="padding:10px 8px;font-size:12px"><span class="badge ' + badgeClass + '">' + badgeText + '</span> ' + durationText + '</td>' +
         '<td style="padding:10px 8px;font-family:monospace;font-size:12px;color:var(--text-dim);white-space:nowrap">' + fmtTime(r.createdAtMs) + '</td>' +
-        '<td style="padding:10px 8px" onclick="event.stopPropagation()">' + actions + '</td>' +
+        '<td style="padding:10px 8px">' + actions + '</td>' +
       '</tr>';
     });
     html += '</tbody></table>';
