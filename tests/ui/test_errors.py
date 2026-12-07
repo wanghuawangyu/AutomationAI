@@ -405,6 +405,9 @@ def test_tc_e3d_retry_after_timeout(ctx, page, server):
     # 1. can-retry = true
     st, cr = ctx.api('/api/runs/%s/can-retry' % run_id)
     assert cr['canRetry'] is True, cr
+    st, runs = ctx.api('/api/runs')
+    listed = [r for r in runs['items'] if r['runId'] == run_id][0]
+    assert listed['canRetry'] is True and listed['canRetryReason'] is None, listed
     # 2. 手动重试 → 从 A 开始
     st, r = ctx.api('/api/runs/%s/retry' % run_id, 'POST')
     assert st == 200

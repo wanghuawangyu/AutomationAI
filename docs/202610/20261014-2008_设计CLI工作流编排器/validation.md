@@ -215,3 +215,13 @@
 - 验证：新增用例 1 passed；`pytest tests/ui/test_workflow.py -q` 7 passed；`node --check` 通过；`.build\release.ps1` 发布成功，`http://127.0.0.1:7878` version=0.1.0。
 - 部署实测：Workflow `echo-chiness` 的 `pwsh-echo` 节点，点击后右侧显示 `OP：pwsh-echo / 版本：v1 / Client：pwsh`；页面加载时观察到 `GET /api/clients`，该请求已有实际展示用途。
 - 缺口：本轮未跑完整 `pytest tests/ui -q`，仅跑 Workflow UI 全量 7 条及相关改动用例；未执行 `git commit` / `git push`。
+
+### 2026-12-07 补充：运行历史列表批量返回 canRetry
+
+- 背景：运行历史首屏对每个 Run 调 `GET /api/runs/{runId}/can-retry`，20 条 Run 会产生 20 个额外请求。
+- 实现：`GET /api/runs` 一次加载 Run 列表、Workflow 摘要与 Job 摘要，用 `can_retry_check_with` 按同一套五条件批量计算，每个 Run 附加 `canRetry` 与 `canRetryReason`；单对象 `GET /api/runs/{runId}/can-retry` 保留。前端 `canRetryInfo()` 优先使用列表字段，缺失时才回退单对象接口。
+- 语义：列表字段与单对象接口共用同一判断函数；`needsUpdate`、版本一致、存在失败/超时 step 等条件不变；字段为响应计算字段，不落库。
+- 验证：`cargo test` 113 passed；`pytest tests/ui/test_runs.py -q` 5 passed；`pytest tests/ui/test_x5.py -q` 32 passed；`pytest tests/ui/test_errors.py::test_tc_e3d_retry_after_timeout` passed；`node --check` 通过。
+- 部署实测：`GET /api/runs` 返回 20 条，均含 `canRetry`/`canRetryReason`，其中 2 条失败 Workflow Run 为 true；运行历史页加载仅请求一次 `/api/runs`，未出现任何 `/can-retry` 请求；页面存在 1 个可用“重试”按钮、10 个置灰“重试”按钮。
+- 发布：`.build\release.ps1` 成功，`http://127.0.0.1:7878` version=0.1.0。
+- 缺口：本轮未跑完整 `pytest tests/ui -q`；未执行 `git commit` / `git push`。

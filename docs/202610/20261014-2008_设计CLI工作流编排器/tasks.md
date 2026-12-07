@@ -399,3 +399,17 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 | T15.2 | 未配置 Client 显示 `-`，Client 已删除显示 `(已删除)` | proposal-01 §19.3 补充 | 空值与失效引用都有明确文案，不误显示为正常 Client | 已完成 |
 | T15.3 | 补 UI 用例：创建带 Client 的 Workflow，点击节点断言 Client 名称 | `tests/ui/test_workflow.py` | `wf_detail_client` 节点详情包含 `Claude Code` | 已完成 |
 | T15.4 | 同步 proposal-01 与 validation | 本次增量文档 | 文档记录展示口径与验证结果 | 已完成 |
+
+---
+
+## T16 增量补充：运行历史列表批量返回 canRetry（2026-12-07）
+
+> 本节只追加任务，不修改 T1–T15。单对象 `GET /api/runs/{runId}/can-retry` 保留，列表不再逐条调用。
+
+| ID | 子任务 | 参考 | 产出 / 验收 | 状态 |
+|-|-|-|-|-|
+| T16.1 | 抽出 `can_retry_check_with`，接收 Run、Workflow 摘要、Job 摘要 | crud-05 3.5.9 | 单对象与列表共用同一套五条件，不复制判断 | 已完成 |
+| T16.2 | `GET /api/runs` 批量加载 Workflow / Job 摘要，为每个 Run 附加 `canRetry` / `canRetryReason` | proposal-01 §12.4 补充；crud-05 JobRun 补充 | 一次列表请求返回全部判定，避免逐 Run 查询 | 已完成 |
+| T16.3 | 运行历史前端优先使用列表字段，缺失时才回退单对象 can-retry | proposal-01 §12.4 补充 | 首屏不再出现 `/api/runs/{runId}/can-retry` 请求 | 已完成 |
+| T16.4 | 补测试：列表字段存在且无逐条请求；真实失败 Run 的列表 canRetry=true | `tests/ui/test_runs.py`、`tests/ui/test_errors.py` | 列表与单对象结论一致，首屏请求数收敛 | 已完成 |
+| T16.5 | 同步 proposal-01、crud-05 与 validation | 本次增量文档 | 文档记录字段来源、计算口径与验证结果 | 已完成 |

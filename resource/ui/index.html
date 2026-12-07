@@ -621,6 +621,8 @@
   var canRetryPending = {};
   function canRetryInfo(r) {
     if (!r || !r.runId) return { ok: false, reason: 'Run 不存在' };
+    // 运行列表已随 GET /api/runs 返回权威判定，避免每个 Run 再单独请求 can-retry
+    if (r.canRetry !== undefined) return { ok: !!r.canRetry, reason: r.canRetryReason || null };
     if (canRetryCache[r.runId]) return canRetryCache[r.runId];
     if (!canRetryPending[r.runId]) {
       canRetryPending[r.runId] = true;

@@ -1765,6 +1765,8 @@ interface RunResult {
 > - **needsUpdate 时 [重试] 置灰**：Workflow 或 Job 需更新（`needsUpdate=true`）、或 Run 快照版本 ≠ 当前版本时，[重试] 置灰，tooltip 显示 reason（如「版本已更新，请使用 [重跑]」「Workflow 或 Job 需要更新，无法重试」）；
 > - `[重跑]` 仅要求 Run 已结束且 target 仍存在（见 12.8.5）。
 
+> **2026-12-07 补充（运行历史列表批量返回 canRetry）**：`GET /api/runs` 的每个 Run 增加 `canRetry`（boolean）与 `canRetryReason`（string|null），由后端按同一套五条件批量计算；前端运行历史首屏直接使用列表字段决定 `[重试]` 可用性和 tooltip，不再对每个 Run 调 `GET /api/runs/{runId}/can-retry`。单对象接口保留，供详情或其它调用方按 Run 单独校验。
+
 **列表列说明**：
 
 | 列 | 说明 |

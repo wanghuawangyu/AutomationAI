@@ -48,6 +48,8 @@
 }
 ```
 
+> **2026-12-07 补充（列表批量 canRetry）**：`GET /api/runs` 在每个 JobRun 对象上附加两个**响应计算字段**（不落库）：`canRetry`（boolean）与 `canRetryReason`（string|null）。后端用与 3.5.9 相同的五条件批量计算，并一次性加载 Workflow / Job 摘要，避免逐 Run 查询。`GET /api/runs/{runId}` 保持原对象不变；3.5.9 单对象接口继续保留。
+
 **StepRecord 对象**：
 ```json
 {

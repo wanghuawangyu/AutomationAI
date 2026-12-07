@@ -11,7 +11,31 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub async fn runs_list(State(app): State<std::sync::Arc<App>>) -> Resp {
-    ok(list_json(db(&app, |c| repo::list_runs(c))))
+    // 运行历史列表一次性计算 can-retry：批量取 Workflow / Job 摘要，避免每个 Run 再发一条 HTTP 请求
+    let (runs, workflows, jobs) = db(&app, |c| {
+        (repo::list_runs(c), repo::list_workflows_summary(c), repo::list_jobs_summary(c))
+    });
+    let wf_by_id: HashMap<String, Value> = workflows.into_iter().filter_map(|w| {
+        let id = w.get("workflowId").and_then(|v| v.as_str()).map(|s| s.to_string());
+        id.map(|id| (id, w))
+    }).collect();
+    let job_by_id: HashMap<String, Value> = jobs.into_iter().filter_map(|j| {
+        let id = j.get("jobId").and_then(|v| v.as_str()).map(|s| s.to_string());
+        id.map(|id| (id, j))
+    }).collect();
+    let mut items = runs;
+    for run in items.iter_mut() {
+        let wid = run["target"]["workflowId"].as_str().unwrap_or("").to_string();
+        let jid = run["jobId"].as_str().unwrap_or("").to_string();
+        let (can, reason) = can_retry_check_with(
+            run,
+            if wid.is_empty() { None } else { wf_by_id.get(&wid) },
+            if jid.is_empty() { None } else { job_by_id.get(&jid) },
+        );
+        run["canRetry"] = json!(can);
+        run["canRetryReason"] = json!(reason);
+    }
+    ok(list_json(items))
 }
 
 pub async fn run_get(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
@@ -121,20 +145,17 @@ pub async fn run_rerun(State(app): State<std::sync::Arc<App>>, Path(id): Path<St
     }
 }
 
-/// can-retry 五条件（crud-05 3.5.9 / 4.8）
-fn can_retry_check(app: &App, run: &Value) -> (bool, Option<String>) {
+/// can-retry 五条件（crud-05 3.5.9 / 4.8）；Workflow / Job 由调用方按需提供
+fn can_retry_check_with(run: &Value, wf: Option<&Value>, job: Option<&Value>) -> (bool, Option<String>) {
     let status = run["status"].as_str().unwrap_or("");
     if !matches!(status, "success" | "failed" | "timeout" | "cancelled") {
         return (false, Some("Run 未结束，无法重试。".into()));
     }
     if run["target"]["kind"].as_str() != Some("workflow") { return (false, Some("仅 Workflow 支持重试。".into())); }
-    let wid = run["target"]["workflowId"].as_str().unwrap_or("").to_string();
-    let wf = match db(app, |c| repo::wf_by_id(c, &wid)) { Some(w) => w, None => return (false, Some("版本已更新，无法重试。请使用 [重跑]。".into())) };
+    let wf = match wf { Some(w) => w, None => return (false, Some("版本已更新，无法重试。请使用 [重跑]。".into())) };
     if wf["needsUpdate"].as_bool().unwrap_or(false) { return (false, Some("Workflow 或 Job 需要更新，无法重试。".into())); }
-    if let Some(jid) = run["jobId"].as_str() {
-        if let Some(job) = db(app, |c| repo::job_by_id(c, jid)) {
-            if job["needsUpdate"].as_bool().unwrap_or(false) { return (false, Some("Workflow 或 Job 需要更新，无法重试。".into())); }
-        }
+    if let Some(job) = job {
+        if job["needsUpdate"].as_bool().unwrap_or(false) { return (false, Some("Workflow 或 Job 需要更新，无法重试。".into())); }
     }
     if wf["version"].as_i64().unwrap_or(-1) != run["target"]["workflowVersion"].as_i64().unwrap_or(-2) {
         return (false, Some("版本已更新，无法重试。请使用 [重跑]。".into()));
@@ -143,6 +164,14 @@ fn can_retry_check(app: &App, run: &Value) -> (bool, Option<String>) {
         .any(|s| s["status"].as_str() == Some("failed") || s["status"].as_str() == Some("timeout"));
     if !has_fail { return (false, Some("不存在失败或超时的 step。".into())); }
     (true, None)
+}
+
+fn can_retry_check(app: &App, run: &Value) -> (bool, Option<String>) {
+    let wid = run["target"]["workflowId"].as_str().unwrap_or("").to_string();
+    let wf = if wid.is_empty() { None } else { db(app, |c| repo::wf_by_id(c, &wid)) };
+    let jid = run["jobId"].as_str().unwrap_or("").to_string();
+    let job = if jid.is_empty() { None } else { db(app, |c| repo::job_by_id(c, &jid)) };
+    can_retry_check_with(run, wf.as_ref(), job.as_ref())
 }
 
 pub async fn run_can_retry(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {

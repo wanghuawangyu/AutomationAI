@@ -27,6 +27,21 @@ def _select(page, sel, value):
     page.wait_for_timeout(120)
 
 
+def test_tc_r1b_runs_list_embeds_can_retry(page, server):
+    """GET /api/runs 已返回 canRetry，运行历史首屏不再逐 Run 请求 can-retry。"""
+    db_inject(server.run_dir, FIXTURES + '/tc_r1/seed.sql')
+    st, runs = server.api('/api/runs')
+    assert st == 200
+    assert all('canRetry' in r and 'canRetryReason' in r for r in runs['items'])
+
+    requests = []
+    page.on('request', lambda r: requests.append(r.url))
+    page.goto(server.url('index.html'))
+    wait_for(lambda: '共 11' in page.locator('#totalCount').inner_text(), desc='11 runs for can-retry')
+    page.wait_for_timeout(500)
+    assert not [u for u in requests if '/can-retry' in u], requests
+
+
 def test_tc_r1_runs_filters(page, seeded):
     page = seeded_page(page, seeded)
     def n():
