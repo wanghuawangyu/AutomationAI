@@ -174,6 +174,38 @@ def test_tc_w4b_workflow_detail_canvas_horizontal_scroll(page, server, ctx):
     assert sb['x'] + sb['width'] <= rb['x']
 
 
+def test_tc_w4c_workflow_detail_node_shows_client(page, server, ctx):
+    """点击只读画布节点，右侧节点配置展示 Client 名称。"""
+    seed_ops(ctx)
+    client = seed_prompt_client(ctx, name='Claude Code')
+    op_id = op_id_of(ctx, 'op_prompt_review')
+    sid = 'b1' + '0' * 30
+    oid = 'b1' + '1' + '0' * 29
+    eid = 'b1' + '2' + '0' * 29
+    create_workflow(ctx, 'wf_detail_client', [
+        node(sid, 'node_start', 'start', 20, 120),
+        node(oid, 'node_101', 'op', 300, 120, opId=op_id, opVersion=1,
+             clientId=client['clientId']),
+        node(eid, 'node_end', 'end', 800, 120),
+    ], [
+        {'from': sid, 'to': oid, 'condition': 'on_success'},
+        {'from': oid, 'to': eid, 'condition': 'on_success'},
+    ])
+
+    page.goto(server.url('workflow.html'))
+    page.locator('#pageSize').first.select_option('50')
+    page.wait_for_timeout(300)
+    page.locator('tbody tr', has_text='wf_detail_client').first.locator('td').first.click()
+    wait_for(lambda: page.locator('.detail-row:visible .dag-node').count() == 3,
+             desc='detail canvas for client')
+    page.locator('.detail-row:visible .dag-node', has_text='op_prompt_review').first.click()
+    wait_for(lambda: '节点配置' in page.locator('.detail-row:visible .dc-right').first.inner_text(),
+             desc='node panel opened')
+    txt = page.locator('.detail-row:visible .dc-right').first.inner_text()
+    assert 'Client：' in txt
+    assert 'Claude Code' in txt
+
+
 def test_tc_w1b_workflow_editor_canvas_adaptive(page, server, ctx):
     """编辑画布预设为容器 1.5 倍宽、2 倍高；节点可拖到原容器边界之外，双滚动条可用，右侧面板不变"""
     seed_ops(ctx)

@@ -803,6 +803,8 @@ interface OpOutput {
 > - 浏览器会为原生目录对话框附加固定标题与权限确认，且出于安全限制**不暴露目录绝对路径**（只返回目录句柄）——这是浏览器能力边界，本设计**接受**该限制（非 Tauri 定稿，不引入桌面壳 / 不走后端原生对话框）。
 > - OP 导出为 YAML 文本文件；Workflow / Job 导出为 ZIP（**ZIP 内容由后端生成并以 base64 返回**，前端仅解码后落盘，不触发浏览器下载；见 §8.10 通用导出约定）。
 
+> **2026-12-07 补充（OP 详情按需加载的点击范围）**：OP 列表按需加载详情时，点击范围从“仅名称单元格”扩大为**整行任意非操作区域**——名称、类型、超时、描述、最后更新时间等单元格均可展开/折叠详情；操作列按钮仍按各自 `data-action` 执行，不触发展开。展开后统一请求 `GET /api/ops/{opId}`，详情面板展示入参、出参、正文与工作区等全量字段。列表接口 `GET /api/ops` 仍保留 `inputs/outputs` 轻量元数据、不返回 `content/workspace`，因此“列表返回入参”与“详情正文按需加载”并不矛盾。静态资源响应增加 `Cache-Control: no-store`，防止浏览器复用旧 `op.html` / `api.js` 造成页面与接口版本错配。
+
 ---
 
 ## 十、Workflow 管理界面
@@ -2747,6 +2749,8 @@ GET /api/runs?keyword=deploy&status=failed&triggeredBy=schedule&timeRange=last_2
 | Workflow 导入对话框 | [选择文件] 弹出系统文件框选 ZIP，选完后启用 [导入] |
 | Workflow 导出对话框 | [选择] 弹出系统目录框选目录，选完后启用 [导出]，导出 ZIP |
 | Workflow 校验结果面板 | 展示校验结果 |
+
+> **2026-12-07 补充（只读画布节点 Client 展示）**：Workflow 行内展开只读画布后，点击 OP 节点，右侧节点配置新增 `Client：<名称>` 行；名称由节点 `clientId` 经 `CLIENT_BY_ID` 解析。节点未配置 `clientId` 时显示 `-`，配置了但 Client 已被删除时显示 `(已删除)`。该展示使 Workflow 展开时按需请求的 `GET /api/clients` 有明确用途，接口契约不变。
 
 > **Workflow 新建时的默认状态**：
 > - 名称：空

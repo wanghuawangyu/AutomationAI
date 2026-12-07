@@ -2,6 +2,7 @@
 """增量需求：共享侧边栏、按需加载、轻型列表 + 全量详情。"""
 import re
 from urllib.parse import urlparse
+import urllib.request
 
 from conftest import (client_id_of, create_job, create_op, create_workflow, job_id_of, node,
                       op_id_of, rows_text, seed_clients_exec, seed_ops, wait_for, wf_id_of)
@@ -131,6 +132,36 @@ def test_op_detail_fetched_on_expand(page, server, ctx):
     wait_for(lambda: any('/runs' in p for p in _api_paths(page, requests)), desc='op history loaded')
     paths = _api_paths(page, requests)
     assert any('/runs' in p for p in paths), paths
+
+
+def test_op_detail_expands_from_non_name_cell(page, server, ctx):
+    """点击行内类型/描述等非名称区域也应展开详情并请求单对象接口。"""
+    seed_ops(ctx)
+    create_op(
+        ctx, 'row_click_op', 'bash', 'echo row click', desc='点行内任意位置',
+        inputs=[{'name': 'who', 'type': 'string', 'required': False, 'description': '谁'}])
+    op_id = op_id_of(ctx, 'row_click_op')
+    page.goto(server.url('op.html'))
+    _wait_list(page)
+
+    requests = []
+    page.on('request', lambda r: requests.append(r.url))
+    row = page.locator('tbody tr', has_text='row_click_op').first
+    row.locator('td').nth(3).click()   # 描述列，不是名称列
+    wait_for(lambda: 'echo row click' in page.locator('.detail-row:visible').inner_text(),
+             desc='op detail from non-name cell')
+    detail = page.locator('.detail-row:visible').inner_text()
+    assert 'who (string)' in detail
+    assert '点行内任意位置' in detail
+    assert any(re.match(r'^/api/ops/%s$' % re.escape(op_id), p)
+               for p in _api_paths(page, requests)), requests
+
+
+def test_static_assets_disable_browser_cache(page, server):
+    """本地 UI 随版本发布更新，静态资源必须禁止浏览器复用旧缓存。"""
+    with urllib.request.urlopen(server.url('op.html'), timeout=10) as r:
+        cc = r.headers.get('Cache-Control', '')
+    assert 'no-store' in cc.lower(), cc
 
 
 def test_job_editor_loads_references_on_open(page, server, ctx):

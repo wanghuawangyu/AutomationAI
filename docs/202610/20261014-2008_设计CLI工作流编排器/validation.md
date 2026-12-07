@@ -196,3 +196,22 @@
 - 验证：`pytest tests/ui/test_job.py -q` 3 passed；完整 `pytest tests/ui -q` 116 passed，exit 0；`node --check` 通过。
 - 文档：proposal-01 §21.7 追加修正说明；tasks.md 追加 T13.5。
 
+
+### 2026-12-07 修正：OP 详情按需加载点击范围与静态缓存
+
+- 现象：用户反馈 `GET /api/ops` 已返回入参，但界面看不到入参；点击单个 OP 时没有 `GET /api/ops/{opId}`，正文不渲染。
+- 根因：OP 列表只有名称单元格带 `data-action=toggle-detail`，整行没有点击兜底；点击类型/超时/描述等区域不会触发展开，因此既没有详情请求，也看不到入参和正文。列表摘要保留 `inputs/outputs`、不返回 `content/workspace` 是 §3.7 的既定分层，不是字段丢失。
+- 修正：行上增加 `data-op-id`；点击行内非操作区域时复用名称单元格的 `toggleDetail`；`toggleDetail` 支持直接接收 `opId`，不再只依赖 `OP_DATA[name]`；静态资源响应增加 `Cache-Control: no-store, no-cache, must-revalidate`。
+- 验证：`pytest tests/ui/test_lazy_loading.py -q` 7 passed；`pytest tests/ui/test_lazy_loading.py tests/ui/test_op.py tests/ui/test_job.py tests/ui/test_reference_integrity.py -q` 19 passed；`node --check` 通过；`.build\release.ps1` 发布成功，`http://127.0.0.1:7878` version=0.1.0。
+- 部署实测：`GET /op.html` 返回 200 且 `Cache-Control` 含 `no-store`；Playwright 点击 `test-input-args` 行的**描述列**，发出 `GET /api/ops/60f4823f5b01f82183e0d64a75b549a8`，详情面板出现“入参 / name (string)”“出参 / out_1 (string)”“正文 / out_1 = name print(name)”。
+- 缺口：完整 `pytest tests/ui -q` 本轮执行超过 15 分钟未跑完，未取得最终汇总；已用 OP/Job/引用完整性/按需加载定向回归覆盖本次改动。
+- 文档：proposal-01 §9.7 追加点击范围与缓存说明；tasks.md 追加 T14。
+
+### 2026-12-07 补充：Workflow 只读节点详情展示 Client 名称
+
+- 设计依据：proposal-01 §19.3 要求 Workflow 行内只读画布点击节点后，右侧面板展示 OP 名称/版本/Client/节点参数/重试策略；§21.4 明确 Workflow 展开请求包含 `GET /api/clients`。
+- 实现：`showDcNode()` 使用节点 `clientId` 从 `CLIENT_BY_ID` 解析 Client 名称，在“OP / 版本”之后展示 `Client：<名称>`；未配置显示 `-`，Client 已删除显示 `(已删除)`。
+- 用例：`test_tc_w4c_workflow_detail_node_shows_client` 创建带 `Claude Code` Client 的 Workflow，展开画布并点击 OP 节点，断言右侧出现 `Client：` 与 `Claude Code`。
+- 验证：新增用例 1 passed；`pytest tests/ui/test_workflow.py -q` 7 passed；`node --check` 通过；`.build\release.ps1` 发布成功，`http://127.0.0.1:7878` version=0.1.0。
+- 部署实测：Workflow `echo-chiness` 的 `pwsh-echo` 节点，点击后右侧显示 `OP：pwsh-echo / 版本：v1 / Client：pwsh`；页面加载时观察到 `GET /api/clients`，该请求已有实际展示用途。
+- 缺口：本轮未跑完整 `pytest tests/ui -q`，仅跑 Workflow UI 全量 7 条及相关改动用例；未执行 `git commit` / `git push`。

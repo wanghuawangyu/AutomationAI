@@ -372,3 +372,30 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 | T13.3 | 更新 Job 用例：手动行断言 `—` 且无启停按钮；补详情断言；保留定时 Job 启停用例 | `tests/ui/test_job.py` | 新契约有测试锁定；J3 定时启停回归通过 | 已完成 |
 | T13.4 | 同步 proposal-01 与 validation | proposal-01 §21.7 | 文档记录展示口径与验收结果 | 已完成 |
 | T13.5 | 修正手动 Job 操作列：保留 `disabled` 占位启停按钮，不再隐藏；更新用例为“按钮存在且置灰” | proposal-01 §21.7 修正 | 不同行按钮位置和列宽一致，手动任务不可启停 | 已完成 |
+
+---
+
+## T14 增量补充：OP 详情按需加载点击范围与静态缓存（2026-12-07）
+
+> 本节只追加任务，不修改 T1–T13。列表摘要保留 inputs/outputs，正文与 workspace 仍由单对象详情按需获取。
+
+| ID | 子任务 | 参考 | 产出 / 验收 | 状态 |
+|-|-|-|-|-|
+| T14.1 | OP 列表行增加 data-op-id；点击行内非操作区域复用名称单元格的展开逻辑 | proposal-01 §9.7 补充 | 点名称/类型/超时/描述等任意单元格均展开详情；操作按钮行为不变 | 已完成 |
+| T14.2 | toggleDetail 支持直接传 opId，不再只依赖 OP_DATA[name] | proposal-01 §9.7 补充 | 名称索引缺失时仍能用行上的 opId 请求详情 | 已完成 |
+| T14.3 | 静态资源响应增加 Cache-Control: no-store, no-cache, must-revalidate | proposal-01 §9.7 补充 | HTML/JS/CSS 不被浏览器复用旧版本，避免页面与 api.js 错配 | 已完成 |
+| T14.4 | 补 UI 用例：点击描述列展开并断言入参/正文；校验静态资源缓存头 | tests/ui/test_lazy_loading.py | 非名称单元格可加载详情；Cache-Control 含 no-store | 已完成 |
+| T14.5 | 同步 proposal-01 与 validation | 本次增量文档 | 文档记录点击范围、缓存口径与验收结果 | 已完成 |
+
+---
+
+## T15 增量补充：Workflow 只读节点详情展示 Client 名称（2026-12-07）
+
+> 本节只追加任务，不修改 T1–T14。Workflow 展开仍按 §21.4 请求 workflow 详情、OP 列表与 Client 列表。
+
+| ID | 子任务 | 参考 | 产出 / 验收 | 状态 |
+|-|-|-|-|-|
+| T15.1 | `showDcNode` 按节点 `clientId` 从 `CLIENT_BY_ID` 解析 Client 名称并展示 | proposal-01 §19.3 补充 | 点击 OP 节点后右侧显示 `Client：<名称>` | 已完成 |
+| T15.2 | 未配置 Client 显示 `-`，Client 已删除显示 `(已删除)` | proposal-01 §19.3 补充 | 空值与失效引用都有明确文案，不误显示为正常 Client | 已完成 |
+| T15.3 | 补 UI 用例：创建带 Client 的 Workflow，点击节点断言 Client 名称 | `tests/ui/test_workflow.py` | `wf_detail_client` 节点详情包含 `Claude Code` | 已完成 |
+| T15.4 | 同步 proposal-01 与 validation | 本次增量文档 | 文档记录展示口径与验证结果 | 已完成 |

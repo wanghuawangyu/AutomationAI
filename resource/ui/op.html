@@ -514,8 +514,8 @@
 
     pageData.forEach(function(op) {
       var tagClass = 'tag-' + op.type;
-      html += '<tr style="border-bottom:1px solid var(--border)">' +
-        '<td style="padding:10px 8px;cursor:pointer" data-action="toggle-detail" data-name="' + escText(op.name) + '" data-version="v' + escText(op.version) + '">' +
+      html += '<tr data-op-id="' + escText(op.opId) + '" data-op-name="' + escText(op.name) + '" data-op-version="v' + escText(op.version) + '" style="border-bottom:1px solid var(--border);cursor:pointer">' +
+        '<td style="padding:10px 8px;cursor:pointer" data-action="toggle-detail" data-op-id="' + escText(op.opId) + '" data-name="' + escText(op.name) + '" data-version="v' + escText(op.version) + '">' +
           '<span class="expand-arrow">▶</span> <span style="font-weight:500">' + escText(op.name) + '</span> <span class="tag tag-ver">v' + escText(op.version) + '</span>' +
         '</td>' +
         '<td style="padding:10px 8px"><span class="tag ' + escText(tagClass) + '">' + escText(op.type) + '</span></td>' +
@@ -575,20 +575,27 @@
   /* R6-S1：列表行一律用 data-* 传参 + 事件委托（name 允许任意 UTF-8 字符，不得拼进 onclick） */
   document.getElementById('opList').addEventListener('click', function (e) {
     var el = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
-    if (!el) return;
-    var d = el.dataset;
-    switch (d.action) {
-      case 'toggle-detail': toggleDetail(el, d.name, d.version); break;
-      case 'execute': openExecute(d.name); break;
-      case 'edit': openEditor(d.name, d.type, d.version); break;
-      case 'dup': dupOp(d.name); break;
-      case 'export': openExport(d.name, d.version); break;
-      case 'del': delOp(d.name); break;
+    if (el) {
+      var d = el.dataset;
+      switch (d.action) {
+        case 'toggle-detail': toggleDetail(el, d.name, d.version, d.opId); break;
+        case 'execute': openExecute(d.name); break;
+        case 'edit': openEditor(d.name, d.type, d.version); break;
+        case 'dup': dupOp(d.name); break;
+        case 'export': openExport(d.name, d.version); break;
+        case 'del': delOp(d.name); break;
+      }
+      return;
     }
+    // 点击行内非操作区域也展开详情：避免用户点类型/描述等单元格时无响应
+    var row = e.target && e.target.closest ? e.target.closest('tr[data-op-id]') : null;
+    if (!row) return;
+    var cell = row.querySelector('[data-action="toggle-detail"]');
+    if (cell) toggleDetail(cell, row.dataset.opName, row.dataset.opVersion, row.dataset.opId);
   });
 
   /* ---------- 行内展开详情 ---------- */
-  function toggleDetail(el, name, version) {
+  function toggleDetail(el, name, version, opId) {
     var row = el.closest('tr');
     var detailRow = row.nextElementSibling;
     var isOpen = detailRow && detailRow.classList.contains('detail-row') && detailRow.style.display !== 'none';
@@ -613,7 +620,7 @@
       }
       if (panel.dataset.loading) return;
 
-      var summary = OP_DATA[name];
+      var summary = opId ? { opId: opId } : OP_DATA[name];
       if (!summary) {
         panel.innerHTML = '<div style="color:var(--text-3)">OP 不存在或已删除</div>';
         return;
