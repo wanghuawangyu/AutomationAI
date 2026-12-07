@@ -22,6 +22,18 @@ type DbPool = r2d2::Pool<SqliteConnectionManager>;
 #[derive(Parser)]
 #[command(name = "ai-automation", version, about = "AI 自动化工作流编排器")]
 struct Cli {
+    /// 运行目录（默认 ~/.ai-automation）
+    #[arg(short = 'c', long = "run-dir", global = true)]
+    run_dir: Option<PathBuf>,
+    /// 监听端口
+    #[arg(long, global = true, default_value_t = 7878)]
+    port: u16,
+    /// 监听地址（默认仅本机 127.0.0.1）
+    #[arg(long, global = true, default_value = "127.0.0.1")]
+    host: String,
+    /// 静态资源目录；省略时优先使用本地 resource/ui，最终回退到内嵌 UI
+    #[arg(long = "static", global = true)]
+    static_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -30,24 +42,11 @@ struct Cli {
 enum Command {
     /// 启动 daemon 服务
     #[command(alias = "run")]
-    Start(StartArgs),
+    Start,
     /// 查询 daemon 运行状态
     Status(ClientArgs),
     /// 查询 daemon 版本
     Version(ClientArgs),
-}
-
-#[derive(Args)]
-struct StartArgs {
-    /// 运行目录（默认 ~/.ai-automation）
-    #[arg(short = 'c', long = "run-dir")]
-    run_dir: Option<PathBuf>,
-    /// 监听端口
-    #[arg(long, default_value_t = 7878)]
-    port: u16,
-    /// 静态资源目录；省略时优先使用本地 resource/ui，最终回退到内嵌 UI
-    #[arg(long = "static")]
-    static_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -57,16 +56,25 @@ struct ClientArgs {
     base_url: String,
 }
 
+struct StartArgs {
+    run_dir: Option<PathBuf>,
+    port: u16,
+    host: String,
+    static_dir: Option<PathBuf>,
+}
+
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    let cmd = cli.command.unwrap_or_else(|| Command::Start(StartArgs {
-        run_dir: None,
-        port: 7878,
-        static_dir: None,
-    }));
+    let cmd = cli.command.unwrap_or(Command::Start);
+    let start_args = StartArgs {
+        run_dir: cli.run_dir,
+        port: cli.port,
+        host: cli.host,
+        static_dir: cli.static_dir,
+    };
     let result = match cmd {
-        Command::Start(args) => run_daemon(args).await,
+        Command::Start => run_daemon(start_args).await,
         Command::Status(args) => print_remote_json(&args.base_url, "/api/system/status").await,
         Command::Version(args) => print_remote_json(&args.base_url, "/api/system/version").await,
     };
@@ -87,6 +95,7 @@ async fn print_remote_json(base_url: &str, path: &str) -> Result<(), Box<dyn std
 async fn run_daemon(args: StartArgs) -> Result<(), Box<dyn std::error::Error>> {
     let run_dir = args.run_dir.unwrap_or_else(|| dirs_home().join(".ai-automation"));
     let port = args.port;
+    let host = args.host;
 
     // 运行目录结构：{run}/data、logs、workspaces
     std::fs::create_dir_all(run_dir.join("data"))?;
@@ -181,11 +190,13 @@ async fn run_daemon(args: StartArgs) -> Result<(), Box<dyn std::error::Error>> {
     let static_dir_used = app.static_dir.clone();
 
     let router = api::build_router(app);
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
+    let addr = listener.local_addr()?;
     log::info!(
-        "ai-automation listening on http://{} (run_dir={} static_dir={})",
+        "ai-automation listening on http://{} (host={} port={} run_dir={} static_dir={})",
         addr,
+        host,
+        port,
         run_dir.display(),
         static_dir_used.display()
     );

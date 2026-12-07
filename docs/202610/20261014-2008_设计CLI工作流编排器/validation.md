@@ -292,3 +292,12 @@
 - 再次固定 `scheduled-thread-pool 0.2.7`：`cargo update` 会将其升到 0.2.8 并带入 `parking_lot 0.13`（需 rustc 1.95）。
 - 验证：`cargo check` 通过；`cargo check --tests` 通过；`cargo test --offline` 110 passed（含 `ut_006_unzip_b64_skips_directory_entries` 的 ZIP 目录条目用例）。
 - 缺口：`rust_xlsxwriter`、`lru`、`regex` 暂无调用点；完整 `pytest tests/ui` 未跑；未发布、未提交。
+
+### 2026-12-07 修正：CLI 恢复无子命令调用并支持 --host
+
+- 现象：Clap 改造后 daemon 参数只挂在 `start` 子命令上，`ai-automation.exe --port 7878` / `--host 0.0.0.0` 报 `unexpected argument`；旧版手写解析器不要求子命令，导致现有启动方式失效。
+- 实现：`-c/--run-dir`、`--port`、`--host`、`--static` 改为根级全局参数，`start` 子命令保留；无子命令时默认启动 daemon。两种写法均可用：`ai-automation.exe --host 0.0.0.0 --port 7878` 与 `ai-automation.exe start --host 0.0.0.0 --port 7878`。
+- 绑定：默认 `--host 127.0.0.1`；`TcpListener::bind((host, port))` 解析地址，启动日志同时打印实际监听地址与 host/port。
+- 验证：`ai-automation.exe start --help` 显示 `--host <HOST>`；debug 实例分别以 `start --host 127.0.0.1 --port 7899` 和 `--host 0.0.0.0 --port 7900` 启动，`/api/system/status` 均 200；`cargo test` 110 passed；`cargo build --release` 成功。
+- Release 冒烟：`start --host 0.0.0.0 --port 7902` 启动成功，状态接口 200，首页 200（98137 bytes），stderr `ERROR` 计数 0，日志显示 `listening on http://0.0.0.0:7902`。
+- 缺口：未发布到 `C:\develop\ai-automation`；未执行 `git commit` / `git push`。
