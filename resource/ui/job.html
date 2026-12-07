@@ -613,7 +613,7 @@
         ? (j.enabled
           ? '<button class="btn btn-sm" data-action="toggle-job" data-name="' + escText(j.name) + '">禁用</button>'
           : '<button class="btn btn-sm" data-action="toggle-job" data-name="' + escText(j.name) + '">启用</button>')
-        : '';
+        : '<button class="btn btn-sm" disabled title="手动任务无启用/停用概念" data-action="toggle-job" data-name="' + escText(j.name) + '">禁用</button>';
       html += '<tr style="border-bottom:1px solid var(--border)">' +
         '<td style="padding:10px 8px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" data-action="toggle-detail" data-name="' + escText(j.name) + '" data-version="v' + escText(j.version) + '" data-target-kind="' + escText(j.target ? j.target.kind : '') + '">' +
           '<span class="expand-arrow">▶</span> <span style="font-weight:500">' + escText(j.name) + '</span> <span class="tag tag-ver">v' + escText(j.version) + '</span>' + warnTag +

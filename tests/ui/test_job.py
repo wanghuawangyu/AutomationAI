@@ -51,8 +51,11 @@ def test_tc_j1_job_lifecycle(page, server, ctx):
     row = page.locator('tbody tr', has_text=N).first
     txt = row.inner_text()
     assert '手动' in txt and '—' in txt
-    assert row.locator('button:has-text("启用")').count() == 0, '手动任务不应展示启用按钮'
-    assert row.locator('button:has-text("禁用")').count() == 0, '手动任务不应展示禁用按钮'
+    toggle = row.locator('button[data-action="toggle-job"]')
+    assert toggle.count() == 1, '手动任务应保留一个占位启停按钮以保持列对齐'
+    assert toggle.is_disabled(), '手动任务的启停按钮应置灰'
+    assert toggle.inner_text().strip() == '禁用'
+    assert row.locator('button:has-text("启用")').count() == 0, '手动任务不应展示可点击的启用按钮'
     assert 'op_prompt_review' not in txt, 'Target 列已移除，行内不应展示目标名称'
 
     # 2. 编辑回显一致性

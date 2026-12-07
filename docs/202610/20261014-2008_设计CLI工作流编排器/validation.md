@@ -188,3 +188,11 @@
 - 待确认项：0。
 - T12、T13 实现与文档一致；未执行 `git commit` / `git push`。
 
+### 2026-12-07 修正：手动 Job 操作按钮改为置灰占位
+
+- 背景：手动 Job 隐藏启停按钮会导致操作列按钮数量与定时 Job 不一致，列宽和按钮位置漂移，存在误点风险。
+- 修正：手动 Job 保留一个 `disabled` 占位启停按钮，带“手动任务无启用/停用概念”提示；列表“是否启用”与详情状态继续显示灰色 `—`。
+- 用例：`test_job.py` 改为断言占位按钮存在、文字为“禁用”、处于 disabled 状态，且不存在可点击的“启用”按钮。
+- 验证：`pytest tests/ui/test_job.py -q` 3 passed；完整 `pytest tests/ui -q` 116 passed，exit 0；`node --check` 通过。
+- 文档：proposal-01 §21.7 追加修正说明；tasks.md 追加 T13.5。
+
