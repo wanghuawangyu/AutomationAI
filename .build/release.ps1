@@ -31,12 +31,13 @@ if (-not $Ox) { $Ox = 'C:\develop\jcode\oxmgr.exe' }
 if (-not (Test-Path -LiteralPath $Ox)) { throw "未找到 oxmgr：$Ox" }
 
 # 统一调用 oxmgr 并返回退出码：EAP=Stop 下原生命令非零退出会抛 NativeCommandError
+# oxmgr 原始输出（含 stderr）一律 Out-Host 打到屏幕，不进函数返回值，避免污染退出码判断
 function Invoke-Oxmgr {
     param([Parameter(Mandatory)][string[]]$Arguments)
     $eap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        & $Ox @Arguments
+        & $Ox @Arguments 2>&1 | Out-Host
         return $LASTEXITCODE
     }
     finally {
