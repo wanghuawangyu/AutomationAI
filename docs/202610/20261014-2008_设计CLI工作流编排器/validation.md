@@ -283,3 +283,12 @@
 - 验证：`cargo check` 通过（21 条既有 dead_code 警告，无新增）；`cargo test --offline` 110 passed；`pytest tests/ui/test_job.py` 3 passed（rusqlite 0.31 下服务启动、cron 与 Job CRUD 正常）。
 - 环境注意：`libsqlite3-sys 0.28` bundled 依赖 mingw gcc，编译前需 `C:\develop\MSYS64\mingw64\bin` 在 PATH 中，否则 `cc-rs` 报 `Compiler family detection failed`。
 - 缺口：完整 `pytest tests/ui` 未跑；未发布到 `C:\develop\ai-automation`。
+
+### 2026-12-07 工具类依赖定点
+
+- 版本约束：`rust_xlsxwriter ~0.78`、`uuid ~1.10`、`zip ~2.4`、`regex ~1.6`、`lru ~0.12`、`fern ~0.6`。
+- 锁文件：`rust_xlsxwriter 0.78.0`、`uuid 1.10.0`、`zip 2.4.2`、`regex 1.6.0`、`lru 0.12.5`、`fern 0.6.2`；`regex` 随之降到 `regex-syntax 0.6.29`，`zip` 由 0.6.6 直接跨到 2.4.2。
+- 代码适配：`zip 2.x` 的 `zip::write::FileOptions` 变更为带泛型参数的别名，`FileOptions::default()` 无法推断类型；`src/io.rs` 与 `src/tests/io.rs` 改用 `zip::write::SimpleFileOptions::default()`，`compression_method(Deflated)` 语义不变。
+- 再次固定 `scheduled-thread-pool 0.2.7`：`cargo update` 会将其升到 0.2.8 并带入 `parking_lot 0.13`（需 rustc 1.95）。
+- 验证：`cargo check` 通过；`cargo check --tests` 通过；`cargo test --offline` 110 passed（含 `ut_006_unzip_b64_skips_directory_entries` 的 ZIP 目录条目用例）。
+- 缺口：`rust_xlsxwriter`、`lru`、`regex` 暂无调用点；完整 `pytest tests/ui` 未跑；未发布、未提交。

@@ -76,9 +76,9 @@ fn ut_006_unzip_b64_skips_directory_entries() {
     let mut cur = Cursor::new(Vec::new());
     {
         let mut w = zip::ZipWriter::new(&mut cur);
-        w.add_directory("ops/", zip::write::FileOptions::default())
+        w.add_directory("ops/", zip::write::SimpleFileOptions::default())
             .unwrap();
-        w.start_file("ops/a.yaml", zip::write::FileOptions::default())
+        w.start_file("ops/a.yaml", zip::write::SimpleFileOptions::default())
             .unwrap();
         w.write_all(b"x: 1").unwrap();
         w.finish().unwrap();

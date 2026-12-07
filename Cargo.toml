@@ -33,11 +33,11 @@ tokio-cron-scheduler = "~0.13"
 rust-embed = "~8.5"
 
 # Utilities
-uuid = { version = "1", features = ["v4"] }
-zip = { version = "0.6", default-features = false, features = ["deflate"] }
-rust_xlsxwriter = "0.105"
-regex = "1"
-lru = "0.16"
+uuid = { version = "~1.10", features = ["v4"] }
+zip = { version = "~2.4", default-features = false, features = ["deflate"] }
+rust_xlsxwriter = "~0.78"
+regex = "~1.6"
+lru = "~0.12"
 chrono = "0.4"
 tempfile = "3"
 walkdir = "2"
@@ -45,7 +45,7 @@ base64 = "0.22"
 
 # Logging
 log = "0.4"
-fern = "0.7"
+fern = "~0.6"
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"

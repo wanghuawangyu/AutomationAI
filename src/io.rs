@@ -35,7 +35,8 @@ pub fn zip_bytes(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
     let mut cur = Cursor::new(Vec::new());
     {
         let mut w = zip::ZipWriter::new(&mut cur);
-        let opts = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
         for (name, data) in files {
             w.start_file(name.as_str(), opts).map_err(|e| format!("ZIP 写入失败: {}", e))?;
             w.write_all(data).map_err(|e| format!("ZIP 写入失败: {}", e))?;
