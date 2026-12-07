@@ -283,8 +283,8 @@
 
       <div class="section is-collapsed" id="opInputSection">
         <div class="section-title section-title-toggle" role="button" tabindex="0" aria-expanded="false"
-             onclick="toggleOpSection('opInputSection')"
-             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleOpSection('opInputSection');}">
+             onclick="toggleDetailSection('opInputSection')"
+             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleDetailSection('opInputSection');}">
           <span class="toggle-icon" id="opInputToggleIcon">▶</span><span>入参</span>
         </div>
         <div class="section-body">
@@ -296,8 +296,8 @@
 
       <div class="section is-collapsed" id="opBodySection">
         <div class="section-title section-title-toggle" role="button" tabindex="0" aria-expanded="false"
-             onclick="toggleOpSection('opBodySection')"
-             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleOpSection('opBodySection');}">
+             onclick="toggleDetailSection('opBodySection')"
+             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleDetailSection('opBodySection');}">
           <span class="toggle-icon" id="opBodyToggleIcon">▶</span><span>正文</span>
         </div>
         <div class="section-body">
@@ -364,44 +364,29 @@
         <div class="info-item"><div class="info-k">触发</div><div class="info-v" id="wfInfoTrigger">持久 Job / 手动</div></div>
       </div>
 
-      <!-- Workflow 入参 / 出参（本次执行实际值） -->
-      <div class="wf-params" style="margin:14px 0">
-        <div style="margin-bottom:10px">
-          <div style="font-size:13px;color:var(--text-dim);margin-bottom:6px">入参（本次执行值）</div>
-          <table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">
-            <colgroup>
-              <col style="width:50%">
-              <col style="width:50%">
-            </colgroup>
-            <thead>
-              <tr style="border-bottom:1px solid var(--border)">
-                <th style="text-align:left;padding:4px 8px;color:var(--text-dim);font-weight:500">参数名</th>
-                <th style="text-align:left;padding:4px 8px;color:var(--text-dim);font-weight:500">参数值</th>
-              </tr>
-            </thead>
+      <!-- Workflow 入参 / 出参（本次执行实际值）：样式与 OP 执行详情一致，入参默认折叠 -->
+      <div class="section is-collapsed" id="wfInputSection">
+        <div class="section-title section-title-toggle" role="button" tabindex="0" aria-expanded="false"
+             onclick="toggleDetailSection('wfInputSection')"
+             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleDetailSection('wfInputSection');}">
+          <span class="toggle-icon" id="wfInputToggleIcon">▶</span><span>入参</span>
+        </div>
+        <div class="section-body">
+          <table class="detail-table" style="width:100%;border-collapse:collapse;font-size:13px">
             <tbody id="wfDetailInputs">
-              <tr><td colspan="2" style="padding:8px;color:var(--text-dim)">无入参</td></tr>
+              <tr><td colspan="2" style="padding:8px;color:var(--text-3)">无入参</td></tr>
             </tbody>
           </table>
         </div>
-        <div>
-          <div style="font-size:13px;color:var(--text-dim);margin-bottom:6px">出参（本次执行值）</div>
-          <table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">
-            <colgroup>
-              <col style="width:50%">
-              <col style="width:50%">
-            </colgroup>
-            <thead>
-              <tr style="border-bottom:1px solid var(--border)">
-                <th style="text-align:left;padding:4px 8px;color:var(--text-dim);font-weight:500">参数名</th>
-                <th style="text-align:left;padding:4px 8px;color:var(--text-dim);font-weight:500">参数值</th>
-              </tr>
-            </thead>
-            <tbody id="wfDetailOutputs">
-              <tr><td colspan="2" style="padding:8px;color:var(--text-dim)">无出参</td></tr>
-            </tbody>
-          </table>
-        </div>
+      </div>
+
+      <div class="section" id="wfOutputSection">
+        <div class="section-title">出参</div>
+        <table class="detail-table" style="width:100%;border-collapse:collapse;font-size:13px">
+          <tbody id="wfDetailOutputs">
+            <tr><td colspan="2" style="padding:8px;color:var(--text-3)">无出参</td></tr>
+          </tbody>
+        </table>
       </div>
 
       <!-- 画布（只读展示执行状态，点击 node 进入 OP 执行详情） -->
@@ -980,8 +965,8 @@
     }
   }
 
-  /* ---------- OP 执行详情折叠区 ---------- */
-  function setOpSectionCollapsed(sectionId, collapsed) {
+  /* ---------- 执行详情折叠区（OP / Workflow 共用） ---------- */
+  function setDetailSectionCollapsed(sectionId, collapsed) {
     var sec = document.getElementById(sectionId);
     if (!sec) return;
     sec.classList.toggle('is-collapsed', collapsed);
@@ -991,15 +976,15 @@
     if (title) title.setAttribute('aria-expanded', String(!collapsed));
   }
 
-  function toggleOpSection(sectionId) {
+  function toggleDetailSection(sectionId) {
     var sec = document.getElementById(sectionId);
     if (!sec) return;
-    setOpSectionCollapsed(sectionId, !sec.classList.contains('is-collapsed'));
+    setDetailSectionCollapsed(sectionId, !sec.classList.contains('is-collapsed'));
   }
 
   function resetOpDetailSections() {
-    setOpSectionCollapsed('opInputSection', true);
-    setOpSectionCollapsed('opBodySection', true);
+    setDetailSectionCollapsed('opInputSection', true);
+    setDetailSectionCollapsed('opBodySection', true);
   }
 
   /* 解析本次要展示的 Run / step / 精确执行记录（不再把这段分支逻辑塞进 openOpDetail） */
@@ -1229,31 +1214,33 @@
     }
   }
 
+  /* 执行详情入参 / 出参表格：OP 与 Workflow 共用同一套单元格样式 */
+  function detailKvRows(obj, emptyText) {
+    var cellStyle = 'padding:6px 10px;width:180px;border-bottom:1px solid var(--border-soft)';
+    var valStyle = 'padding:6px 10px;border-bottom:1px solid var(--border-soft)';
+    // 未声明出参的 prompt 执行：outputs 可能是字符串/数组等标量值，直接单行展示，避免 Object.keys 按字符拆开
+    if (obj === null || obj === undefined || obj === '') {
+      return '<tr><td colspan="2" style="padding:8px;color:var(--text-3)">' + emptyText + '</td></tr>';
+    }
+    if (typeof obj !== 'object' || Array.isArray(obj)) {
+      var sv = (typeof obj === 'object') ? JSON.stringify(obj) : String(obj);
+      return '<tr><td class="mono" style="' + cellStyle + '">结果</td><td style="' + valStyle + '">' + escText(sv) + '</td></tr>';
+    }
+    var keys = Object.keys(obj);
+    if (!keys.length) return '<tr><td colspan="2" style="padding:8px;color:var(--text-3)">' + emptyText + '</td></tr>';
+    return keys.map(function (k) {
+      var v = obj[k];
+      return '<tr><td class="mono" style="' + cellStyle + '">' + escText(k) + '</td><td style="' + valStyle + '">' +
+        escText(v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v))) + '</td></tr>';
+    }).join('');
+  }
+
   /* 渲染 OP 执行详情的入参 / 出参表格（取当前选中记录的实际值） */
   function renderOpParamTables(h) {
     var detailTables = document.querySelectorAll('#view-op-detail .section table');
     if (detailTables.length < 2) return;
-    var cellStyle = 'padding:6px 10px;width:180px;border-bottom:1px solid var(--border-soft)';
-    var valStyle = 'padding:6px 10px;border-bottom:1px solid var(--border-soft)';
-    var kvRows = function (obj, emptyText) {
-      // 未声明出参的 prompt 执行：outputs 可能是字符串/数组等标量值，直接单行展示，避免 Object.keys 按字符拆开
-      if (obj === null || obj === undefined || obj === '') {
-        return '<tr><td colspan="2" style="padding:8px;color:var(--text-3)">' + emptyText + '</td></tr>';
-      }
-      if (typeof obj !== 'object' || Array.isArray(obj)) {
-        var sv = (typeof obj === 'object') ? JSON.stringify(obj) : String(obj);
-        return '<tr><td class="mono" style="' + cellStyle + '">结果</td><td style="' + valStyle + '">' + escText(sv) + '</td></tr>';
-      }
-      var keys = Object.keys(obj);
-      if (!keys.length) return '<tr><td colspan="2" style="padding:8px;color:var(--text-3)">' + emptyText + '</td></tr>';
-      return keys.map(function (k) {
-        var v = obj[k];
-        return '<tr><td class="mono" style="' + cellStyle + '">' + escText(k) + '</td><td style="' + valStyle + '">' +
-          escText(v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v))) + '</td></tr>';
-      }).join('');
-    };
-    detailTables[0].innerHTML = kvRows(h.inputs, '无入参');
-    detailTables[1].innerHTML = kvRows(h.outputs, '无出参');
+    detailTables[0].innerHTML = detailKvRows(h.inputs, '无入参');
+    detailTables[1].innerHTML = detailKvRows(h.outputs, '无出参');
   }
 
   /* ==================== Workflow 执行详情 ==================== */
@@ -1444,34 +1431,12 @@
       execOutputs = run.steps[run.steps.length - 1].outputs || {};
     }
 
-    var inputsHtml = '';
-    if (wf.inputs && wf.inputs.length) {
-      wf.inputs.forEach(function (i) {
-        var val = execInputs[i.name] !== undefined ? execInputs[i.name] : '(未传入)';
-        inputsHtml += '<tr style="border-bottom:1px solid var(--border)">' +
-          '<td style="padding:4px 8px;font-family:monospace">' + escText(i.name) + ' <span style="color:var(--text-dim);font-size:12px">(' + escText(i.type) + ')</span></td>' +
-          '<td style="padding:4px 8px;font-family:monospace">' + escText(val) + '</td>' +
-        '</tr>';
-      });
-    } else {
-      inputsHtml = '<tr><td colspan="2" style="padding:8px;color:var(--text-dim)">无入参</td></tr>';
-    }
-    document.getElementById('wfDetailInputs').innerHTML = inputsHtml;
+    // 入参 / 出参：与 OP 执行详情共用 detailKvRows，展示本次执行的实际键值
+    document.getElementById('wfDetailInputs').innerHTML = detailKvRows(execInputs, '无入参');
+    document.getElementById('wfDetailOutputs').innerHTML = detailKvRows(execOutputs, '无出参');
 
-    var outputsHtml = '';
-    if (wf.outputs && wf.outputs.length) {
-      wf.outputs.forEach(function (o) {
-        var val = execOutputs[o.name] !== undefined ? execOutputs[o.name] : '(未输出)';
-        outputsHtml += '<tr style="border-bottom:1px solid var(--border)">' +
-          // N2：Workflow 出参按 crud-03 为 {name, from, description}，**无 type** → 无 type 时省略括号，不得渲染 undefined
-          '<td style="padding:4px 8px;font-family:monospace">' + escText(o.name) + ((o.type == null || o.type === '') ? '' : ' <span style="color:var(--text-dim);font-size:12px">(' + escText(o.type) + ')</span>') + '</td>' +
-          '<td style="padding:4px 8px;font-family:monospace">' + escText(val) + '</td>' +
-        '</tr>';
-      });
-    } else {
-      outputsHtml = '<tr><td colspan="2" style="padding:8px;color:var(--text-dim)">无出参</td></tr>';
-    }
-    document.getElementById('wfDetailOutputs').innerHTML = outputsHtml;
+    // 每次打开 Workflow 执行详情，入参区恢复默认折叠
+    setDetailSectionCollapsed('wfInputSection', true);
 
     showView('wfDetail');
     renderExecCanvas();

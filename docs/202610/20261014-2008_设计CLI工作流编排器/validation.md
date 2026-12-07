@@ -301,3 +301,11 @@
 - 验证：`ai-automation.exe start --help` 显示 `--host <HOST>`；debug 实例分别以 `start --host 127.0.0.1 --port 7899` 和 `--host 0.0.0.0 --port 7900` 启动，`/api/system/status` 均 200；`cargo test` 110 passed；`cargo build --release` 成功。
 - Release 冒烟：`start --host 0.0.0.0 --port 7902` 启动成功，状态接口 200，首页 200（98137 bytes），stderr `ERROR` 计数 0，日志显示 `listening on http://0.0.0.0:7902`。
 - 缺口：未发布到 `C:\develop\ai-automation`；未执行 `git commit` / `git push`。
+
+### 2026-12-07 修正：Workflow 执行详情入参/出参统一 OP 样式
+
+- 现象：Workflow 执行详情的入参/出参是两段带表头的普通表格，与 OP 执行详情的 section + 两列 kv 表格不一致；入参区始终展开，长参数列表挤占画布空间。
+- 实现：Workflow 入参改为 `.section.is-collapsed` + `section-title-toggle`，默认折叠，点击标题/回车/空格展开；出参改为与 OP 一致的普通 `.section`。两处表格去掉表头，复用 OP 的 `detailKvRows`，统一 180px 参数名列、`mono` 参数名、对象值 JSON 序列化和空值占位。折叠函数改为 OP/Workflow 共用的 `setDetailSectionCollapsed` / `toggleDetailSection`，每次打开 Workflow 详情重置入参折叠态。
+- 用例：`test_tc_x3_execute_workflow` 改为点击 `a.run-name`（运行历史仅名称可点），断言入参 section 默认 `is-collapsed`、箭头为 `▶`、表头不存在、出参 section 可见，点击标题后参数行可见且箭头变为 `▼`。同步修正 `test_tc_x2_execute_op`、`test_tc_x4a2_schedule_wf_job_manual`、`test_tc_x4b2_schedule_wf_job_auto`、`test_tc_x4c2_manual_wf_job`、`test_tc_e3b_workflow_node_timeout` 中陈旧的 `td` 点击，统一改为 `a.run-name`。
+- 验证：`pytest tests/ui/test_exec.py::test_tc_x3_execute_workflow -q` 1 passed；`pytest tests/ui/test_exec.py::test_tc_x2_execute_op -q` 4 passed；`pytest tests/ui/test_exec.py::test_tc_x4a2_schedule_wf_job_manual tests/ui/test_exec.py::test_tc_x4c2_manual_wf_job -q` 2 passed；`pytest tests/ui/test_exec.py::test_tc_x4b2_schedule_wf_job_auto -q` 1 passed；`pytest tests/ui/test_history.py -q` 11 passed；`pytest tests/ui/test_errors.py::test_tc_e3b_workflow_node_timeout -q` 1 passed；内联脚本 `node --check` 通过；截图目视确认入参默认折叠、展开后为两列键值表、出参与 OP 样式一致。
+- 缺口：未跑完整 `pytest tests/ui -q`（`test_tc_x4b1_schedule_op_job_auto` 需等 cron 到点）；未发布到 `C:\develop\ai-automation`；未执行 `git commit` / `git push`。

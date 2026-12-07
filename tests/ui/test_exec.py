@@ -132,7 +132,7 @@ def test_tc_x2_execute_op(page, server, ctx, ctype):
     # 详情断言（UI）
     page.reload()
     wait_for(lambda: any(op_name in t for t in rows_text_runs(page)))
-    page.locator('tbody tr', has_text=op_name).first.locator('td').first.click()
+    page.locator('tbody tr', has_text=op_name).first.locator('a.run-name').click()
     wait_for(lambda: '执行详情' in page.locator('#view-op-detail').inner_text() and
              page.locator('#view-op-detail').is_visible())
     # 正文默认折叠，断言内容前先展开
@@ -175,12 +175,20 @@ def test_tc_x3_execute_workflow(page, server, ctx):
     # 3. Workflow 执行详情：只读画布按结果着色
     page.reload()
     wait_for(lambda: any('wf_tc_x3_multi' in t for t in rows_text_runs(page)))
-    page.locator('tbody tr', has_text='wf_tc_x3_multi').first.locator('td').first.click()
+    page.locator('tbody tr', has_text='wf_tc_x3_multi').first.locator('a.run-name').click()
     wait_for(lambda: page.locator('#view-wf-detail').is_visible())
     assert page.locator('#view-wf-detail .dag-node.st-success').count() >= 3
     assert page.locator('#view-wf-detail .node-panel').count() == 0   # 无右侧面板
-    # 入参/出参（本次执行值）
-    assert '入参（本次执行值）' in page.locator('#view-wf-detail').inner_text()
+    # 入参/出参：与 OP 执行详情统一为 section + 两列 kv 表格；入参默认折叠
+    assert page.locator('#wfInputSection').get_attribute('class').find('is-collapsed') >= 0
+    assert page.locator('#wfInputSection .section-body').is_hidden()
+    assert page.locator('#wfInputToggleIcon').inner_text().strip() == '▶'
+    assert page.locator('#wfInputSection table thead').count() == 0
+    assert page.locator('#wfOutputSection table thead').count() == 0
+    assert page.locator('#wfOutputSection').is_visible()
+    page.locator('#wfInputSection .section-title-toggle').click()
+    wait_for(lambda: page.locator('#wfDetailInputs').is_visible())
+    assert page.locator('#wfInputToggleIcon').inner_text().strip() == '▼'
 
     # 4. 点击 OP 节点下钻（触发=Workflow）
     page.locator('#view-wf-detail .dag-node', has_text='op_bash_clean').click()
@@ -243,7 +251,7 @@ def test_tc_x4a2_schedule_wf_job_manual(page, server, ctx):
     # Workflow 详情 + 下钻
     page.reload()
     wait_for(lambda: any('tc_x4_schedule_workflow' in t for t in rows_text_runs(page)))
-    page.locator('tbody tr', has_text='tc_x4_schedule_workflow').first.locator('td').first.click()
+    page.locator('tbody tr', has_text='tc_x4_schedule_workflow').first.locator('a.run-name').click()
     wait_for(lambda: page.locator('#view-wf-detail').is_visible())
     assert page.locator('#view-wf-detail .dag-node.st-success').count() >= 3
     page.locator('#view-wf-detail .dag-node', has_text='op_prompt_review').click()
@@ -277,7 +285,7 @@ def test_tc_x4b2_schedule_wf_job_auto(page, server, ctx):
     assert body['status'] == 'success'
     page.goto(server.url('index.html'))
     wait_for(lambda: any('tc_x4_schedule_workflow' in t for t in rows_text_runs(page)))
-    page.locator('tbody tr', has_text='tc_x4_schedule_workflow').first.locator('td').first.click()
+    page.locator('tbody tr', has_text='tc_x4_schedule_workflow').first.locator('a.run-name').click()
     wait_for(lambda: page.locator('#view-wf-detail').is_visible())
     page.locator('#view-wf-detail .dag-node', has_text='op_prompt_review').click()
     wait_for(lambda: page.locator('#view-op-detail').is_visible())
@@ -301,7 +309,7 @@ def test_tc_x4c2_manual_wf_job(page, server, ctx):
     assert body['status'] == 'success'
     page.goto(server.url('index.html'))
     wait_for(lambda: any('tc_x4_manual_workflow' in t for t in rows_text_runs(page)))
-    page.locator('tbody tr', has_text='tc_x4_manual_workflow').first.locator('td').first.click()
+    page.locator('tbody tr', has_text='tc_x4_manual_workflow').first.locator('a.run-name').click()
     wait_for(lambda: page.locator('#view-wf-detail').is_visible())
     page.locator('#view-wf-detail .dag-node', has_text='op_prompt_review').click()
     wait_for(lambda: page.locator('#view-op-detail').is_visible())

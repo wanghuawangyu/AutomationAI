@@ -358,7 +358,7 @@ def test_tc_e3b_workflow_node_timeout(ctx, page, server):
     # 执行详情：A 橙框 / B ⚪
     page.goto(server.url('index.html'))
     wait_for(lambda: any('wf_e3b' in t for t in rows_text_runs(page)))
-    page.locator('tbody tr', has_text='wf_e3b').first.locator('td').first.click()
+    page.locator('tbody tr', has_text='wf_e3b').first.locator('a.run-name').click()
     wait_for(lambda: page.locator('#view-wf-detail').is_visible())
     assert page.locator('#view-wf-detail .dag-node.st-timeout').count() == 1
 
