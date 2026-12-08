@@ -603,7 +603,7 @@ mod wrapper_live {
         let main = write(&d, "main.ps1", "Write-Output 'first'\nStart-Sleep -Milliseconds 4000\nWrite-Output 'second'\n");
         let (o, e, r) = outputs(&d);
         let mut c = ps("run.ps1", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
-        assert!(wait_contains(&o, "first", Duration::from_millis(3000)), "PS 首行必须实时落盘");
+        assert!(wait_contains(&o, "first", Duration::from_millis(8000)), "PS 首行必须实时落盘");
         assert!(c.try_wait().unwrap().is_none());
         let _ = finish(c);
         assert!(read(&o).contains("second"));

@@ -2,6 +2,7 @@
 // 语义对齐：waiting→running→终态；重试（retry_seq）、循环回跳（activation_seq）与上限
 // min(max×3, max_loop_multiplier)；超时=终止信号（不走边、不重试、不回跳）；终止=停派发+取消 waiting+等在跑 OP 收敛。
 use crate::executor;
+use crate::process;
 use crate::repo;
 use crate::util::now_ms;
 use serde_json::Value;
@@ -9,13 +10,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio::sync::RwLock;
 use tokio::time::{sleep, Duration};
 use tokio_cron_scheduler::{Job, JobScheduler};
 use chrono::Local;
 
 pub struct LiveRun {
     pub cancel: AtomicBool,
-    pub reason: Mutex<Option<&'static str>>,   // "timeout" | "user"
+    pub reason: Mutex<Option<&'static str>>,   // "timeout" | "user" | "force"
+    pub force_pending: AtomicBool,
+    pub dispatch_gate: RwLock<()>,
 }
 
 pub type DbPool = r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>;
@@ -26,6 +30,7 @@ pub struct App {
     pub run_dir: PathBuf,
     pub static_dir: PathBuf,
     pub live: Mutex<HashMap<String, Arc<LiveRun>>>,
+    pub force_inflight: tokio::sync::Mutex<HashSet<String>>,
     pub started_at: i64,
 }
 
@@ -34,6 +39,8 @@ impl App {
         self.live.lock().unwrap().entry(run_id.to_string()).or_insert_with(|| Arc::new(LiveRun {
             cancel: AtomicBool::new(false),
             reason: Mutex::new(None),
+            force_pending: AtomicBool::new(false),
+            dispatch_gate: RwLock::new(()),
         })).clone()
     }
     pub fn settings_snapshot(&self) -> crate::settings::Settings {
@@ -44,6 +51,35 @@ impl App {
         let live = self.live_of(run_id);
         live.cancel.store(true, Ordering::SeqCst);
         *live.reason.lock().unwrap() = Some(reason);
+    }
+    pub async fn begin_force(&self, run_id: &str) -> bool {
+        self.force_inflight.lock().await.insert(run_id.to_string())
+    }
+    pub async fn end_force(&self, run_id: &str) {
+        self.force_inflight.lock().await.remove(run_id);
+    }
+    pub async fn is_force_inflight(&self, run_id: &str) -> bool {
+        self.force_inflight.lock().await.contains(run_id)
+    }
+    /// 持 dispatch_gate.write() 且重读 Run 为 active 后调用；顺序必须 pending → cancel。
+    pub fn arm_force(&self, run_id: &str) {
+        let live = self.live_of(run_id);
+        live.force_pending.store(true, Ordering::SeqCst);
+        *live.reason.lock().unwrap() = Some("force");
+        live.cancel.store(true, Ordering::SeqCst);
+    }
+    /// 只读已有 live，不存在返回 false，不创建。
+    pub fn force_pending(&self, run_id: &str) -> bool {
+        self.live.lock().unwrap().get(run_id)
+            .map(|l| l.force_pending.load(Ordering::SeqCst)).unwrap_or(false)
+    }
+    pub fn forget_live_if_terminal(&self, run_id: &str) {
+        let status: Option<String> = db(self, |c| c.query_row(
+            "SELECT status FROM job_runs WHERE run_id=?1", rusqlite::params![run_id], |r| r.get(0)).ok());
+        if !matches!(status.as_deref(), Some("success") | Some("failed") | Some("timeout") | Some("cancelled")) {
+            return;
+        }
+        self.live.lock().unwrap().remove(run_id);
     }
 }
 
@@ -77,8 +113,12 @@ where F: FnOnce(&rusqlite::Connection) -> T {
 pub fn spawn_run(app: Arc<App>, run_id: String) {
     tokio::spawn(async move {
         loop {
-            if app.live_of(&run_id).cancel.load(Ordering::SeqCst) {
-                db(&app, |c| repo::finalize_run(c, &run_id, "cancelled", Some("cancelled"), None, None));
+            let live = app.live_of(&run_id);
+            if live.cancel.load(Ordering::SeqCst) {
+                if live.force_pending.load(Ordering::SeqCst) {
+                    return;
+                }
+                engine_finalize(&app, &live, &run_id, "cancelled", Some("cancelled"), None, None).await;
                 app.live.lock().unwrap().remove(&run_id);
                 return;
             }
@@ -95,8 +135,23 @@ pub fn spawn_run(app: Arc<App>, run_id: String) {
             c.query_row("SELECT target_kind FROM job_runs WHERE run_id=?1", rusqlite::params![run_id], |r| r.get(0)).unwrap_or_default()
         });
         if kind == "op" { drive_op(app.clone(), run_id.clone()).await; } else { drive_wf(app.clone(), run_id.clone()).await; }
-        app.live.lock().unwrap().remove(&run_id);
+        let status: Option<String> = db(&app, |c| c.query_row(
+            "SELECT status FROM job_runs WHERE run_id=?1", rusqlite::params![run_id], |r| r.get(0)).ok());
+        let terminal = matches!(status.as_deref(), Some("success") | Some("failed") | Some("timeout") | Some("cancelled"));
+        if terminal || !app.force_pending(&run_id) {
+            app.live.lock().unwrap().remove(&run_id);
+        }
     });
+}
+
+/// 所有 Engine 终态写入的唯一入口：与强制终止的写锁互斥，pending 时放弃。
+async fn engine_finalize(app: &App, live: &LiveRun, run_id: &str, status: &str,
+                         terminated_by: Option<&str>, timeout_step: Option<&str>, timeout_op: Option<&str>) -> usize {
+    let _gate = live.dispatch_gate.read().await;
+    if live.force_pending.load(Ordering::SeqCst) {
+        return 0;
+    }
+    db(app, |c| repo::finalize_run(c, run_id, status, terminated_by, timeout_step, timeout_op))
 }
 
 fn load_run(app: &App, run_id: &str) -> Option<Value> {
@@ -105,47 +160,73 @@ fn load_run(app: &App, run_id: &str) -> Option<Value> {
 
 // ==================== 单 OP Run ====================
 async fn drive_op(app: Arc<App>, run_id: String) {
+    let live = app.live_of(&run_id);
+    if live.cancel.load(Ordering::SeqCst) {
+        if !live.force_pending.load(Ordering::SeqCst) {
+            engine_finalize(&app, &live, &run_id, "cancelled", Some("cancelled"), None, None).await;
+        }
+        return;
+    }
     let run = match load_run(&app, &run_id) { Some(r) => r, None => return };
     let rec = run["steps"].as_array().and_then(|a| a.first().cloned()).unwrap_or(Value::Null);
     let record_id = rec["recordId"].as_str().unwrap_or("").to_string();
     let op_id = run["target"]["opId"].as_str().unwrap_or("").to_string();
     let op = match db(&app, |c| repo::op_by_id(c, &op_id)) { Some(o) => o, None => {
-        db(&app, |c| repo::finalize_run(c, &run_id, "failed", Some("error"), None, None));
+        engine_finalize(&app, &live, &run_id, "failed", Some("error"), None, None).await;
         return;
     } };
     let client_id = rec["clientId"].as_str().map(|s| s.to_string());
     let client = client_id.as_ref().and_then(|cid| db(&app, |c| repo::client_by_id(c, cid)));
-    // 未绑定/不存在 Client：该步直接失败，绝不静默回退为 bash 执行（否则 python/powershell 正文会被 bash 解释）
     let Some(client) = client else {
-        let now = now_ms();
-        db(&app, |c| repo::update_step_status(c, &record_id, "running", Some(now), None));
-        db(&app, |c| repo::finish_step(c, &record_id, "failed", &Value::Null, "", None,
-            Some("OP 未绑定 Client 或 Client 不存在，无法执行"), false, now, 0));
-        db(&app, |c| repo::finalize_run(c, &run_id, "failed", Some("error"), None, None));
+        let started = now_ms();
+        let gate = live.dispatch_gate.read().await;
+        if live.cancel.load(Ordering::SeqCst) || live.force_pending.load(Ordering::SeqCst)
+            || !db(&app, |c| repo::start_step(c, &record_id, &run_id, started)) {
+            return;
+        }
+        drop(gate);
+        let n = db(&app, |c| repo::finish_step(c, &record_id, "failed", &Value::Null, "", None,
+            Some("OP 未绑定 Client 或 Client 不存在，无法执行"), false, started, 0));
+        if n > 0 {
+            engine_finalize(&app, &live, &run_id, "failed", Some("error"), None, None).await;
+        }
         return;
     };
     let workspace = PathBuf::from(run["workspace"].as_str().unwrap_or("."));
     let timeout_ms = op["timeoutSeconds"].as_i64().unwrap_or(60) * 1000;
-
-    let now = now_ms();
-    // step 置 running 的同一批次翻转 run 状态（running ⇒ step 已存在，terminate 可见）
-    db(&app, |c| {
-        repo::update_step_status(c, &record_id, "running", Some(now), None);
-        repo::flip_run_running(c, &run_id, &now.to_string());
-    });
     let step_id = rec["stepId"].as_str().unwrap_or("op").to_string();
     let activation = rec["activationSeq"].as_i64().unwrap_or(1);
     let retry = rec["retrySeq"].as_i64().unwrap_or(1);
     let ids = executor::ExecIds { run_id: &run_id, step_id: &step_id, activation, retry };
-    let out = executor::execute(&client, &op, &run["inputs"], &workspace, timeout_ms, &ids).await;
-    db(&app, |c| repo::finish_step(c, &record_id, out.status, &out.outputs, &out.raw_output,
-        out.exit_code, out.error.as_deref(), out.timed_out, now, out.duration_ms));
-    executor::cleanup_result_dir(&ids);
-    match out.status {
-        "timeout" => db(&app, |c| repo::finalize_run(c, &run_id, "timeout", Some("timeout"), Some(&run_id), op["name"].as_str())),
-        "success" => db(&app, |c| repo::finalize_run(c, &run_id, "success", None, None, None)),
-        _ => db(&app, |c| repo::finalize_run(c, &run_id, "failed", Some("error"), None, None)),
+
+    let started = now_ms();
+    {
+        let _gate = live.dispatch_gate.read().await;
+        if live.cancel.load(Ordering::SeqCst) || live.force_pending.load(Ordering::SeqCst) {
+            return;
+        }
+        if !db(&app, |c| repo::start_step(c, &record_id, &run_id, started)) {
+            return;
+        }
     }
+    let out = executor::execute(&client, &op, &run["inputs"], &workspace, timeout_ms, &ids).await;
+    let n = {
+        let _gate = live.dispatch_gate.read().await;
+        if live.force_pending.load(Ordering::SeqCst) {
+            0
+        } else {
+            db(&app, |c| repo::finish_step(c, &record_id, out.status, &out.outputs, &out.raw_output,
+                out.exit_code, out.error.as_deref(), out.timed_out, started, out.duration_ms))
+        }
+    };
+    executor::cleanup_result_dir(&ids);
+    if n == 0 { return; }
+    let (status, tby, ts, to) = match out.status {
+        "timeout" => ("timeout", Some("timeout"), Some(run_id.as_str()), op["name"].as_str()),
+        "success" => ("success", None, None, None),
+        _ => ("failed", Some("error"), None, None),
+    };
+    engine_finalize(&app, &live, &run_id, status, tby, ts, to).await;
 }
 
 // ==================== Workflow Run（DAG 引擎） ====================
@@ -154,7 +235,7 @@ async fn drive_wf(app: Arc<App>, run_id: String) {
     let run = match load_run(&app, &run_id) { Some(r) => r, None => return };
     let wid = run["target"]["workflowId"].as_str().unwrap_or("").to_string();
     let wf = match db(&app, |c| repo::wf_by_id(c, &wid)) { Some(w) => w, None => {
-        db(&app, |c| repo::finalize_run(c, &run_id, "failed", Some("error"), None, None));
+        engine_finalize(&app, &live, &run_id, "failed", Some("error"), None, None).await;
         return;
     } };
     let nodes: Vec<Value> = wf["nodes"].as_array().cloned().unwrap_or_default();
@@ -193,8 +274,9 @@ async fn drive_wf(app: Arc<App>, run_id: String) {
     }
 
     loop {
-        // 终止检查（用户终止 / 超时 / 循环上限收敛）：不 kill 在跑 OP —— 本引擎按轮推进，轮间无在飞
+        // 终止检查（用户终止 / 超时 / 强制终止）：强制终止由处理器负责终态。
         if live.cancel.load(Ordering::SeqCst) {
+            if live.force_pending.load(Ordering::SeqCst) { return; }
             let reason = *live.reason.lock().unwrap();
             let status = if reason == Some("timeout") { "timeout" } else { "cancelled" };
             let tby = if reason == Some("timeout") { "timeout" } else { "cancelled" };
@@ -202,7 +284,7 @@ async fn drive_wf(app: Arc<App>, run_id: String) {
                 let r = load_run(&app, &run_id).unwrap_or(Value::Null);
                 (Some(r["timeoutStepId"].as_str().unwrap_or("").to_string()), Some(r["timeoutOpName"].as_str().unwrap_or("").to_string()))
             } else { (None, None) };
-            db(&app, |c| repo::finalize_run(c, &run_id, status, Some(tby), ts.as_deref(), to.as_deref()));
+            engine_finalize(&app, &live, &run_id, status, Some(tby), ts.as_deref(), to.as_deref()).await;
             return;
         }
 
@@ -245,9 +327,9 @@ async fn drive_wf(app: Arc<App>, run_id: String) {
             // 收敛判定：End 已到达（所有入边已决定且 ≥1 activated）且未置失败 → success；否则 failed（V11-B）
             let end_ok = end_reached_for(&end_in, &st);
             if end_ok && !run_failed {
-                db(&app, |c| repo::finalize_run(c, &run_id, "success", None, None, None));
+                engine_finalize(&app, &live, &run_id, "success", None, None, None).await;
             } else {
-                db(&app, |c| repo::finalize_run(c, &run_id, "failed", Some("error"), None, None));
+                engine_finalize(&app, &live, &run_id, "failed", Some("error"), None, None).await;
             }
             return;
         }
@@ -366,16 +448,23 @@ async fn run_node_once(app: Arc<App>, run_id: String, node: Value) -> (String, S
 
         let inputs = resolve_bindings(&run, &bindings, &app, &run_id);
         let ws_str = workspace.to_string_lossy().to_string();
-        let created = now_ms().to_string();
-        let record_id = db(&app, |c| {
-            let rid = repo::insert_step(c, &run_id, &nid, activation, retry_seq, &op, None,
-                client_id.as_deref(), "step", &inputs, &ws_str, "waiting", &created);
-            // 首个 step 落库的同一批次翻转 run 状态（running ⇒ step 已存在，terminate 处理器可见）
-            repo::flip_run_running(c, &run_id, &created);
-            rid
-        });
         let started = now_ms();
-        db(&app, |c| repo::update_step_status(c, &record_id, "running", Some(started), None));
+        let created = started.to_string();
+        let record_id = {
+            let _gate = live.dispatch_gate.read().await;
+            if live.cancel.load(Ordering::SeqCst) || live.force_pending.load(Ordering::SeqCst) {
+                return (nid.clone(), "cancelled".into());
+            }
+            let rid = match db(&app, |c| repo::insert_step_if_run_active(c, &run_id, &nid, activation, retry_seq,
+                &op, None, client_id.as_deref(), "step", &inputs, &ws_str, "waiting", &created)) {
+                Some(v) => v,
+                None => return (nid.clone(), "cancelled".into()),
+            };
+            if !db(&app, |c| repo::start_step(c, &rid, &run_id, started)) {
+                return (nid.clone(), "cancelled".into());
+            }
+            rid
+        };
         let timeout_ms = op["timeoutSeconds"].as_i64().unwrap_or(60) * 1000;
         let ids = executor::ExecIds { run_id: &run_id, step_id: &nid, activation, retry: retry_seq };
         // 未绑定/不存在 Client：该步直接失败，绝不静默回退为 bash 执行
@@ -387,10 +476,20 @@ async fn run_node_once(app: Arc<App>, run_id: String, node: Value) -> (String, S
                 exit_code: None, timed_out: false, duration_ms: 0,
             },
         };
-        db(&app, |c| repo::finish_step(c, &record_id, out.status, &out.outputs, &out.raw_output,
-            out.exit_code, out.error.as_deref(), out.timed_out, started, out.duration_ms));
+        let n = {
+            let _gate = live.dispatch_gate.read().await;
+            if live.force_pending.load(Ordering::SeqCst) {
+                0
+            } else {
+                db(&app, |c| repo::finish_step(c, &record_id, out.status, &out.outputs, &out.raw_output,
+                    out.exit_code, out.error.as_deref(), out.timed_out, started, out.duration_ms))
+            }
+        };
         // 先写库、后删目录：终态对前端可见后才清理临时结果目录。
         executor::cleanup_result_dir(&ids);
+        if n == 0 {
+            return (nid.clone(), "cancelled".into());
+        }
 
         if out.status == "timeout" {
             // 超时是终止信号：不走边、不重试、不回跳；立即终止整个 Run
@@ -452,6 +551,25 @@ fn resolve_bindings(run: &Value, bindings: &Value, app: &App, run_id: &str) -> V
         }
     }
     Value::Object(out)
+}
+
+// ==================== 启动恢复（服务重启自动终止遗留 active Run） ====================
+pub async fn recover_stale_runs(app: &App) -> Result<(), String> {
+    let cleanup = process::cleanup_startup(&app.run_dir).await;
+    let runs = db(app, |c| repo::active_runs(c));
+    let mut runs_cancelled = 0;
+    for run_id in &runs {
+        match db(app, |c| repo::cancel_run_immediately(c, run_id, "服务重启自动终止")) {
+            Ok(true) => runs_cancelled += 1,
+            Ok(false) => {}
+            Err(e) => return Err(format!("启动恢复取消 Run {} 失败: {}", run_id, e)),
+        }
+    }
+    log::info!(
+        "启动恢复完成：killed={} already_exited={} failed={} runs_cancelled={}",
+        cleanup.killed, cleanup.already_exited, cleanup.failed, runs_cancelled
+    );
+    Ok(())
 }
 
 // ==================== Scheduler（tokio-cron-scheduler 驱动，固定 skip 语义） ====================

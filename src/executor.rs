@@ -2,11 +2,12 @@
 // 按设计生成 main 文件 → 以固定 5 参数调用 APP 自带的包装脚本 `<runDir>/scripts/run.xxx` →
 // 入参经 stdin（INPUT_ARGS）+ W_AI_AUTO_* 环境变量注入 → 从 `.ai_auto_result-<executionId>/` 回收
 // stdout/stderr/rc，包装脚本 stdout 上的 `OUTPUT_ARGS:` 行解析为出参；超时按进程 kill。
+use crate::process::{self, ProcMeta};
 use crate::util::{b64_decode, b64_encode, now_ms};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 static RUN_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -31,6 +32,10 @@ pub struct ExecIds<'a> {
     pub step_id: &'a str,
     pub activation: i64,
     pub retry: i64,
+}
+
+pub fn exec_id(ids: &ExecIds<'_>) -> String {
+    format!("{}_{}_{}_{}", ids.run_id, ids.step_id, ids.activation, ids.retry)
 }
 
 fn valid_component(s: &str) -> bool {
@@ -69,7 +74,7 @@ pub fn validate_exec_ids(ids: &ExecIds<'_>) -> Result<(), String> {
 
 fn result_dir_in(root: &std::path::Path, ids: &ExecIds<'_>) -> Result<PathBuf, String> {
     validate_exec_ids(ids)?;
-    let exec_id = format!("{}_{}_{}_{}", ids.run_id, ids.step_id, ids.activation, ids.retry);
+    let exec_id = exec_id(ids);
     Ok(root.join(format!(".ai_auto_result-{}", exec_id)))
 }
 
@@ -159,7 +164,7 @@ pub async fn execute(
     ids: &ExecIds<'_>,
 ) -> ExecOutcome {
     let started = now_ms();
-    let exec_id = format!("{}_{}_{}_{}", ids.run_id, ids.step_id, ids.activation, ids.retry);
+    let exec_id = exec_id(ids);
     let op_id = op["opId"].as_str().unwrap_or("op");
     let ctype = client["type"].as_str().unwrap_or("bash");
     let content = op["content"].as_str().unwrap_or("");
@@ -168,22 +173,17 @@ pub async fn execute(
     let ws = normalize_workspace(workspace);
     let _ = tokio::fs::create_dir_all(&ws).await;
     let ws_abs: PathBuf = tokio::fs::canonicalize(&ws).await.unwrap_or(ws.clone());
-    // 去除 verbatim 前缀 \\?\（MSYS bash 不识别）
     let ws_str = ws_abs.to_string_lossy().to_string();
     let ws_str = ws_str.strip_prefix(r"\\?\").unwrap_or(&ws_str).to_string();
     let ws_abs = PathBuf::from(ws_str);
     let ext = match ctype { "bash" => "bash", "python" => "py", "powershell" => "ps1", _ => "prompt" };
     let main_file = ws_abs.join(format!(".main-{}-{}.{}", exec_id, op_id, ext));
-    // prompt 类：原始 OP.content 另存 .origin（仅主线程组装 final prompt 时用），main_file 写入组装后的 final prompt
     let origin_file = ws_abs.join(format!(".origin-{}-{}.prompt", exec_id, op_id));
     if prompt_mode {
         let _ = tokio::fs::write(&origin_file, content.as_bytes()).await;
     }
 
-    // 包装脚本目录（启动时已从二进制内嵌资源还原到 <exe 同级>/.automation/scripts）
     let scripts_dir = crate::scripts::ensure_scripts();
-    // 运行结果目录：.ai_auto_result-<executionId>/{stdout,stderr,rc,outputs.json}
-    // 目录由 engine/client_test 在写库后清理；execute 只负责生成与写入。
     let result_dir = match result_dir(ids) {
         Ok(p) => p,
         Err(e) => return ExecOutcome {
@@ -195,8 +195,7 @@ pub async fn execute(
     if let Err(e) = ensure_result_dir(&result_dir).await {
         return ExecOutcome {
             status: "failed", outputs: json!(null), raw_output: String::new(),
-            error: Some(e),
-            exit_code: None, timed_out: false,
+            error: Some(e), exit_code: None, timed_out: false,
             duration_ms: now_ms() - started,
         };
     }
@@ -206,21 +205,17 @@ pub async fn execute(
     let outputs_file = result_dir.join("outputs.json");
 
     if prompt_mode {
-        // final prompt = OP.content + meta 指令（主线程组装，大内容不进环境变量），写入 main_file
         let final_prompt = build_final_prompt(content, &ws_abs, &main_file, inputs, op, &outputs_file);
         let _ = tokio::fs::write(&main_file, final_prompt.as_bytes()).await;
     } else {
         let _ = tokio::fs::write(&main_file, &build_script_bytes(ctype, content)).await;
     }
 
-    // 出参名（OP 声明顺序）
     let out_names: Vec<String> = op["outputs"].as_array().map(|a| a.iter()
         .filter_map(|o| o.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
         .collect()).unwrap_or_default();
     let input_count = inputs.as_object().map(|o| o.len()).unwrap_or(0);
 
-    // stdin 协议（crud-01 §5.2）：每行 INPUT_ARGS: <key>: <base64(value)>；随后 OUTPUT_NAMES 行。
-    // prompt 类照常写入（协议不变），run.prompt 内部忽略不读取。
     let mut buf = String::new();
     if let Some(obj) = inputs.as_object() {
         for (k, v) in obj {
@@ -232,7 +227,6 @@ pub async fn execute(
     }
     let stdin_data = Some(buf);
 
-    // 构造命令：脚本类一律经包装脚本执行（固定 5 参数）；prompt 类由主线程直启外部 CLI
     let mut cmd = match ctype {
         "bash" => {
             let mut c = Command::new(client["binaryPath"].as_str().unwrap_or("bash"));
@@ -244,7 +238,6 @@ pub async fn execute(
             let mut c = Command::new(client["binaryPath"].as_str().unwrap_or("python"));
             c.arg(scripts_dir.join("run.py"))
                 .arg(&ws_abs).arg(&main_file).arg(&stdout_file).arg(&stderr_file).arg(&rc_file);
-            // Windows 重定向 stdio 默认跟随 ANSI 代码页（GBK）→ 强制 UTF-8，中文输出/出参不乱码
             c.env("PYTHONIOENCODING", "utf-8");
             c.env("PYTHONUNBUFFERED", "1");
             c
@@ -257,8 +250,6 @@ pub async fn execute(
             c
         }
         _ => {
-            // prompt：主线程已把 final prompt 写入 main_file；这里只起 run.prompt 包装脚本，由它按
-            // inputMode/argsTemplate 调外部 CLI，并把 CLI 的 stdout/stderr 落文件（结果解析仍在主线程）
             if cfg!(windows) {
                 let shell = client["binaryPath"].as_str().filter(|s| !s.is_empty()).unwrap_or("powershell");
                 let mut c = Command::new(shell);
@@ -275,7 +266,6 @@ pub async fn execute(
         }
     };
 
-    // 注入 Client 级环境变量（定义期配置；元素 {name, value, description}，description 不注入）
     if let Some(arr) = client["clientEnv"].as_array() {
         for e in arr {
             let name = e.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -283,7 +273,6 @@ pub async fn execute(
             cmd.env(name, e.get("value").and_then(|v| v.as_str()).unwrap_or(""));
         }
     }
-    // 执行上下文环境变量（crud-01 §5.2）：后注入，保留名不允许被 clientEnv 覆盖
     cmd.env("W_AI_AUTO_WORKSPACE", &ws_abs);
     cmd.env("W_AI_AUTO_RUN_ID", ids.run_id);
     cmd.env("W_AI_AUTO_STEP_ID", ids.step_id);
@@ -303,15 +292,19 @@ pub async fn execute(
         cmd.env("W_AI_AUTO_OP_OUTPUTS_FILE", &outputs_file);
     }
     if ctype == "python" { cmd.env("PYTHONIOENCODING", "utf-8"); }
-    // 第一层子进程工作目录：一律 = 包装脚本目录（脚本内部再 cd 到 workspace）
     cmd.current_dir(&scripts_dir);
-
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.as_std_mut().process_group(0);
+    }
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             let _ = tokio::fs::remove_file(&main_file).await;
+            if prompt_mode { let _ = tokio::fs::remove_file(&origin_file).await; }
             return ExecOutcome {
                 status: "failed", outputs: json!(null), raw_output: String::new(),
                 error: Some(format!("spawn 失败: {}", e)), exit_code: None, timed_out: false,
@@ -319,42 +312,116 @@ pub async fn execute(
             };
         }
     };
+    let pid = match child.id() {
+        Some(p) if p > 0 => p,
+        _ => {
+            let _ = child.kill().await;
+            let _ = tokio::fs::remove_file(&main_file).await;
+            if prompt_mode { let _ = tokio::fs::remove_file(&origin_file).await; }
+            return ExecOutcome {
+                status: "failed", outputs: json!(null), raw_output: String::new(),
+                error: Some("无法获取子进程 PID".into()), exit_code: None, timed_out: false,
+                duration_ms: now_ms() - started,
+            };
+        }
+    };
+    #[cfg(unix)]
+    let pgid = Some(pid as i32);
+    #[cfg(not(unix))]
+    let pgid: Option<i32> = None;
+    let identity = match process::probe_identity(pid, &exec_id) {
+        process::ProbeResult::Found { identity, .. } => identity,
+        _ => String::new(),
+    };
+    let meta = ProcMeta {
+        exec_id: exec_id.clone(), run_id: ids.run_id.to_string(), step_id: ids.step_id.to_string(),
+        activation: ids.activation, retry: ids.retry, pid, pgid, identity, started_at_ms: started,
+    };
+    let mut guard = match process::register(&run_dir(), &meta) {
+        Ok(g) => g,
+        Err(e) => {
+            let still_running = child.try_wait().map(|s| s.is_none()).unwrap_or(true);
+            if still_running {
+                let killed = process::kill_tree_unchecked(pid, pgid).await;
+                if !killed { let _ = child.kill().await; }
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), child.wait()).await;
+            }
+            let _ = tokio::fs::remove_file(&main_file).await;
+            if prompt_mode { let _ = tokio::fs::remove_file(&origin_file).await; }
+            return ExecOutcome {
+                status: "failed", outputs: json!(null), raw_output: String::new(),
+                error: Some(format!("进程注册失败: {}", e)), exit_code: None, timed_out: false,
+                duration_ms: now_ms() - started,
+            };
+        }
+    };
+
     if let Some(data) = stdin_data {
         if let Some(mut si) = child.stdin.take() {
             let _ = si.write_all(data.as_bytes()).await;
             let _ = si.shutdown().await;
         }
     }
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let out_task = tokio::spawn(async move {
+        let mut b = Vec::new();
+        if let Some(r) = stdout_pipe.as_mut() { let _ = r.read_to_end(&mut b).await; }
+        b
+    });
+    let err_task = tokio::spawn(async move {
+        let mut b = Vec::new();
+        if let Some(r) = stderr_pipe.as_mut() { let _ = r.read_to_end(&mut b).await; }
+        b
+    });
 
-    let wait = child.wait_with_output();
-    let outcome = match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms.max(1) as u64), wait).await {
-        Err(_) => ExecOutcome {
-            status: "timeout", outputs: json!(null),
-            raw_output: format!("Timeout after {}ms", timeout_ms),
-            error: Some("timeout".into()), exit_code: None, timed_out: true,
-            duration_ms: now_ms() - started,
-        },
-        Ok(Err(e)) => ExecOutcome {
-            status: "failed", outputs: json!(null), raw_output: String::new(),
-            error: Some(format!("wait 失败: {}", e)), exit_code: None, timed_out: false,
-            duration_ms: now_ms() - started,
-        },
-        Ok(Ok(out)) => {
-            // 包装脚本自身的 stdout 只承载 OUTPUT_ARGS 协议行；用户/CLI stdout 在结果文件里
-            let wrapper_stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let wait = child.wait();
+    let wait_res = tokio::time::timeout(std::time::Duration::from_millis(timeout_ms.max(1) as u64), wait).await;
+    let outcome = match wait_res {
+        Err(_) => {
+            let kill = process::kill_tree(&meta).await;
+            if let process::KillOutcome::Failed(reason) = &kill {
+                log::warn!("exec={} 超时终止进程树失败，保留注册文件: {}", exec_id, reason);
+                guard.keep();
+            }
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), child.wait()).await;
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(300), async {
+                let _ = out_task.await;
+                let _ = err_task.await;
+            }).await;
+            let mut err = "timeout".to_string();
+            if let process::KillOutcome::Failed(reason) = kill { err = format!("timeout: {}", reason); }
+            ExecOutcome {
+                status: "timeout", outputs: json!(null),
+                raw_output: format!("Timeout after {}ms", timeout_ms),
+                error: Some(err), exit_code: None, timed_out: true,
+                duration_ms: now_ms() - started,
+            }
+        }
+        Ok(Err(e)) => {
+            let _ = out_task.await;
+            let _ = err_task.await;
+            ExecOutcome {
+                status: "failed", outputs: json!(null), raw_output: String::new(),
+                error: Some(format!("wait 失败: {}", e)), exit_code: None, timed_out: false,
+                duration_ms: now_ms() - started,
+            }
+        }
+        Ok(Ok(status)) => {
+            let out = out_task.await.unwrap_or_default();
+            let err_bytes = err_task.await.unwrap_or_default();
+            let _wrapper_stderr = String::from_utf8_lossy(&err_bytes).to_string();
+            let wrapper_stdout = String::from_utf8_lossy(&out).to_string();
             let cli_stdout = tokio::fs::read_to_string(&stdout_file).await.unwrap_or_default();
             let err_text = tokio::fs::read_to_string(&stderr_file).await.unwrap_or_default();
             let rc_from_file: Option<i64> = tokio::fs::read_to_string(&rc_file).await.ok()
                 .and_then(|s| s.trim().parse::<i64>().ok());
-            // prompt 类：outputs = 声明出参的 K/V（JSON 对象）；rawOutput = stdout 按 jsonPath 的解析值，
-            // 解析不到才回退 CLI 原始 stdout。脚本类：outputs 来自 OUTPUT_ARGS，rawOutput = 脚本 stdout 全文。
             let (outputs, raw_output) = if prompt_mode {
                 parse_prompt_result(client, op, &cli_stdout, &outputs_file)
             } else {
                 (parse_outputs(&wrapper_stdout), cli_stdout)
             };
-            // 退出码统一取 rc_file（prompt 类由 run.prompt 写 CLI 的退出码）
-            let code = rc_from_file.or_else(|| out.status.code().map(|c| c as i64));
+            let code = rc_from_file.or_else(|| status.code().map(|c| c as i64));
             let success = code.map(|c| exit_ok(client, c)).unwrap_or(false);
             ExecOutcome {
                 status: if success { "success" } else { "failed" },
@@ -366,12 +433,12 @@ pub async fn execute(
         }
     };
 
-    let _ = tokio::fs::remove_file(&main_file).await;      // 运行后清理 main 文件
-    if prompt_mode { let _ = tokio::fs::remove_file(&origin_file).await; }   // prompt 原始输入
-    // 结果目录保留：engine 在 finish_step 写终态后清理，client_test 使用完清理，
-    // 启动时清理异常退出残留。execute 不得提前删除。
+    let _ = tokio::fs::remove_file(&main_file).await;
+    if prompt_mode { let _ = tokio::fs::remove_file(&origin_file).await; }
+    drop(guard);
     outcome
 }
+
 
 /// prompt 类 final prompt 组装（crud-01 §5.5④）：用户 OP.content + meta 指令（入参 K:V、出参定义含描述、
 /// 输出要求、main file 指引）。大内容不进环境变量/stdin，统一写在 main_file 里交给 run.prompt。

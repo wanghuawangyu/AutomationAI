@@ -1,7 +1,7 @@
 // job_runs / step_records 表：运行实例与步骤记录的读写与状态推进
 use super::utils::{q_map, stx};
 use crate::util::{now_ms, uuid32};
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, Connection, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 
 
@@ -145,6 +145,7 @@ pub fn insert_step(conn: &Connection, run_id: &str, step_id: &str, activation: i
     record_id
 }
 
+#[allow(dead_code)]
 pub fn update_step_status(conn: &Connection, record_id: &str, status: &str, started: Option<i64>, finished: Option<i64>) {
     match (started, finished) {
         (Some(s), _) => { conn.execute("UPDATE step_records SET status=?2, started_at_ms=?3 WHERE record_id=?1", params![record_id, status, s.to_string()]).unwrap(); }
@@ -153,26 +154,147 @@ pub fn update_step_status(conn: &Connection, record_id: &str, status: &str, star
     }
 }
 
-pub fn finish_step(conn: &Connection, record_id: &str, status: &str, outputs: &Value, raw: &str, exit_code: Option<i64>, error: Option<&str>, timed_out: bool, started: i64, duration: i64) {
-    let finished = now_ms();
-    conn.execute(
-        "UPDATE step_records SET status=?2, outputs=?3, raw_output=?4, exit_code=?5, error=?6, timed_out=?7, finished_at_ms=?8, duration_ms=?9 WHERE record_id=?1",
-        params![record_id, status, serde_json::to_string(outputs).unwrap(), raw, exit_code, error, timed_out as i64, finished.to_string(), duration],
-    ).unwrap();
+/// 仅当 Run 仍为 waiting/running 时插入 step，并把 Run 翻为 running；用于 Workflow 派发闸门。
+#[allow(clippy::too_many_arguments)]
+pub fn insert_step_if_run_active(conn: &Connection, run_id: &str, step_id: &str, activation: i64, retry: i64,
+                                 op: &Value, node: Option<&Value>, client_id: Option<&str>, source: &str,
+                                 inputs: &Value, workspace: &str, status: &str, created: &str) -> Option<String> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).ok()?;
+    let active: bool = tx.query_row(
+        "SELECT 1 FROM job_runs WHERE run_id=?1 AND status IN ('waiting','running')",
+        params![run_id], |_| Ok(true),
+    ).unwrap_or(false);
+    if !active { return None; }
+    let rid = insert_step(&tx, run_id, step_id, activation, retry, op, node, client_id, source,
+        inputs, workspace, status, created);
+    flip_run_running(&tx, run_id, created);
+    tx.commit().ok()?;
+    Some(rid)
 }
 
-/// 终态化 Run（status / terminated_by / finished / duration / updated）
+/// 条件启动 step：Run 必须仍 active，step 必须 waiting；未命中回滚（含 Run 的 waiting→running 翻转）。
+pub fn start_step(conn: &Connection, record_id: &str, run_id: &str, started_at: i64) -> bool {
+    let Ok(tx) = Transaction::new_unchecked(conn, TransactionBehavior::Immediate) else { return false };
+    let now = started_at.to_string();
+    flip_run_running(&tx, run_id, &now);
+    let n = tx.execute(
+        "UPDATE step_records SET status='running', started_at_ms=?3 WHERE record_id=?1 AND run_id=?2 AND status='waiting'
+         AND EXISTS(SELECT 1 FROM job_runs WHERE run_id=?2 AND status IN ('waiting','running'))",
+        params![record_id, run_id, now],
+    ).unwrap_or(0);
+    if n == 0 {
+        let _ = tx.rollback();
+        return false;
+    }
+    tx.commit().is_ok()
+}
+
+pub fn finish_step(conn: &Connection, record_id: &str, status: &str, outputs: &Value, raw: &str, exit_code: Option<i64>, error: Option<&str>, timed_out: bool, _started: i64, duration: i64) -> usize {
+    let finished = now_ms();
+    conn.execute(
+        "UPDATE step_records SET status=?2, outputs=?3, raw_output=?4, exit_code=?5, error=?6, timed_out=?7, finished_at_ms=?8, duration_ms=?9 WHERE record_id=?1 AND status='running'",
+        params![record_id, status, serde_json::to_string(outputs).unwrap(), raw, exit_code, error, timed_out as i64, finished.to_string(), duration],
+    ).unwrap()
+}
+
+/// 终态化 Run（status / terminated_by / finished / duration / updated）；只允许从 active 状态写入。
 pub fn finalize_run(conn: &Connection, run_id: &str, status: &str, terminated_by: Option<&str>,
-                    timeout_step: Option<&str>, timeout_op: Option<&str>) {
+                    timeout_step: Option<&str>, timeout_op: Option<&str>) -> usize {
     let finished = now_ms();
     let started: Option<String> = conn.query_row("SELECT started_at_ms FROM job_runs WHERE run_id=?1", params![run_id], |r| r.get(0)).ok();
     let duration: Option<i64> = started.as_ref().and_then(|s| s.parse::<i64>().ok()).map(|s| finished - s);
-    conn.execute(
-        "UPDATE job_runs SET status=?2, terminated_by=?3, timeout_step_id=?4, timeout_op_name=?5, finished_at_ms=?6, duration_ms=?7, updated_at_ms=?8 WHERE run_id=?1",
+    let n = conn.execute(
+        "UPDATE job_runs SET status=?2, terminated_by=?3, timeout_step_id=?4, timeout_op_name=?5, finished_at_ms=?6, duration_ms=?7, updated_at_ms=?8 WHERE run_id=?1 AND status IN ('waiting','running','terminating')",
         params![run_id, status, terminated_by, timeout_step, timeout_op, finished.to_string(), duration, finished.to_string()],
     ).unwrap();
-    // 终态化时把仍在 waiting 的步骤置 cancelled（停止后续调度）
-    conn.execute("UPDATE step_records SET status='cancelled' WHERE run_id=?1 AND status='waiting'", params![run_id]).unwrap();
+    if n > 0 {
+        // 终态化时把仍在 waiting 的步骤置 cancelled（停止后续调度）
+        conn.execute("UPDATE step_records SET status='cancelled' WHERE run_id=?1 AND status='waiting'", params![run_id]).unwrap();
+    }
+    n
+}
+
+pub fn cancel_waiting_steps(conn: &Connection, run_id: &str) -> usize {
+    conn.execute("UPDATE step_records SET status='cancelled' WHERE run_id=?1 AND status='waiting'", params![run_id]).unwrap_or(0)
+}
+
+/// 只取消本次强杀成功的 running step；其它状态（尤其已自然完成）保持不动。
+pub fn cancel_steps(conn: &Connection, run_id: &str, record_ids: &[String], error: &str) -> Result<usize, String> {
+    let now = now_ms();
+    let mut n = 0;
+    for rid in record_ids {
+        n += conn.execute(
+            "UPDATE step_records SET status='cancelled', error=?3, finished_at_ms=?4, duration_ms=?4-COALESCE(CAST(started_at_ms AS INTEGER),CAST(created_at_ms AS INTEGER),?4), timed_out=0 WHERE record_id=?1 AND run_id=?2 AND status='running'",
+            params![rid, run_id, error, now],
+        ).map_err(|e| format!("取消 step 失败 {}: {}", rid, e))?;
+    }
+    Ok(n)
+}
+
+pub fn set_run_terminating_if_running(conn: &Connection, run_id: &str) -> usize {
+    conn.execute(
+        "UPDATE job_runs SET status='terminating', updated_at_ms=?2 WHERE run_id=?1 AND status='running'",
+        params![run_id, now_ms().to_string()],
+    ).unwrap_or(0)
+}
+
+/// 手工强杀成功与启动恢复的唯一 Run 级收敛入口。
+/// 返回 false 表示 Run 已不在 waiting/running/terminating（不修改任何数据）。
+pub fn cancel_run_immediately(conn: &Connection, run_id: &str, running_error: &str) -> Result<bool, String> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(|e| format!("开启取消事务失败: {}", e))?;
+    let row: Option<(String, Option<String>, Option<String>)> = tx.query_row(
+        "SELECT status, started_at_ms, created_at_ms FROM job_runs WHERE run_id=?1",
+        params![run_id],
+        |r| Ok((r.get(0)?, r.get(1).ok(), r.get(2).ok())),
+    ).ok();
+    let Some((status, started, created)) = row else {
+        return Ok(false);
+    };
+    if !matches!(status.as_str(), "waiting" | "running" | "terminating") {
+        return Ok(false);
+    }
+    let now = now_ms();
+    let mut running: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    {
+        let mut st = tx.prepare("SELECT record_id, started_at_ms, created_at_ms FROM step_records WHERE run_id=?1 AND status='running'")
+            .map_err(|e| format!("查询 running step 失败: {}", e))?;
+        let rows = st.query_map(params![run_id], |r| Ok((r.get(0)?, r.get(1).ok(), r.get(2).ok())))
+            .map_err(|e| format!("查询 running step 失败: {}", e))?;
+        for r in rows.flatten() {
+            running.push(r);
+        }
+    }
+    for (rid, started, created) in &running {
+        let base = started.as_ref().or(created.as_ref()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(now);
+        tx.execute(
+            "UPDATE step_records SET status='cancelled', error=?2, finished_at_ms=?3, duration_ms=?4, timed_out=0 WHERE record_id=?1 AND status='running'",
+            params![rid, running_error, now.to_string(), now - base],
+        ).map_err(|e| format!("取消 running step 失败 {}: {}", rid, e))?;
+    }
+    tx.execute("UPDATE step_records SET status='cancelled' WHERE run_id=?1 AND status='waiting'", params![run_id])
+        .map_err(|e| format!("取消 waiting step 失败: {}", e))?;
+    let base = started.as_ref().or(created.as_ref()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(now);
+    let n = tx.execute(
+        "UPDATE job_runs SET status='cancelled', terminated_by='cancelled', timeout_step_id=NULL, timeout_op_name=NULL, finished_at_ms=?2, duration_ms=?3, updated_at_ms=?2 WHERE run_id=?1 AND status IN ('waiting','running','terminating')",
+        params![run_id, now.to_string(), now - base],
+    ).map_err(|e| format!("取消 Run 失败: {}", e))?;
+    if n == 0 {
+        return Ok(false);
+    }
+    tx.commit().map_err(|e| format!("提交取消事务失败: {}", e))?;
+    Ok(true)
+}
+
+pub fn active_runs(conn: &Connection) -> Vec<String> {
+    let mut st = match conn.prepare("SELECT run_id FROM job_runs WHERE status IN ('running','terminating') ORDER BY created_at_ms") {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let rows = match st.query_map([], |r| r.get::<_, String>(0)) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    rows.filter_map(|x| x.ok()).collect()
 }
 
 pub fn touch_run(conn: &Connection, run_id: &str) {

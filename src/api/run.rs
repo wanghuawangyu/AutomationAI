@@ -4,6 +4,7 @@ use crate::engine;
 use crate::executor;
 use crate::io;
 use crate::live_output;
+use crate::process;
 use crate::repo;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
@@ -12,6 +13,8 @@ use axum::Json;
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::task::JoinSet;
 
 pub async fn runs_list(State(app): State<std::sync::Arc<App>>) -> Resp {
     // 运行历史列表一次性计算 can-retry：批量取 Workflow / Job 摘要，避免每个 Run 再发一条 HTTP 请求
@@ -227,10 +230,158 @@ pub async fn run_step_output(
     output_response(StatusCode::OK, body)
 }
 
-pub async fn run_terminate(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
+fn parse_force(body: Option<Json<Value>>) -> Result<bool, String> {
+    let Some(Json(v)) = body else { return Ok(false) };
+    let obj = v.as_object().ok_or_else(|| "请求体必须是 JSON 对象".to_string())?;
+    match obj.get("force") {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err("force 必须是布尔值".to_string()),
+    }
+}
+
+fn is_terminal(status: &str) -> bool {
+    matches!(status, "success" | "failed" | "timeout" | "cancelled")
+}
+
+fn force_failed(failed: Vec<Value>) -> Resp {
+    let first = failed.first().and_then(|v| v["reason"].as_str()).unwrap_or("KILL_FAILED");
+    let msg = format!("强制终止失败：{} 个进程未能确认退出（{}）", failed.len(), first);
+    (StatusCode::CONFLICT, Json(json!({
+        "error": { "code": "FORCE_TERMINATE_FAILED", "message": msg, "details": { "failedSteps": failed } }
+    })))
+}
+
+async fn force_terminate(app: Arc<App>, id: String) -> Resp {
+    if !app.begin_force(&id).await {
+        return err(StatusCode::CONFLICT, "FORCE_TERMINATE_IN_PROGRESS", "强制终止正在进行中");
+    }
+    let live = app.live_of(&id);
+    let gate = live.dispatch_gate.write().await;
+    let run = match db(&app, |c| repo::run_by_id(c, &id)) {
+        Some(v) => v,
+        None => {
+            drop(gate);
+            app.end_force(&id).await;
+            app.forget_live_if_terminal(&id);
+            return err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在");
+        }
+    };
+    let status = run["status"].as_str().unwrap_or("").to_string();
+    if !matches!(status.as_str(), "waiting" | "running" | "terminating") {
+        drop(gate);
+        app.end_force(&id).await;
+        app.forget_live_if_terminal(&id);
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", "Run 已处于终态，不可终止");
+    }
+    app.arm_force(&id);
+    db(&app, |c| repo::cancel_waiting_steps(c, &id));
+    let running: Vec<Value> = run["steps"].as_array().cloned().unwrap_or_default()
+        .into_iter().filter(|s| s["status"].as_str() == Some("running")).collect();
+    let mut jobs = JoinSet::new();
+    for s in running {
+        let root = app.run_dir.clone();
+        let run_id = id.clone();
+        jobs.spawn(async move {
+            let step_id = s["stepId"].as_str().unwrap_or("").to_string();
+            let op_name = s["opName"].as_str().unwrap_or("").to_string();
+            let record_id = s["recordId"].as_str().unwrap_or("").to_string();
+            let ids = executor::ExecIds {
+                run_id: &run_id, step_id: &step_id,
+                activation: s["activationSeq"].as_i64().unwrap_or(1),
+                retry: s["retrySeq"].as_i64().unwrap_or(1),
+            };
+            let exec = executor::exec_id(&ids);
+            // start_step 先于 spawn 置 running；极短时间内注册文件可能尚未落盘，做有界等待。
+            let mut meta = None;
+            for _ in 0..30 {
+                meta = process::read_meta(&root, &exec);
+                if meta.is_some() { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            let meta = match meta {
+                Some(m) => m,
+                None => return (record_id, step_id, op_name, Err("PROCESS_NOT_FOUND".to_string())),
+            };
+            match process::kill_tree(&meta).await {
+                process::KillOutcome::Killed | process::KillOutcome::AlreadyExited => (record_id, step_id, op_name, Ok(())),
+                process::KillOutcome::Failed(e) => (record_id, step_id, op_name, Err(e)),
+            }
+        });
+    }
+    let mut killed = Vec::new();
+    let mut failed = Vec::new();
+    while let Some(joined) = jobs.join_next().await {
+        let (record_id, step_id, op_name, res) = match joined {
+            Ok(v) => v,
+            Err(e) => {
+                failed.push(json!({"stepId":"", "opName":"", "reason":format!("KILL_FAILED: {}", e)}));
+                continue;
+            }
+        };
+        match res {
+            Ok(()) => killed.push(record_id),
+            Err(reason) => failed.push(json!({"stepId": step_id, "opName": op_name, "reason": reason})),
+        }
+    }
+
+    if !failed.is_empty() {
+        if let Err(e) = db(&app, |c| repo::cancel_steps(c, &id, &killed, "强制终止")) {
+            drop(gate);
+            app.end_force(&id).await;
+            return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e);
+        }
+        if run["target"]["kind"].as_str() == Some("workflow") {
+            db(&app, |c| repo::set_run_terminating_if_running(c, &id));
+        }
+        drop(gate);
+        app.end_force(&id).await;
+        return force_failed(failed);
+    }
+
+    let cancelled = db(&app, |c| repo::cancel_run_immediately(c, &id, "强制终止"));
+    let result = match cancelled {
+        Err(e) => {
+            drop(gate);
+            app.end_force(&id).await;
+            return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e);
+        }
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            let now = db(&app, |c| repo::run_by_id(c, &id));
+            match now.as_ref().and_then(|r| r["status"].as_str()) {
+                Some("cancelled") => Ok(()),
+                _ => Err(()),
+            }
+        }
+    };
+    drop(gate);
+    app.end_force(&id).await;
+    app.forget_live_if_terminal(&id);
+    match result {
+        Ok(()) => ok(json!({"ok": true})),
+        Err(()) => (
+            StatusCode::CONFLICT,
+            Json(json!({"error": {"code": "FORCE_TERMINATE_FAILED", "message": "强制终止失败：Run 已进入其它终态", "details": {"failedSteps": [{"stepId": "", "opName": "", "reason": "RUN_ALREADY_TERMINAL"}]}}})),
+        ),
+    }
+}
+
+pub async fn run_terminate(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>,
+                           body: Option<Json<Value>>) -> Resp {
+    let force = match parse_force(body) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
     let run = match db(&app, |c| repo::run_by_id(c, &id)) { Some(v) => v, None => return err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在") };
+    if force {
+        return force_terminate(app, id).await;
+    }
+    if app.is_force_inflight(&id).await || app.force_pending(&id) {
+        return err(StatusCode::CONFLICT, "FORCE_TERMINATE_IN_PROGRESS", "强制终止正在进行或待重试，请继续使用强制终止");
+    }
     let status = run["status"].as_str().unwrap_or("");
-    if matches!(status, "success" | "failed" | "timeout" | "cancelled") {
+    if is_terminal(status) {
         return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", "Run 已处于终态，不可终止");
     }
     if status == "terminating" {
@@ -244,10 +395,10 @@ pub async fn run_terminate(State(app): State<std::sync::Arc<App>>, Path(id): Pat
     }
     if status == "waiting" {
         db(&app, |c| repo::finalize_run(c, &id, "cancelled", Some("cancelled"), None, None));
+        app.forget_live_if_terminal(&id);
         return ok(json!({"ok": true}));
     }
     // running：Workflow → 停派发 + 取消 waiting + 等在跑 OP 收敛（terminating 中间态）
-    // workflow run 一律走 terminating：首个 step 可能尚未派发（run 先于 step 可见），此时交给引擎 cancel 标记在下一调度点收敛
     let has_running = run["steps"].as_array().cloned().unwrap_or_default().iter().any(|s| s["status"].as_str() == Some("running"));
     app.cancel(&id, "user");
     if terminate_via_terminating(run["target"]["kind"].as_str().unwrap_or(""), has_running) {
@@ -257,6 +408,7 @@ pub async fn run_terminate(State(app): State<std::sync::Arc<App>>, Path(id): Pat
         });
     } else {
         db(&app, |c| repo::finalize_run(c, &id, "cancelled", Some("cancelled"), None, None));
+        app.forget_live_if_terminal(&id);
     }
     ok(json!({"ok": true}))
 }

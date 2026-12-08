@@ -5,6 +5,7 @@ mod engine;
 mod executor;
 mod io;
 mod live_output;
+mod process;
 mod repo;
 mod scripts;
 mod settings;
@@ -169,16 +170,20 @@ async fn run_daemon(args: StartArgs) -> Result<(), Box<dyn std::error::Error>> {
     // 包装脚本（crud-01 §5.5）：启动时把内嵌脚本还原到 <exe 同级>/.automation/scripts
     let scripts_dir = scripts::ensure_scripts();
     log::info!("scripts_dir={}", scripts_dir.display());
-    // 启动清理：上一次进程遗留的 .ai_auto_result-<executionId>/ 临时结果目录
-    executor::cleanup_stale_result_dirs(&run_dir);
     let app = Arc::new(App {
         db: pool,
         settings: Mutex::new(st),
         run_dir: run_dir.clone(),
         static_dir,
         live: Mutex::new(HashMap::new()),
+        force_inflight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         started_at: util::now_ms(),
     });
+
+    // 先恢复遗留 active Run 与进程，再清理结果目录/启动调度器，确保 HTTP 可用前状态已收敛。
+    engine::recover_stale_runs(&app).await?;
+    // 启动清理：上一次进程遗留的 .ai_auto_result-<executionId>/ 临时结果目录
+    executor::cleanup_stale_result_dirs(&run_dir);
 
     engine::spawn_scheduler(app.clone());
     let static_dir_used = app.static_dir.clone();

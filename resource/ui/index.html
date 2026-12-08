@@ -169,6 +169,12 @@
   .modal-head{padding:16px 20px;border-bottom:1px solid var(--border-soft);font-size:15px;font-weight:620}
   .modal-body{padding:20px;overflow-y:auto}
   .modal-foot{display:flex;justify-content:flex-end;gap:8px;padding:14px 20px;border-top:1px solid var(--border-soft);background:#fafbfd}
+  .terminate-foot{justify-content:space-between}
+  .terminate-foot-right{display:flex;gap:8px}
+  .btn-force-solid{color:#fff;background:var(--failed);border-color:var(--failed)}
+  .btn-force-solid:hover{background:#b91c1c}
+  .btn-force-solid:disabled{opacity:.45;cursor:not-allowed}
+  #forceTerminateModal{z-index:55}
   .modal .field{margin-bottom:14px}
   .modal .field:last-child{margin-bottom:0}
   .modal .field label{display:block;font-size:12.5px;color:var(--text-2);margin-bottom:5px;font-weight:500}
@@ -251,6 +257,7 @@
         </div>
         <div class="head-actions">
           <button class="btn" id="opRerunBtn" onclick="openRerun('check_tests')">重跑</button>
+          <span id="opActionButtons"></span>
         </div>
       </div>
 
@@ -494,12 +501,35 @@
         即将终止正在运行的 Run：<strong id="terminateName">deploy_workflow</strong>
       </div>
       <div style="margin-top:12px;font-size:12.5px;color:#96660a;background:#fff8e9;border:1px solid #f3e4bd;border-radius:8px;padding:10px 13px">
-        ⚠ 终止后当前 Run 状态为 cancelled，未执行的节点无执行记录（显示为未执行），不支持重试，只能重跑。
+        ⚠ 普通终止会停止派发并等待在跑 OP 收敛；强制终止会立即 kill 整个进程树、取消所有 waiting step，且不可撤销。
+      </div>
+    </div>
+    <div class="modal-foot terminate-foot">
+      <button class="btn btn-danger btn-force-solid" id="forceTerminateBtn" onclick="openForceTerminate(currentActionRunId)">强制终止</button>
+      <div class="terminate-foot-right">
+        <button class="btn" id="normalTerminateBtn" onclick="doTerminate()">确认终止</button>
+        <button class="btn" onclick="closeModal('terminateModal')">取消</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 强制终止二次确认弹窗 ==================== -->
+<div class="overlay" id="forceTerminateModal">
+  <div class="modal" style="max-width:440px">
+    <div class="modal-head">确认强制终止</div>
+    <div class="modal-body">
+      <div style="font-size:13px;line-height:1.9">
+        将立即 kill 该 Run 的整个进程树、取消所有 waiting step，Run 立即变为 cancelled，不可撤销。
+      </div>
+      <div class="field" style="margin-top:14px">
+        <label>请输入 YES 确认</label>
+        <input type="text" id="forceConfirmInput" placeholder="请输入 YES 确认" autocomplete="off" oninput="syncForceConfirm()" />
       </div>
     </div>
     <div class="modal-foot">
-      <button class="btn" onclick="closeModal('terminateModal')">取消</button>
-      <button class="btn btn-danger" onclick="doTerminate()">确认终止</button>
+      <button class="btn" id="forceCancelBtn" onclick="closeModal('forceTerminateModal')">取消</button>
+      <button class="btn btn-danger btn-force-solid" id="forceConfirmBtn" disabled onclick="doForceTerminate()">确认强制终止</button>
     </div>
   </div>
 </div>
@@ -905,10 +935,10 @@
     var rerunInfo = canRerunOf(r);
     var actions = '';
     if (r.status === 'running') {
-      var opStepRunning = !!r.target && r.target.kind === 'op' && (r.steps || []).some(function (s) { return s.status === 'running'; });
-      actions += opStepRunning
-        ? '<button class="btn btn-sm btn-danger" title="终止失败：OP 正在运行，不可终止" onclick="alert(\'终止失败：OP 正在运行，不可终止\')">终止</button>'
-        : '<button class="btn btn-sm btn-danger" onclick="openTerminate(\'' + escText(r.runId) + '\')">终止</button>';
+      actions += '<button class="btn btn-sm btn-danger" onclick="openTerminate(\'' + escText(r.runId) + '\')">终止</button>';
+    }
+    if (r.status === 'terminating') {
+      actions += '<button class="btn btn-sm btn-danger" onclick="openTerminatingForce(\'' + escText(r.runId) + '\')">强制终止</button>';
     }
     if (r.status === 'success' || r.status === 'failed' || r.status === 'timeout' || r.status === 'cancelled') {
       actions += retryInfo.ok
@@ -1208,6 +1238,21 @@
     var opRerunBtn = document.getElementById('opRerunBtn');
     if (opRerunBtn) {
       opRerunBtn.onclick = function () { openRerun(runData ? runData.runId : name); };
+    }
+    var opActions = document.getElementById('opActionButtons');
+    if (opActions) {
+      opActions.innerHTML = '';
+      var st = runData ? runData.status : '';
+      if (st === 'running' || st === 'terminating') {
+        var tb = document.createElement('button');
+        tb.className = 'btn btn-danger';
+        tb.textContent = st === 'running' ? '终止' : '强制终止';
+        tb.onclick = function () {
+          if (!runData) return;
+          if (st === 'running') openTerminate(runData.runId); else openTerminatingForce(runData.runId);
+        };
+        opActions.appendChild(tb);
+      }
     }
 
     var triggerText = '';
@@ -1794,6 +1839,8 @@
     var rerunInfo = canRerunOf(run);
     if (run.status === 'running') {
       headActions.innerHTML = '<button class="btn btn-danger" onclick="openTerminate(\'' + escText(run.runId) + '\')">终止</button>';
+    } else if (run.status === 'terminating') {
+      headActions.innerHTML = '<button class="btn btn-danger" onclick="openTerminatingForce(\'' + escText(run.runId) + '\')">强制终止</button>';
     } else if (run.status === 'success' || run.status === 'failed' || run.status === 'timeout' || run.status === 'cancelled') {
       headActions.innerHTML =
         (retryInfo.ok
@@ -2139,22 +2186,79 @@
   /* ==================== 终止（接口：POST /api/runs/{runId}/terminate） ==================== */
   function openTerminate(runId) {
     var run = RUN_BY_ID[runId];
-    // G9：target=OP 且该 OP 步骤已开始执行 → 不可终止（crud-05 3.5.6：409 RUN_NOT_TERMINABLE）
-    if (run && run.target && run.target.kind === 'op' && (run.steps || []).some(function (s) { return s.status === 'running'; })) {
-      alert('终止失败：OP 正在运行，不可终止');
-      return;
-    }
     currentActionRunId = runId;
     document.getElementById('terminateName').textContent = (run && run.name) || runId;
+    var opRunning = !!(run && run.target && run.target.kind === 'op'
+      && (run.steps || []).some(function (s) { return s.status === 'running'; }));
+    var normalBtn = document.getElementById('normalTerminateBtn');
+    if (normalBtn) {
+      normalBtn.disabled = opRunning;
+      normalBtn.title = opRunning ? 'OP 正在运行，请使用强制终止' : '';
+    }
     openModal('terminateModal');
+  }
+
+  function openForceTerminate(runId) {
+    if (!runId) return;
+    currentActionRunId = runId;
+    var input = document.getElementById('forceConfirmInput');
+    var btn = document.getElementById('forceConfirmBtn');
+    var cancel = document.getElementById('forceCancelBtn');
+    if (input) input.value = '';
+    if (btn) { btn.disabled = true; btn.textContent = '确认强制终止'; }
+    if (cancel) cancel.disabled = false;
+    openModal('forceTerminateModal');
+    if (input) input.focus();
+  }
+
+  function openTerminatingForce(runId) {
+    openForceTerminate(runId);
+  }
+
+  function syncForceConfirm() {
+    var input = document.getElementById('forceConfirmInput');
+    var btn = document.getElementById('forceConfirmBtn');
+    if (btn) btn.disabled = !(input && input.value.trim() === 'YES');
   }
 
   function doTerminate() {
     var runId = currentActionRunId;
-    closeModal('terminateModal');
     if (!runId) return;
+    var run = RUN_BY_ID[runId];
+    if (run && run.target && run.target.kind === 'op' && (run.steps || []).some(function (s) { return s.status === 'running'; })) {
+      alert('OP 正在运行，请使用强制终止');
+      return;
+    }
+    var normalBtn = document.getElementById('normalTerminateBtn');
+    if (normalBtn) normalBtn.disabled = true;
     mockFetch('/api/runs/' + runId + '/terminate', { method: 'POST' }).then(function (res) {
-      if (res && res.error) { alert(errorText(res)); refreshRuns(); return; }   // G9/G11：409 RUN_NOT_TERMINABLE 按错误对象消费
+      if (normalBtn) normalBtn.disabled = false;
+      if (res && res.error) { alert(errorText(res)); refreshRuns(); return; }
+      closeModal('terminateModal');
+      closeView();
+      refreshRuns();
+    });
+  }
+
+  function doForceTerminate() {
+    var runId = currentActionRunId;
+    var input = document.getElementById('forceConfirmInput');
+    if (!runId || !input || input.value.trim() !== 'YES') return;
+    var btn = document.getElementById('forceConfirmBtn');
+    var cancel = document.getElementById('forceCancelBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '终止中…'; }
+    if (cancel) cancel.disabled = true;
+    mockFetch('/api/runs/' + runId + '/terminate', { method: 'POST', body: { force: true } }).then(function (res) {
+      if (btn) { btn.disabled = false; btn.textContent = '确认强制终止'; }
+      if (cancel) cancel.disabled = false;
+      if (res && res.error) {
+        alert(errorText(res));
+        closeModal('forceTerminateModal');
+        refreshRuns();
+        return;
+      }
+      closeModal('forceTerminateModal');
+      closeModal('terminateModal');
       closeView();
       refreshRuns();
     });

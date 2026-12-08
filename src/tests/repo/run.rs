@@ -131,3 +131,93 @@ fn ut_rec_run_exists() {
     assert!(run_exists(&conn, "r1"));
     assert!(!run_exists(&conn, "nope"));
 }
+
+fn flow_db(run_status: &str) -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!("../../../resource/schema.sql")).unwrap();
+    conn.execute(
+        "INSERT INTO job_runs(run_id,job_id,job_kind,triggered_by,target_kind,target_id,target_version,target_name,name,inputs,workspace,status,created_at_ms,updated_at_ms)
+         VALUES('r1','j1','virtual','single_op','op','op1',1,'OP1','OP1','{}','ws',?1,'1000','1000')",
+        rusqlite::params![run_status],
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO step_records(record_id,run_id,step_id,activation_seq,retry_seq,op_id,op_version,op_name,source,status,created_at_ms,started_at_ms)
+         VALUES('s1','r1','n1',1,1,'op1',1,'OP1','step','waiting','1000',NULL)",
+        [],
+    ).unwrap();
+    conn
+}
+
+/// start_step 条件启动：正常 waiting→running，并翻转 Run
+#[test]
+fn ut_ft_start_step_01_moves_waiting_to_running() {
+    let conn = flow_db("waiting");
+    assert!(start_step(&conn, "s1", "r1", 2000));
+    let (ss, rs): (String, String) = conn.query_row(
+        "SELECT s.status, r.status FROM step_records s JOIN job_runs r ON r.run_id=s.run_id WHERE s.record_id='s1'",
+        [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((ss.as_str(), rs.as_str()), ("running", "running"));
+}
+
+/// start_step 对 terminating Run / 非 waiting step 返回 false 并回滚
+#[test]
+fn ut_ft_start_step_02_rejects_inactive_run_or_step() {
+    let conn = flow_db("terminating");
+    assert!(!start_step(&conn, "s1", "r1", 2000));
+    let (ss, rs): (String, String) = conn.query_row(
+        "SELECT s.status, r.status FROM step_records s JOIN job_runs r ON r.run_id=s.run_id WHERE s.record_id='s1'",
+        [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((ss.as_str(), rs.as_str()), ("waiting", "terminating"));
+}
+
+/// finish_step 只允许 running→终态，已取消的 step 不被迟到结果覆盖
+#[test]
+fn ut_ft_finish_step_01_conditional_terminal_write() {
+    let conn = flow_db("running");
+    conn.execute("UPDATE step_records SET status='cancelled' WHERE record_id='s1'", []).unwrap();
+    let n = finish_step(&conn, "s1", "success", &json!({}), "ok", Some(0), None, false, 1000, 1);
+    assert_eq!(n, 0);
+    let st: String = conn.query_row("SELECT status FROM step_records WHERE record_id='s1'", [], |r| r.get(0)).unwrap();
+    assert_eq!(st, "cancelled");
+}
+
+/// insert_step_if_run_active：active 才插入并翻转，终态 Run 不再插入
+#[test]
+fn ut_ft_insert_step_if_active_01_gate() {
+    let conn = flow_db("waiting");
+    let op = json!({"opId":"op1","name":"OP1","version":1,"content":"echo","timeoutSeconds":60});
+    let rid = insert_step_if_run_active(&conn, "r1", "n2", 1, 1, &op, None, None, "step",
+        &json!({}), "ws", "waiting", "1000").unwrap();
+    assert!(!rid.is_empty());
+    let rs: String = conn.query_row("SELECT status FROM job_runs WHERE run_id='r1'", [], |r| r.get(0)).unwrap();
+    assert_eq!(rs, "running");
+
+    let conn2 = flow_db("cancelled");
+    let rid2 = insert_step_if_run_active(&conn2, "r1", "n2", 1, 1, &op, None, None, "step",
+        &json!({}), "ws", "waiting", "1000");
+    assert!(rid2.is_none());
+    let cnt: i64 = conn2.query_row("SELECT COUNT(*) FROM step_records WHERE run_id='r1' AND step_id='n2'", [], |r| r.get(0)).unwrap();
+    assert_eq!(cnt, 0);
+}
+
+/// cancel_run_immediately：running step 写指定 error，waiting step 不写 error，Run 收敛 cancelled
+#[test]
+fn ut_ft_cancel_run_01_cancels_steps_and_run() {
+    let conn = flow_db("running");
+    conn.execute("UPDATE job_runs SET started_at_ms='1000' WHERE run_id='r1'", []).unwrap();
+    conn.execute("UPDATE step_records SET status='running', started_at_ms='1000' WHERE record_id='s1'", []).unwrap();
+    conn.execute("INSERT INTO step_records(record_id,run_id,step_id,activation_seq,retry_seq,op_id,op_version,op_name,source,status,created_at_ms)
+                  VALUES('s2','r1','n2',1,1,'op1',1,'OP1','step','waiting','1000')", []).unwrap();
+    assert!(cancel_run_immediately(&conn, "r1", "强制终止").unwrap());
+    let (rs, tby, ts): (String, String, Option<String>) = conn.query_row(
+        "SELECT status, terminated_by, timeout_step_id FROM job_runs WHERE run_id='r1'",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2).ok()))).unwrap();
+    assert_eq!((rs.as_str(), tby.as_str(), ts), ("cancelled", "cancelled", None));
+    let (s1, e1): (String, Option<String>) = conn.query_row(
+        "SELECT status, error FROM step_records WHERE record_id='s1'", [], |r| Ok((r.get(0)?, r.get(1).ok()))).unwrap();
+    let (s2, e2): (String, Option<String>) = conn.query_row(
+        "SELECT status, error FROM step_records WHERE record_id='s2'", [], |r| Ok((r.get(0)?, r.get(1).ok()))).unwrap();
+    assert_eq!((s1.as_str(), e1.as_deref()), ("cancelled", Some("强制终止")));
+    assert_eq!((s2.as_str(), e2), ("cancelled", None));
+    assert!(!cancel_run_immediately(&conn, "r1", "强制终止").unwrap());
+}

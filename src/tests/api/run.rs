@@ -72,6 +72,7 @@ fn make_env(step_id: &str, status: &str) -> Env {
         run_dir: dir.clone(),
         static_dir: dir.clone(),
         live: Mutex::new(HashMap::new()),
+        force_inflight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         started_at: 0,
     });
     Env { app, run_id, step_id: step_id.to_string(), dir }
@@ -364,4 +365,16 @@ fn ut_rec_03_half_triplet_parse_error() {
     let mut q = HashMap::new();
     q.insert("activationSeq".to_string(), "1".to_string());
     assert!(parse_output_query(&q).is_err());
+}
+
+#[test]
+fn ut_ft_parse_force_01_defaults_and_errors() {
+    assert_eq!(parse_force(None), Ok(false));
+    assert_eq!(parse_force(Some(Json(json!({})))), Ok(false));
+    assert_eq!(parse_force(Some(Json(json!({"force": false})))), Ok(false));
+    assert_eq!(parse_force(Some(Json(json!({"force": true})))), Ok(true));
+    assert!(parse_force(Some(Json(json!({"force": "true"})))).is_err());
+    assert!(parse_force(Some(Json(json!({"force": 1})))).is_err());
+    assert!(parse_force(Some(Json(json!({"force": null})))).is_err());
+    assert!(parse_force(Some(Json(json!([])))).is_err());
 }

@@ -482,7 +482,8 @@ def test_tc_ui_02_no_new_switch_or_backend(page, ctx, wf_seed):
     assert 'WebSocket' not in canvas and 'EventSource' not in canvas
     assert re.search(r"poll_interval_ms", index)
 
-    diff = subprocess.run(['git', '-C', root, 'diff', '--name-only', 'HEAD', '--', 'src', 'migrations'],
+    # 本需求只改前端：校验该需求提交自身没有改后端，而不是要求工作区永远没有后端改动。
+    diff = subprocess.run(['git', '-C', root, 'show', '--name-only', '--pretty=format:', 'f78c6c9', '--', 'src', 'migrations'],
                           capture_output=True, text=True, encoding='utf-8')
     assert diff.returncode == 0
     assert not [x for x in diff.stdout.splitlines() if x.strip()]

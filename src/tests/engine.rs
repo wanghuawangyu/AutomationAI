@@ -31,6 +31,7 @@ fn test_app() -> App {
         run_dir: PathBuf::new(),
         static_dir: PathBuf::new(),
         live: Mutex::new(HashMap::new()),
+        force_inflight: tokio::sync::Mutex::new(HashSet::new()),
         started_at: 1,
     }
 }
@@ -64,6 +65,38 @@ fn ut_014_create_virtual_run_uses_target_name_for_direct_runs() {
     let run_id = create_virtual_run(&app, "workflow", &wf, &json!({}), "ws", None, "retry").unwrap();
     let run = crate::repo::run_by_id(&app.db.get().unwrap(), &run_id).unwrap();
     assert!(run["jobName"].is_null(), "Job 删除后的虚拟重跑不应冒用对象名");
+}
+
+/// begin_force 只占位；arm_force 先 pending 再 cancel；end_force 不清 pending
+#[tokio::test]
+async fn ut_ft_force_01_state_machine() {
+    let app = test_app();
+    assert!(app.begin_force("r1").await);
+    assert!(!app.begin_force("r1").await);
+    assert!(!app.force_pending("r1"));
+    app.end_force("r1").await;
+    assert!(app.begin_force("r1").await);
+    app.arm_force("r1");
+    let live = app.live_of("r1");
+    assert!(app.force_pending("r1"));
+    assert!(live.cancel.load(Ordering::SeqCst));
+    assert_eq!(*live.reason.lock().unwrap(), Some("force"));
+    app.end_force("r1").await;
+    assert!(app.force_pending("r1"), "end_force 不得清除 pending");
+}
+
+/// engine_finalize 在 force_pending 时放弃写入终态
+#[tokio::test]
+async fn ut_ft_force_02_finalize_is_suppressed() {
+    let app = test_app();
+    let op = json!({"opId":"op1","name":"OP1","version":1});
+    let run_id = create_virtual_run(&app, "op", &op, &json!({}), "ws", None, "single_op").unwrap();
+    let live = app.live_of(&run_id);
+    app.arm_force(&run_id);
+    let n = engine_finalize(&app, &live, &run_id, "success", None, None, None).await;
+    assert_eq!(n, 0);
+    let run = crate::repo::run_by_id(&app.db.get().unwrap(), &run_id).unwrap();
+    assert_eq!(run["status"], "waiting");
 }
 
 // ---------- cron normalize / validate（tokio-cron-scheduler） ----------

@@ -15,7 +15,7 @@
 | GET | `/api/runs/{runId}/status` | — | `{status, updatedAtMs}` | 轻量轮询 |
 | GET | `/api/runs/{runId}/steps` | — | StepRecord[] | 步骤列表 |
 | GET | `/api/runs/{runId}/steps/{stepId}` | — | StepRecord[] | 单步骤多次执行记录 (按 activation/attempt 降序) |
-| POST | `/api/runs/{runId}/terminate` | — | `{ok:true}` | 终止运行中 Run |
+| POST | `/api/runs/{runId}/terminate` | `{force?:true}` | `{ok:true}` | 终止运行中 Run；`force:true` 强制 kill 进程树 |
 | POST | `/api/runs/{runId}/rerun` | — | `{runId}` | 重跑 (用最新版本) |
 | POST | `/api/runs/{runId}/retry` | — | `{runId}` | 从失败 step 重试 |
 | GET | `/api/runs/{runId}/can-retry` | — | `{canRetry:bool, reason:string}` | 检查前提条件 |
@@ -287,14 +287,24 @@
 
 - **target=OP（单次 OP run）**（**判定依据 = 该 Run 的 OP 步骤（`step_records.source=job`）状态，不看 job_runs.status**——因存在「job_run 已 running 但 step 仍在 waiting 排队」的常态窗口，见 crud-03 4.4）：
   - 步骤 `waiting`（未开始，含排队中）→ 可直接终止，落 `cancelled`（无在跑 OP）；
-  - **步骤 `running`（已开始执行）→ 不支持终止**——OP 是最小原子执行单元，运行中不可外部终止（返回 409 `RUN_NOT_TERMINABLE`）；**界面表现：终止按钮置灰 / 点击提示「终止失败：OP 正在运行，不可终止」**。
-- **target=Workflow（Workflow run）**：支持终止，但**只能终止未运行的 OP**——停止派发新步骤、仍在 `waiting` 的步骤置 `cancelled`；**运行中的 OP 不 kill**，等其自然运行结束后，整个 Workflow 才落 `cancelled` 终态：
+  - **步骤 `running`（已开始执行）→ 普通终止不支持**——OP 是最小原子执行单元，普通终止不外部终止（返回 409 `RUN_NOT_TERMINABLE`）；`force:true` 可强制 kill；**界面表现：终止按钮置灰 / 点击提示「终止失败：OP 正在运行，不可终止」**。
+- **target=Workflow（Workflow run）普通终止**：支持终止，但**只能终止未运行的 OP**——停止派发新步骤、仍在 `waiting` 的步骤置 `cancelled`；**运行中的 OP 不 kill**，等其自然运行结束后，整个 Workflow 才落 `cancelled` 终态：
   - **提交终止时若存在运行中的 OP** → Run 先置 `terminating`（终止中）中间态（界面显示"终止中"），等在跑 OP 全部收敛后再落 `cancelled`；
   - **提交终止时无运行中的 OP**（仅 waiting 步骤）→ 直接落 `cancelled`，不经过中间态。
 
 **路径参数**：`runId`（32 位 UUID，必填）
 
-**查询参数**：无　**请求体**：无
+**查询参数**：无　**请求体**：可选
+
+```json
+{ "force": true }
+```
+
+- 省略请求体、空对象或 `force:false`：走普通终止，语义与上文完全一致。
+- `force:true`：强制终止。不受 target=OP 且 step running 的限制；取消全部 waiting step，kill 全部 running step 的进程树，Run 直接落 `cancelled`，不经过 `terminating`。
+- 被强杀的 running step 写 `status='cancelled'`、`error='强制终止'`、`timed_out=0`；waiting step 只写 `cancelled`，`error` 为空。
+- Run 处于 `terminating` 时 `force:true` 可升级为强制终止，不被普通终止的幂等 200 拦截。
+- `force` 不是布尔值，或请求体不是 JSON 对象 → 400 `VALIDATION_ERROR`。
 
 **成功响应 `200 OK`**：
 
@@ -302,17 +312,19 @@
 { "ok": true }
 ```
 
-> 终止逻辑见 4.7（置终止意图 → 等待中步骤置 cancelled → 在跑 OP 不 kill、等自然收敛 → 整体落 cancelled 终态）。
+> 普通终止逻辑见 4.7（置终止意图 → 等待中步骤置 cancelled → 在跑 OP 不 kill、等自然收敛 → 整体落 cancelled 终态）；强制终止逻辑见 4.7 的 force 分支。
 
 **错误响应**：
 
 | 状态码 | code | 场景 |
 |-|-|-|
-| 400 | `VALIDATION_ERROR` | runId 格式非法（**仅参数非法**；Run 已处于终态时见下一行 409 `RUN_NOT_TERMINABLE`） |
-| 409 | `RUN_NOT_TERMINABLE` | ① target=OP 且该 OP 步骤**已开始执行**（`step_records.status=running`）——判定依据为 step 状态（非 `job_runs.status`，故 job_run 已 running 但 step 仍 waiting 排队时**允许**取消，见 4.7 / crud-03 4.4）；② Run 已处于终态（`success` / `failed` / `timeout` / `cancelled`）。**口径：Run 当前状态不允许该操作统一落 409 专用码（同 3.5.7 `RERUN_NOT_ALLOWED` / 3.5.8 `RETRY_NOT_ALLOWED`），400 仅表示参数非法** |
+| 400 | `VALIDATION_ERROR` | ① runId 格式非法；② `force` 非布尔或请求体不是对象；③ Run 已处于终态（`success` / `failed` / `timeout` / `cancelled`） |
+| 409 | `RUN_NOT_TERMINABLE` | 普通终止且 target=OP 的 OP 步骤**已开始执行**（`step_records.status=running`）——判定依据为 step 状态（非 `job_runs.status`，故 job_run 已 running 但 step 仍 waiting 排队时**允许**取消，见 4.7 / crud-03 4.4） |
+| 409 | `FORCE_TERMINATE_IN_PROGRESS` | 同一 Run 已有强制终止在途，或存在失败的强杀待重试；普通终止与之并发时也返回该码 |
+| 409 | `FORCE_TERMINATE_FAILED` | 强制终止真实 kill 失败或无法确认进程退出；`details.failedSteps` 列出失败 step 与 reason。Run 不落 `cancelled`，已 kill 的 step 可先落 `cancelled`，可再次强制终止 |
 | 404 | `RUN_NOT_FOUND` | runId 不存在 |
 
-> Run 处于 `terminating`（等待终止）时重复提交 terminate → **幂等返回 200 ok**（已有终止意图，无需重复处理）。
+> Run 处于 `terminating`（等待终止）时重复提交**普通终止** → **幂等返回 200 ok**（已有终止意图，无需重复处理）。
 
 > **`timeout_step_id` / `timeout_op_name` 的写入约定**：**写入方**：Executor 侦测到 `op.timeoutSeconds` 到期时，`JobComplete` / `step_complete` 路径把该 step 的 `step_id` 与 `op_name` 写入 `job_runs.timeout_step_id` / `timeout_op_name`（与 `terminated_by='timeout'` **同一写入点**）；**仅当 `terminated_by='timeout'` 时非空**（其余终态两列均为 NULL；超时计时起点与 OP 终止见 crud-03 4.4、crud-01 5.1）。
 
@@ -617,6 +629,18 @@ add_op / add_job / add_workflow(req)
 ```text
 POST /api/runs/{runId}/terminate
   │
+  ├─ body.force=true → **强制终止**
+  │     ├─ force_inflight 占位失败 → 409 FORCE_TERMINATE_IN_PROGRESS（普通终止在途 / force_pending 同样拒绝）
+  │     ├─ 取 dispatch_gate 写锁并重读 Run；已终态 → 400 VALIDATION_ERROR
+  │     ├─ 置 force_pending → cancel → reason=force（Engine 不再写终态、不再派发新 step）
+  │     ├─ waiting step → cancelled（error 为空）
+  │     ├─ 逐个 running step 读取 `.ai_auto_proc/<execId>.json`，校验 PID + 启动身份后 kill 进程树
+  │     │     ├─ 全部 Killed / AlreadyExited → Run 直接 cancelled、terminated_by=cancelled；running step 写 error=强制终止
+  │     │     └─ 任一 Failed → 409 FORCE_TERMINATE_FAILED + failedSteps；Run 不落 cancelled；
+  │     │           target=Workflow 置 terminating、target=OP 保持 running；已 kill step 可先落 cancelled
+  │     └─ terminating 状态可升级：不被普通终止幂等 200 拦截
+  │
+  ├─ 普通终止（省略 body / force:false）
   ├─ 前置校验（**判定依据 = step 状态**）：target=OP 且该 OP 步骤已 `running` → 409 RUN_NOT_TERMINABLE（OP 开始后不可终止；step 仍 waiting 排队则允许）
   ├─ **按 target 类型分流**：
   │     ├─ target=op（单次 OP / Job(target=op)）：**无 Engine**——waiting 中 step 直接置 cancelled（条件更新）；无在跑 OP → job_run 落 cancelled 终态
@@ -628,7 +652,7 @@ POST /api/runs/{runId}/terminate
   └─ 之后到达的 step_completed（在跑 OP 完成）→ run 已有终止意图 → 不再派发后继 → 收敛后落终态
 ```
 
-> **行为确认**：① 不 kill 策略下，终止请求提交后运行历史显示 **terminating（终止中）**（等 OP 自然跑完才落 cancelled），不再与 running（运行中）混淆——为「不中途强杀」的固有代价（接受）；② 单 OP Job 开始运行后终止请求被拒（409 `RUN_NOT_TERMINABLE`，见上）。
+> **行为确认**：① 不 kill 策略下，终止请求提交后运行历史显示 **terminating（终止中）**（等 OP 自然跑完才落 cancelled），不再与 running（运行中）混淆——为「不中途强杀」的固有代价（接受）；② 单 OP Job 开始运行后**普通**终止请求被拒（409 `RUN_NOT_TERMINABLE`，见上）；③ `force:true` 是显式逃生通道：强杀成功立即 cancelled，强杀失败不假收敛，Run 保持 active 并返回失败 step 列表；④ 服务重启时，遗留 `running/terminating` Run 直接取消，running step 写 `error='服务重启自动终止'`，waiting step 不写 error；遗留 `waiting` Run 不自动取消。
 
 ### 4.8 重跑 vs 重试
 

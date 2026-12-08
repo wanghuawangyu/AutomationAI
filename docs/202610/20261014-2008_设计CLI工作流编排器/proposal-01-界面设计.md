@@ -1787,7 +1787,8 @@ interface RunResult {
 | 按钮 | 说明 | 展示条件 |
 |-|-|-|
 | [重跑] | 从头重新执行（用最新版本），**对 OP target 和 Workflow target 都可用** | 仅终态（success / failed / timeout / cancelled）；waiting（等待中）/ running（运行中）/ terminating（终止中）不可重跑 |
-| [终止] | 终止正在运行的 Run（**按 target 分两类**：Workflow run——不 kill 在跑 OP，停止后续调度、取消未开始步骤、等其跑完落 cancelled；OP run——仅其 **OP 步骤**未开始（step `waiting` 排队）可终止并直接落 cancelled，**step 已开始执行（`step_records.status=running`）不支持终止**） | 仅 running（运行中）展示；terminating（终止中）无操作（已提交终止，等待收敛）；**判定依据 = 该 Run 的 OP 步骤（`step_records.status`）：target=OP 且其 OP 步骤已开始执行 → 按钮置灰 / 点击提示「终止失败：OP 正在运行，不可终止」** |
+| [终止] | 普通终止：停止后续调度、取消未开始步骤、**不 kill 在跑 OP**，等其自然收敛后落 cancelled（Workflow 有在跑 OP 时先进入 terminating；OP run 仅其 OP 步骤未开始时可终止） | 仅 running（运行中）展示；**target=OP 且其 OP 步骤已开始执行 → 普通确认按钮置灰 / 点击提示「OP 正在运行，请使用强制终止」** |
+| [强制终止] | 强制终止：kill 该 Run 全部在跑 OP 的进程树、取消全部 waiting step，Run 直接落 cancelled，不可撤销；需二次输入 `YES` 确认 | running（运行中）在终止弹窗内提供（红色实心、左侧）；terminating（终止中）直接在列表/详情展示并打开二次确认弹窗 |
 | [重试] | 从失败 OP 开始重试 | **仅 target=Workflow** + 失败（含超时）+ 版本一致 + Workflow.needsUpdate=false + Job.needsUpdate=false |
 
 ### 12.5 第二层 A：OP 执行详情
@@ -2797,7 +2798,8 @@ GET /api/runs?keyword=deploy&status=failed&triggeredBy=schedule&timeRange=last_2
 | Workflow 执行详情（画布只读，无右侧面板） | 画布只读展示执行状态（含 Start / End），节点用颜色框标记；点击节点进入 OP 执行详情；顶部含 [重试] [重跑] 按钮 |
 | Run 重试对话框 | 展示失败信息、固定"从失败节点开始"、"使用最新版本" |
 | Run 重跑对话框 | 固定使用最新版本重新从头执行 |
-| Run 终止确认弹窗 | 确认终止 |
+| Run 终止确认弹窗 | 底部左侧红色实心 [强制终止]，右侧 [确认终止] [取消]；普通终止不 kill 在跑 OP，强制终止 kill 整个进程树并直接 cancelled |
+| Run 强制终止二次确认弹窗 | 独立弹窗，必须输入 `YES`（严格大写、去首尾空格后完全匹配）才启用 [确认强制终止]；展示“kill 整个进程树、取消 waiting、不可撤销” |
 | 版本对比提示条 | 若执行版本 ≠ 当前版本；含 [查看 v{执行版本} 定义] / [查看 v{当前版本} 定义]（弹窗展示定义摘要 + `bodySnapshot`，见 §12.5/§12.6） |
 
 ### 19.6 通用组件
@@ -2893,7 +2895,7 @@ Client / OP / Workflow / Job 四个管理列表均采用**行内展开/折叠**�
 | 循环终止 | min(max × 3, max_loop_multiplier) | 不依赖 Job / Workflow 时间 |
 | 超时归属 | 只在 OP 上 | OP 是原子执行单元 |
 | 超时语义 | 终止信号，不是失败 | 不走边、不回跳、不重试 |
-| **终止语义** | **不 kill 在跑 OP；停止派发 + 取消未开始 + 等其收敛** | **OP 最小执行单位，强杀会产生不可预期结果** |
+| **终止语义** | **普通终止不 kill 在跑 OP；停止派发 + 取消未开始 + 等其收敛**；显式 `force:true` 才 kill 进程树并直接 cancelled | **OP 最小执行单位，默认不中途强杀；强制终止需二次确认** |
 | 超时不可自动重试 | ✅ | 结束（timeout）后可手动重试超时 step |
 | 执行点 | 统一收拢到 Job | 执行逻辑单一 |
 | 后台运行 | ✅ | 前端轮询获取状态 |
