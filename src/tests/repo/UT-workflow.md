@@ -43,7 +43,7 @@ workflows / workflow_nodes 表：Workflow DAG 定义、节点映射、needsUpdat
 | 被测项 | 行覆盖关注点 | 用例 | 状态 |
 |---|---|---|---|
 | `insert_workflow` | workspace 落库 | `ut_001` ~ `ut_001` | 已覆盖 |
-| 其余 CRUD/needsUpdate | — | — | 集成覆盖（test_workflow.py） |
+| 其余 CRUD/needsUpdate | - | - | 集成覆盖（test_workflow.py） |
 
 ## 7. 未覆盖项与风险
 

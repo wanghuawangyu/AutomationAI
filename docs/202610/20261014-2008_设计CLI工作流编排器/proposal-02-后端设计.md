@@ -107,7 +107,7 @@
 | 9 | DB 操作层 (Repository) | 所有 SQL 操作，统一连接池 | 全部表 |
 | 10 | 日志管理 | 结构化日志、Run 级日志文件 | （文件系统） |
 | 11 | 配置管理 | `ai-automation.json` 读写、实时写回、启动参数（`-c`） | ai-automation.json |
-| 12 | CLI 入口 | 命令行：start / run / export / import / version / install-service / uninstall-service / service（§9） | — |
+| 12 | CLI 入口 | 命令行：start / run / export / import / version / install-service / uninstall-service / service（§9） | - |
 | 13 | 前端静态资源服务 | 构建时内嵌 `resource/ui/`（rust-embed），**启动时释放到二进制所在目录的 `.automation/ui/`**；`/`（首页）与静态资源路由由 HTTP 服务对外提供（`/api` 之外的路由，见 §9.3 / tasks.md T1.6 / T2.2） | （内嵌资源 + 文件系统） |
 
 ---
@@ -219,8 +219,8 @@ trait ClientRepo {
 | `install-service` | 注册为 Windows 系统服务（§9.8） | 一次性 |
 | `uninstall-service` | 停止并删除 Windows 系统服务（§9.8） | 一次性 |
 | `service` | **服务态入口**：由 SCM 启动（§9.8） | 常驻（SCM 管理） |
-| `--help` / `-h` | 打印帮助 | — |
-| `--version` / `-V` | 打印版本号（等价 `version`） | — |
+| `--help` / `-h` | 打印帮助 | - |
+| `--version` / `-V` | 打印版本号（等价 `version`） | - |
 
 ```text
 ai-automation [全局选项] <命令> [命令选项]

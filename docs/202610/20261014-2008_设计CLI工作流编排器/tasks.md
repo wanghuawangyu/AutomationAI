@@ -167,7 +167,7 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 | T5.9 | `POST /api/settings/reset`（只读项不参与） | crud-06 3.5 | 语义同 PUT |
 | T5.10 | `GET /api/system/status`（status/uptimeMs/activeRuns） | crud-06 3.1 | 恒 200 |
 | T5.11 | `GET /api/system/version`（`{version}`） | crud-06 3.2 | config/db 版本不在此 |
-| T5.12 | `GET /api/workspaces`（`job_runs.workspace` 去重 + 最近使用倒序，`limit/keyword`） | crud-06 3.6；D6 | — |
+| T5.12 | `GET /api/workspaces`（`job_runs.workspace` 去重 + 最近使用倒序，`limit/keyword`） | crud-06 3.6；D6 | - |
 | T5.13 | 动态生效分发（`log_level` 即时；`runner_*` 下次调度；`history_max_*` 下次清理等分档） | crud-06 一/四 | 明确即时效 vs 下次生效 |
 
 ---
@@ -183,7 +183,7 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 | T6.2 | `GET /api/clients/{clientId}` | crud-01 3.1.2 | 400/404 |
 | T6.3 | `POST /api/clients`（name 唯一、type 条件校验、id/时间戳后端生成） | crud-01 3.1.3 | 400/409 |
 | T6.4 | `PUT /api/clients/{clientId}`（审计字段不可改；忽略或 400） | crud-01 3.1.4 | 刷新 `updatedAtMs` |
-| T6.5 | `DELETE /api/clients/{clientId}`（被 Job 引用 → 409 `CLIENT_REFERENCED`） | crud-01 3.1.5 | — |
+| T6.5 | `DELETE /api/clients/{clientId}`（被 Job 引用 → 409 `CLIENT_REFERENCED`） | crud-01 3.1.5 | - |
 | T6.6 | `POST /api/clients/{clientId}/test`（同步走 Executor，不入历史） | crud-01 3.1.6 | 返回 success/exitCode/rawOutput/error/durationMs |
 | T6.7 | Executor 入口冻结：`ExecuteRequest` / `ExecuteResult`（含 run_id/step_id/activation_seq/retry_seq） | crud-01 5.1 | **上层签名从此冻结** |
 | T6.8 | 包装脚本生成（启动时生成 `run.bash/run.py/run.ps1/run.prompt.ps1/run.prompt.bash` 到 `{run}/scripts`） | crud-01 5.1/5.5 | 与前端中间文件同根 |
@@ -206,15 +206,15 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 
 | ID | 子任务 | 参考 | 产出 / 验收 |
 |-|-|-|-|
-| T7.1 | `GET /api/ops`（keyword、type、分页/排序） | crud-02 3.2.1 | — |
+| T7.1 | `GET /api/ops`（keyword、type、分页/排序） | crud-02 3.2.1 | - |
 | T7.2 | `GET /api/ops/{opId}` | crud-02 3.2.2 | 400/404 |
 | T7.3 | `POST /api/ops`（name 唯一、version=1、时间戳后端生成） | crud-02 3.2.3 | 400/409 |
 | T7.4 | `PUT /api/ops/{opId}`（`{op,bumpVersion}`，升版本触发下游 needsUpdate 动态标记） | crud-02 3.2.4 | 400/404/409 |
-| T7.5 | `DELETE /api/ops/{opId}`（被 Workflow 节点或 Job.target(kind=op) 引用 → 409 `OP_REFERENCED`） | crud-02 3.2.5 | — |
+| T7.5 | `DELETE /api/ops/{opId}`（被 Workflow 节点或 Job.target(kind=op) 引用 → 409 `OP_REFERENCED`） | crud-02 3.2.5 | - |
 | T7.6 | `POST /api/ops/{opId}/execute`（组装 `OpRunRequest` → `TaskRunner.add_op`，返回 `{runId}`） | crud-02 3.2.6/§4.1 | 投递即结束；clientId 类型匹配 |
-| T7.7 | `POST /api/ops/{opId}/export`（返回 YAML 文本） | crud-02 3.2.7 | — |
+| T7.7 | `POST /api/ops/{opId}/export`（返回 YAML 文本） | crud-02 3.2.7 | - |
 | T7.8 | `POST /api/ops/import`（YAML 解析、`op_import_max_bytes` 上限、同名 409） | crud-02 3.2.8 | 400/409 |
-| T7.9 | 入参解析/校验（required/default，含未定义参数拒绝） | crud-02 3.2.6 | — |
+| T7.9 | 入参解析/校验（required/default，含未定义参数拒绝） | crud-02 3.2.6 | - |
 
 ---
 
@@ -225,11 +225,11 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 
 | ID | 子任务 | 参考 | 产出 / 验收 |
 |-|-|-|-|
-| T8.1 | `GET /api/workflows`（含 `nodeCount`、needsUpdate 过滤、分页/排序） | crud-03 3.3.1 | — |
+| T8.1 | `GET /api/workflows`（含 `nodeCount`、needsUpdate 过滤、分页/排序） | crud-03 3.3.1 | - |
 | T8.2 | `GET /api/workflows/{workflowId}`（含 nodes/edges） | crud-03 3.3.2 | 400/404 |
 | T8.3 | `POST /api/workflows`（默认 Start+End 骨架；position 必填否则 400） | crud-03 3.3.3 | 400/409；节点数 > settings `workflow_max_nodes` → 400 `VALIDATION_ERROR` |
 | T8.4 | `PUT /api/workflows/{workflowId}`（`{workflow,bumpVersion}`） | crud-03 3.3.4 | 400/404/409；节点数 > settings `workflow_max_nodes` → 400 `VALIDATION_ERROR` |
-| T8.5 | `DELETE /api/workflows/{workflowId}`（被 Job 引用 → 409 `WORKFLOW_REFERENCED`） | crud-03 3.3.5 | — |
+| T8.5 | `DELETE /api/workflows/{workflowId}`（被 Job 引用 → 409 `WORKFLOW_REFERENCED`） | crud-03 3.3.5 | - |
 | T8.6 | `POST /validate`：Start/End 唯一、start→end 可达、允许回跳环、Start 无 on_failure、op 节点绑定 opId+opVersion、bindings 引用存在 | crud-03 3.3.6/校验规则 | `{valid,errors[]}` |
 | T8.7 | `POST /execute`（组装 `WorkflowRunRequest` → `add_workflow`，`needsUpdate` 拦截） | crud-03 3.3.7/§4.2 | 投递即结束 |
 | T8.8 | `POST /export`（ZIP：manifest（含 `clients[]` / `bindings[]`）+ 根级 workflow.yaml + ops/*.yaml + clients/*.yaml；依赖以 **名称** 表达） | crud-03 3.3.8 | `{zip:base64}` |
@@ -247,9 +247,9 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 | T8.20 | WorkerPool：入口 `run_job/run_step` **总是**插 waiting 记录后返回（池满不报错） | crud-03 4.4 | DB 排队 |
 | T8.21 | WorkerPool 调度线程：轮询 waiting（跳过未到 `not_before_ms`、跳过所属 run 已终态）、CAS 置 running、指派空闲 Worker（小队列） | crud-03 4.4 | `UPDATE ... WHERE status='waiting'` affected=0 即跳过 |
 | T8.22 | Worker 执行循环：`Executor::execute` → 写终态 + 调全局完成实现（job→JobComplete / step→StepComplete） | crud-03 4.4 | 池大小 = `ceil(job_queue_running_max×1.5)` |
-| T8.23 | 崩溃恢复：启动扫 `status=running` 残留重新指派（复用 record_id） | crud-03 4.4 | — |
+| T8.23 | 崩溃恢复：启动扫 `status=running` 残留重新指派（复用 record_id） | crud-03 4.4 | - |
 | T8.24 | step 仍 waiting 排队时直接 cancel（terminate 时），step 已开始执行（`running`）不可外部 cancel（唯一 kill = 自身 `timeoutSeconds`） | crud-03 4.4；crud-05 3.5.6 | Job/Workflow 一致 |
-| T8.25 | 失败走边前置（V11-B）：失败且有 activated 出边才走边，否则整 Run failed | crud-03 4.3.1 | — |
+| T8.25 | 失败走边前置（V11-B）：失败且有 activated 出边才走边，否则整 Run failed | crud-03 4.3.1 | - |
 | T8.26 | import 缺坐标默认排布（`workflow_auto_layout`） | crud-06 一 | 后端生成并持久化 |
 
 ---
@@ -267,8 +267,8 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 | T9.4 | `GET /api/runs`：筛选（keyword/targetKind/triggeredBy/status/workspace/jobKind/version/timeRange）+ 分页/排序 | crud-05 3.5.1 | timeRange 固定枚举 7 档（无 custom） |
 | T9.5 | `GET /api/runs/{runId}`（含 steps；`result` 由 steps 聚合、不落库） | crud-05 3.5.2 | 400/404 |
 | T9.6 | `GET /api/runs/{runId}/status`（`{status,updatedAtMs}`） | crud-05 3.5.3 | 轻量轮询 |
-| T9.7 | `GET /api/runs/{runId}/steps`（按 `(activation_seq,retry_seq)` 升序） | crud-05 3.5.4 | — |
-| T9.8 | `GET /api/runs/{runId}/steps/{stepId}`（降序；最终结果以最后一条为准） | crud-05 3.5.5 | — |
+| T9.7 | `GET /api/runs/{runId}/steps`（按 `(activation_seq,retry_seq)` 升序） | crud-05 3.5.4 | - |
+| T9.8 | `GET /api/runs/{runId}/steps/{stepId}`（降序；最终结果以最后一条为准） | crud-05 3.5.5 | - |
 | T9.9 | `POST /api/runs/{runId}/terminate`（OP run vs Workflow run 两类语义；terminating 幂等） | crud-05 3.5.6/4.7 | 运行中 OP 不可终止 409 |
 | T9.10 | `POST /api/runs/{runId}/rerun`（仅终态；同事务查上限+建 Run） | crud-05 3.5.7 | 409 `RERUN_NOT_ALLOWED` |
 | T9.11 | `POST /api/runs/{runId}/retry`（target=Workflow + 五条件 + 存在失败/超时 step） | crud-05 3.5.8/4.8 | 409 `RETRY_NOT_ALLOWED` |
@@ -290,8 +290,8 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 | T10.1 | `GET /api/jobs`（仅 persistent；含 `lastRun`；keyword: name/targetName/description；needsUpdate/enabled/failed 过滤） | crud-04 3.4.1 | `targetName` 由 join 计算；非终态 lastRun 只展示不提供操作（D4=B） |
 | T10.2 | `GET /api/jobs/{jobId}` | crud-04 3.4.2 | 400/404 |
 | T10.3 | `POST /api/jobs`（kind=persistent；target=op 需 `target.clientId`；cron 校验；enabled 默认 true） | crud-04 3.4.3 | 400（含 `CRON_INVALID`）/404/409 |
-| T10.4 | `PUT /api/jobs/{jobId}`（`{job,bumpVersion}`；**全量替换**；schedule 重注册） | crud-04 3.4.4 | — |
-| T10.5 | `DELETE /api/jobs/{jobId}`（有在途 waiting/running/terminating → 409 `JOB_HAS_ACTIVE_RUNS`；同事务） | crud-04 3.4.5 | — |
+| T10.4 | `PUT /api/jobs/{jobId}`（`{job,bumpVersion}`；**全量替换**；schedule 重注册） | crud-04 3.4.4 | - |
+| T10.5 | `DELETE /api/jobs/{jobId}`（有在途 waiting/running/terminating → 409 `JOB_HAS_ACTIVE_RUNS`；同事务） | crud-04 3.4.5 | - |
 | T10.6 | `POST /api/jobs/{jobId}/run`（手动；`needsUpdate`→`concurrency` 校验顺序；`concurrency` skip/queue/parallel 精确语义；`enabled` 不参与） | crud-04 3.4.6 | 组装 `JobRunRequest` → `add_job` |
 | T10.7 | `POST /api/jobs/{jobId}/enable` / `/disable` | crud-04 | 返回 Job |
 | T10.8 | `GET /api/jobs/{jobId}/last-run` | crud-04 | JobRun\|null |
@@ -300,7 +300,7 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 | T10.11 | Scheduler 单例（`tokio-cron-scheduler`，时区固定 Local，`scheduler_max_jobs` 上限） | proposal-02 §1.1；crud-04 4.5 | 启动加载 cron Job |
 | T10.12 | cron 到点触发：检查 `enabled` / `needsUpdate` / 全局 waiting 上限；跳过不触发 | crud-04 4.5.2 | 触顶本轮跳过 |
 | T10.13 | `nextRunAtMs` 计算（schedule+enabled+非 needsUpdate 才有值） | crud-04 3.4 字段说明 | 列表/详情返回 |
-| T10.14 | Job 导入重映射 + 引用校验（OP/Workflow/Client 不存在 → 404/409 规则） | crud-04 3.4.10 | — |
+| T10.14 | Job 导入重映射 + 引用校验（OP/Workflow/Client 不存在 → 404/409 规则） | crud-04 3.4.10 | - |
 
 ---
 
@@ -367,9 +367,9 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 
 | ID | 子任务 | 参考 | 产出 / 验收 | 状态 |
 |-|-|-|-|-|
-| T13.1 | Job 列表“是否启用”列按 `trigger.kind` 分流；手动显示灰色 `—`，隐藏启用/禁用按钮；`toggleJob` 增加手动任务守卫；手动保存统一 `enabled=true` | proposal-01 §21.7 | 手动 Job 无启停入口且不残留禁用状态；定时 Job 启停不倒退 | 已完成 |
-| T13.2 | Job 详情状态同步：手动显示 `—`，定时显示启用/禁用 | proposal-01 §21.7 | 列表与详情口径一致 | 已完成 |
-| T13.3 | 更新 Job 用例：手动行断言 `—` 且无启停按钮；补详情断言；保留定时 Job 启停用例 | `tests/ui/test_job.py` | 新契约有测试锁定；J3 定时启停回归通过 | 已完成 |
+| T13.1 | Job 列表“是否启用”列按 `trigger.kind` 分流；手动显示灰色 `-`，隐藏启用/禁用按钮；`toggleJob` 增加手动任务守卫；手动保存统一 `enabled=true` | proposal-01 §21.7 | 手动 Job 无启停入口且不残留禁用状态；定时 Job 启停不倒退 | 已完成 |
+| T13.2 | Job 详情状态同步：手动显示 `-`，定时显示启用/禁用 | proposal-01 §21.7 | 列表与详情口径一致 | 已完成 |
+| T13.3 | 更新 Job 用例：手动行断言 `-` 且无启停按钮；补详情断言；保留定时 Job 启停用例 | `tests/ui/test_job.py` | 新契约有测试锁定；J3 定时启停回归通过 | 已完成 |
 | T13.4 | 同步 proposal-01 与 validation | proposal-01 §21.7 | 文档记录展示口径与验收结果 | 已完成 |
 | T13.5 | 修正手动 Job 操作列：保留 `disabled` 占位启停按钮，不再隐藏；更新用例为“按钮存在且置灰” | proposal-01 §21.7 修正 | 不同行按钮位置和列宽一致，手动任务不可启停 | 已完成 |
 
@@ -425,7 +425,7 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 | T17.1 | 三个管理页执行历史“查看”由文本链接改为 `btn btn-sm` 按钮形态，保留 `<a href>` | proposal-01 §22.1 | 三个页面按钮尺寸一致，仍可右键新窗口 | 已完成 |
 | T17.2 | `history-tabs.js` 注入结果徽标样式，成功绿、失败红、超时/终止中黄 | proposal-01 §22.1 | OP / Workflow 页不再因缺 `.badge-*` 而显示默认色 | 已完成 |
 | T17.3 | 运行历史名称改为正文色/500 字重，保留链接，右侧补 `jobVersion` 标签 | proposal-01 §22.2 | 名称与管理页一致，Job 运行显示 `v{jobVersion}`，单次运行不显示 | 已完成 |
-| T17.4 | 非 Cron Job“是否启用”列表与详情由 `—` 改为 `-` | proposal-01 §22.3 | 列表与详情均为短横杠，定时 Job 状态不变 | 已完成 |
+| T17.4 | 非 Cron Job“是否启用”列表与详情由 `-` 改为 `-` | proposal-01 §22.3 | 列表与详情均为短横杠，定时 Job 状态不变 | 已完成 |
 | T17.5 | 补测试并同步 proposal-01 / validation | 本次增量文档 | 覆盖按钮形态、颜色、名称版本与短横杠 | 已完成 |
 
 ---

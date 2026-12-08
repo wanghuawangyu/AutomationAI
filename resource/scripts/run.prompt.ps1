@@ -1,4 +1,4 @@
-﻿# run.prompt.ps1 (Windows) — prompt 包装 (Executor 自带)
+﻿# run.prompt.ps1 (Windows) - prompt 包装 (Executor 自带)
 # 固定入参: workspace main_file stdout_file stderr_file rc_file
 # 职责: 主进程按协议把 INPUT_ARGS / OUTPUT_NAMES 写入本脚本 stdin, 本脚本不读取不使用;
 #       入参/出参信息已由主线程组装进 final prompt 的 meta 指令;
@@ -175,5 +175,5 @@ try {
 
 [IO.File]::WriteAllText($rc_file, "$rc", $utf8)
 
-# run.xxx 自身退出码仅表示流程是否正常跑完 — 正常跑完即 0；CLI 成败由主进程读 rc_file 判定
+# run.xxx 自身退出码仅表示流程是否正常跑完 - 正常跑完即 0；CLI 成败由主进程读 rc_file 判定
 exit 0

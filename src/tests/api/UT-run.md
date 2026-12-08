@@ -50,7 +50,7 @@
 | 被测项 | 行覆盖关注点 | 用例 | 状态 |
 |---|---|---|---|
 | `terminate_via_terminating` | workflow 恒收敛、op 条件收敛 | `ut_001` ~ `ut_002` | 已覆盖 |
-| 其余 | — | — | 集成覆盖（test_x5.py/test_runs.py） |
+| 其余 | - | - | 集成覆盖（test_x5.py/test_runs.py） |
 
 ## 7. 未覆盖项与风险
 

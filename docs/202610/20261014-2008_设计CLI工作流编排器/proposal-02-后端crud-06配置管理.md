@@ -323,7 +323,7 @@ PUT /api/settings ──► 校验 ──► 更新内存 ──┤──► 原
 | 参数 | 位置 | 类型 | 必填 | 默认 | 说明 |
 |-|-|-|-|-|-|
 | limit | query | integer | 否 | 10 | 返回条数上限（去重后） |
-| keyword | query | string | 否 | — | 模糊匹配路径（`workspace LIKE %keyword%`） |
+| keyword | query | string | 否 | - | 模糊匹配路径（`workspace LIKE %keyword%`） |
 
 **请求体**：无
 

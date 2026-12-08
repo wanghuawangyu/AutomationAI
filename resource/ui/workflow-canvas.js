@@ -1,5 +1,5 @@
 /* ============================================================
- * workflow-canvas.js — Workflow 画布共享渲染
+ * workflow-canvas.js - Workflow 画布共享渲染
  * 统一 编辑界面 / 查看界面 / 运行历史 的画布视觉与交互
  * （以 workflow.html 编辑界面样式为主）
  *

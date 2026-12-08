@@ -50,7 +50,7 @@ Workflow API（CRUD/validate/execute/import/export/needs-update）。纯函数�
 | 被测项 | 行覆盖关注点 | 用例 | 状态 |
 |---|---|---|---|
 | `reachable` | 链式/环/空 root/反向排除 | `ut_001` ~ `ut_002` | 已覆盖 |
-| 其余 | — | — | 集成覆盖（test_workflow.py/test_exec.py） |
+| 其余 | - | - | 集成覆盖（test_workflow.py/test_exec.py） |
 
 ## 7. 未覆盖项与风险
 

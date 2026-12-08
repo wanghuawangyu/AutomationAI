@@ -71,7 +71,7 @@ ENG --> DB : 创建 Run 写 job_name
 | 刷新策略 | 每次切到“执行历史”实时请求，不缓存；不轮询 | 用户明确要求 |
 | 跳转方式 | 执行历史“查看”和运行历史名称均为 `<a href>` 深链到 `index.html`；左键当前标签页，右键可新窗口 | 用户明确选择；保留浏览器原生链接能力 |
 | 快照字段 | `job_runs.job_name` 落库，不在读取时 join jobs | Job 删除后 join 不到，无法恢复历史名称 |
-| 空快照展示 | `jobKind=virtual` 且无名称 → “单次执行”；单次 OP/Workflow 写入对象名称；`jobKind=persistent` 且为空 → `—` | 直接运行展示对象名；避免把回填失败的持久运行误标为单次运行 |
+| 空快照展示 | `jobKind=virtual` 且无名称 → “单次执行”；单次 OP/Workflow 写入对象名称；`jobKind=persistent` 且为空 → `-` | 直接运行展示对象名；避免把回填失败的持久运行误标为单次运行 |
 
 ---
 
@@ -176,12 +176,12 @@ Index -> Detail : 按 stepId+activation+retry 选中执行记录\n缺失则回�
 
 ### 4.4 执行详情布局（OP / Workflow）
 
-- 标题：`opDetailName` 取 OP 名，新增 `opDetailRunName` 取 `run.name`；无 Run 时写 `—`，最终渲染为 `执行详情: <targetname>(<run_name>)`。
+- 标题：`opDetailName` 取 OP 名，新增 `opDetailRunName` 取 `run.name`；无 Run 时写 `-`，最终渲染为 `执行详情: <targetname>(<run_name>)`。
 - 标题行：`.detail-title-row` 使用 flex，标题与 `#opHistorySelect` 之间 `gap:2ch`，窄屏 `flex-wrap:wrap`；删除原 `#opHistorySection` 区块。
 - 折叠：入参、正文各自一个 `.section.is-collapsed`；标题行 `.section-title-toggle` 点击调用 `toggleOpSection(id)`，切换 `is-collapsed` 与图标 `▶/▼`；`resetOpDetailSections()` 在每次 `openOpDetail()` 和 `switchOpHistory()` 时恢复折叠。
 - 输出高度：`#opOutputBlock` 覆盖 `max-height:420px`，保留 `overflow:auto`；正文仍使用 `.pre-block` 的 280。
 - 无记录节点：`openWfDetail()` 用 `lastRecordOf()` 判断，未命中时给节点加 `noRecord`；`workflow-canvas.js` 渲染 `no-record` class 并拦截点击；`index.html::onNodeClick` 再做一次防御性判断。
-- 时间字段：`info-grid` 在“耗时”后新增 `opInfoStartedAt` / `opInfoFinishedAt` 与 `wfInfoStartedAt` / `wfInfoFinishedAt`。OP 取当前 `opHistoryData[idx]` 的 `startedAtMs` / `finishedAtMs`，在 `switchOpHistory()` 中同步；Workflow 取当前 `run.startedAtMs` / `run.finishedAtMs`。统一由 `fmtDetailTime()` 输出 `YYYY-MM-DD HH:mm:ss`，空值或非法值返回 `—`。
+- 时间字段：`info-grid` 在“耗时”后新增 `opInfoStartedAt` / `opInfoFinishedAt` 与 `wfInfoStartedAt` / `wfInfoFinishedAt`。OP 取当前 `opHistoryData[idx]` 的 `startedAtMs` / `finishedAtMs`，在 `switchOpHistory()` 中同步；Workflow 取当前 `run.startedAtMs` / `run.finishedAtMs`。统一由 `fmtDetailTime()` 输出 `YYYY-MM-DD HH:mm:ss`，空值或非法值返回 `-`。
 
 ### 4.5 异常流程：对象不存在 / 参数非法
 
@@ -309,7 +309,7 @@ HT -> HT : 显示“对象不存在或已删除”
 - 排序：`COALESCE(s.started_at_ms, s.created_at_ms) DESC, s.activation_seq DESC, s.retry_seq DESC`；
 - 一行 = 一次 step 执行记录；
 - 前端列取 `step*` 字段，`run*` 字段用于跳转与 Job 名称；
-- `jobName` 为空时，`jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`；单次 OP/Workflow 的正常数据 `jobName` 非空，显示对象名称。
+- `jobName` 为空时，`jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `-`；单次 OP/Workflow 的正常数据 `jobName` 非空，显示对象名称。
 
 ### 5.5 错误码
 
@@ -435,7 +435,7 @@ WHERE job_kind = 'virtual'
 | 深链 `runId` 不存在 | 回到运行历史列表并提示“运行记录不存在” |
 | 深链 `stepId` 不存在 | 回退该 Run 的默认（最新）step 记录 |
 | 深链 `stepId` 存在但 `activationSeq/retrySeq` 不匹配 | 回退该 step 的最新记录 |
-| `jobName` 为空 | `jobKind=virtual` 时显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `—`；单次 OP/Workflow 正常数据为对象名称，不进入空值分支 |
+| `jobName` 为空 | `jobKind=virtual` 时显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `-`；单次 OP/Workflow 正常数据为对象名称，不进入空值分支 |
 | 迁移回填失败 | 启动不失败，记录 warn；`jobName` 为空时按上一行规则降级展示 |
 
 重试与幂等：

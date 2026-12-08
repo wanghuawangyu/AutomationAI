@@ -103,8 +103,8 @@
 |---|---|---|---|
 | TC-UI-JOB-001 | 打开 Job 列表 | 查看表头 | 无 `Target` 列；存在 `最近运行时间`，位于“最近运行结果”之后 |
 | TC-UI-JOB-002 | JOB-A 有最近运行 | 查看列表行 | `最近运行时间` 等于 `lastRun.startedAtMs` 格式化值；与“最近运行结果”同一条运行 |
-| TC-UI-JOB-003 | 最新运行为 waiting（未开始） | 查看列表行 | `最近运行时间` 显示 `—` |
-| TC-UI-JOB-004 | 无任何运行 | 查看列表行 | 最近运行时间与最近运行结果均显示 `—` |
+| TC-UI-JOB-003 | 最新运行为 waiting（未开始） | 查看列表行 | `最近运行时间` 显示 `-` |
+| TC-UI-JOB-004 | 无任何运行 | 查看列表行 | 最近运行时间与最近运行结果均显示 `-` |
 | TC-UI-JOB-005 | 展开任一行 | 观察 | 出现 `详情` / `执行历史` 标签，默认 `详情`；详情内容与改动前一致 |
 | TC-UI-JOB-006 | 展开后切到执行历史 | 观察网络请求 | 发出 `GET /api/jobs/{id}/runs?page=1&pageSize=5`，不是全量 `/api/runs` |
 | TC-UI-JOB-007 | 历史 12 条 | 点击第 2 页 | 请求 `page=2`；渲染 5 行；页码/总数正确 |
@@ -123,7 +123,7 @@
 | TC-UI-WF-002 | 历史含 Job 运行与单次运行 | 切执行历史 | Job 运行显示快照名；单次运行显示 Workflow 名称；历史列严格为 Job 名称、开始时间、结果、耗时、操作 |
 | TC-UI-WF-003 | 历史 8 条 | 翻页 | 每页 5 条，第 2 页 3 条；倒序正确 |
 | TC-UI-WF-004 | 切标签 | 观察请求 | 每次切到执行历史都重新请求，无缓存 |
-| TC-UI-WF-005 | 持久运行 `jobName=null`、`jobKind=persistent` | 切执行历史 | Job 名称显示 `—`，不显示“单次执行” |
+| TC-UI-WF-005 | 持久运行 `jobName=null`、`jobKind=persistent` | 切执行历史 | Job 名称显示 `-`，不显示“单次执行” |
 | TC-UI-WF-006 | JOB-DEL 已删除，其历史 Run 的 target 为 WF-A | 打开 WF-A 执行历史 | 该行 Job 名称仍显示 JOB-DEL 快照名 |
 
 ### 4.3 OP 管理页
@@ -135,7 +135,7 @@
 | TC-UI-OP-003 | 某 step 有 retry | 查看行 | 开始时间/结果/耗时取该 step 记录，不是 Run 级字段 |
 | TC-UI-OP-004 | 历史 11 条 | 翻页 | 5/5/1 三页；页码与总数正确 |
 | TC-UI-OP-005 | 切标签 | 观察请求 | 每次切到执行历史都请求 `/api/ops/{id}/runs`，page=1 |
-| TC-UI-OP-006 | 持久运行 `jobName=null`、`jobKind=persistent` | 切执行历史 | Job 名称显示 `—`，不显示“单次执行” |
+| TC-UI-OP-006 | 持久运行 `jobName=null`、`jobKind=persistent` | 切执行历史 | Job 名称显示 `-`，不显示“单次执行” |
 | TC-UI-OP-007 | JOB-DEL 已删除，其历史 Run 调用过 OP-A | 打开 OP-A 执行历史 | 该行 Job 名称仍显示 JOB-DEL 快照名 |
 
 ### 4.4 异常与竞态
@@ -184,7 +184,7 @@
 | 编号 | 前置 | 步骤 | 期望 |
 |---|---|---|---|
 | TC-OPD-001 | OP Run `name=single-op`，目标 OP 为 OP-A | 打开 OP 执行详情 | 标题为 `执行详情: OP-A(single-op)` |
-| TC-OPD-002 | 无对应 Run（异常入口） | 打开 OP 执行详情 | 标题括号内显示 `—` |
+| TC-OPD-002 | 无对应 Run（异常入口） | 打开 OP 执行详情 | 标题括号内显示 `-` |
 | TC-OPD-003 | 打开任一 OP 执行详情 | 查看标题行 | 执行历史下拉框紧跟标题、间距约 2 字符；原“执行历史”独立区块不存在 |
 | TC-OPD-004 | 打开 OP 执行详情 | 查看入参、正文 | 两个区块默认折叠，图标为 `▶` |
 | TC-OPD-005 | 入参、正文均折叠 | 分别点击两个图标 | 各自独立展开/折叠，图标在 `▶/▼` 间切换，互不影响 |
@@ -195,7 +195,7 @@
 | TC-OPD-010 | 有 StepRecord 的节点 | 查看画布 | 保持原状态配色且可点击 |
 | TC-OPD-011 | OP `vop0` 的同一 step 有 retry 1/2 两条记录 | 打开 OP 详情并切换“第 N 次执行” | 开始/结束时间随选中记录变化，均为 `YYYY-MM-DD HH:mm:ss` |
 | TC-OPD-012 | Workflow `r00` 有 Run 级起止时间 | 打开 Workflow 详情 | 开始/结束时间分别等于 `run.startedAtMs`、`run.finishedAtMs` 的格式化值 |
-| TC-OPD-013 | OP waiting 记录或 Workflow 未开始 Run | 打开详情 | 缺失的开始/结束时间均显示 `—` |
+| TC-OPD-013 | OP waiting 记录或 Workflow 未开始 Run | 打开详情 | 缺失的开始/结束时间均显示 `-` |
 | TC-OPD-014 | 任一执行详情 | 查看 `info-grid` | 字段顺序为状态、耗时、开始时间、结束时间、工作区 |
 
 ---

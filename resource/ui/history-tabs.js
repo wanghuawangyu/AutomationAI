@@ -11,27 +11,27 @@
   }
 
   function fmtTime(v) {
-    if (v == null || v === '') return '—';
+    if (v == null || v === '') return '-';
     var n = Number(v);
-    if (!isFinite(n)) return '—';
+    if (!isFinite(n)) return '-';
     var d = new Date(n);
-    if (isNaN(d.getTime())) return '—';
+    if (isNaN(d.getTime())) return '-';
     function p(x) { return x < 10 ? '0' + x : '' + x; }
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
       p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
   }
 
   function fmtDuration(ms) {
-    if (ms == null || ms === '') return '—';
+    if (ms == null || ms === '') return '-';
     var n = Number(ms);
-    if (!isFinite(n)) return '—';
+    if (!isFinite(n)) return '-';
     return (n / 1000).toFixed(1) + 's';
   }
 
   function jobNameText(row) {
     if (row && row.jobName != null && row.jobName !== '') return row.jobName;
     if (row && row.jobKind === 'virtual') return '单次执行';
-    return '—';
+    return '-';
   }
 
   function statusBadge(status) {
@@ -44,7 +44,7 @@
       terminating: 'badge badge-terminating">⏹ 终止中',
       cancelled: 'badge badge-off">⊘ 已取消'
     };
-    var body = map[status] || 'badge badge-off">—';
+    var body = map[status] || 'badge badge-off">-';
     return '<span class="' + body + '</span>';
   }
 
@@ -52,10 +52,10 @@
     if (typeof global.triggerTextOf === 'function') {
       var t = global.triggerTextOf(v);
       // 历史列沿用触发方式的短文案（手动 / 定时 / 重试），不展示「持久 Job /」前缀
-      return String(t || v || '—').replace(/^持久 Job \/ /, '');
+      return String(t || v || '-').replace(/^持久 Job \/ /, '');
     }
     var map = { manual: '手动', schedule: '定时', retry: '重试', single_op: '单次执行', single_workflow: '单次执行' };
-    return map[v] || v || '—';
+    return map[v] || v || '-';
   }
 
   function ensureStyle() {

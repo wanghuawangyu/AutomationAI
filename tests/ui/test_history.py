@@ -335,10 +335,10 @@ def test_op_detail_layout(page, ctx, history_seed):
     dims = page.locator('#opOutputBlock').evaluate('el => ({scroll: el.scrollHeight, client: el.clientHeight})')
     assert dims['scroll'] > dims['client']
 
-    # 无对应 Run 时标题括号内为 —
+    # 无对应 Run 时标题括号内为 -
     page.evaluate("openOpDetail('NOPE', 'v1', 'v1', 'from-list', null, null, null)")
     assert page.locator('#opDetailName').inner_text() == 'NOPE'
-    assert page.locator('#opDetailRunName').inner_text() == '(—)'
+    assert page.locator('#opDetailRunName').inner_text() == '(-)'
 
 
 def test_workflow_detail_canvas_adaptive_width(page, ctx, history_seed):
@@ -397,18 +397,18 @@ def test_workflow_detail_times(page, ctx, history_seed):
     assert re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}', finished)
     assert started != finished
 
-    # 未开始 Run：开始/结束均显示 —
+    # 未开始 Run：开始/结束均显示 -
     page.goto(ctx.url('index.html') + '?runId=r11')
     wait_for(lambda: page.locator('#view-wf-detail.active').count() == 1)
-    assert page.locator('#wfInfoStartedAt').inner_text() == '—'
-    assert page.locator('#wfInfoFinishedAt').inner_text() == '—'
+    assert page.locator('#wfInfoStartedAt').inner_text() == '-'
+    assert page.locator('#wfInfoFinishedAt').inner_text() == '-'
 
-    # OP 记录缺少起止时间：显示 —
+    # OP 记录缺少起止时间：显示 -
     page.goto(ctx.url('index.html') + '?runId=vop0&stepId=st_op&activationSeq=1&retrySeq=2')
     wait_for(lambda: page.locator('#view-op-detail.active').count() == 1)
     page.evaluate("opHistoryData[0].startedAtMs = null; opHistoryData[0].finishedAtMs = null; switchOpHistory(0)")
-    assert page.locator('#opInfoStartedAt').inner_text() == '—'
-    assert page.locator('#opInfoFinishedAt').inner_text() == '—'
+    assert page.locator('#opInfoStartedAt').inner_text() == '-'
+    assert page.locator('#opInfoFinishedAt').inner_text() == '-'
 
 
 def test_workflow_no_record_node_disabled(page, ctx, history_seed):

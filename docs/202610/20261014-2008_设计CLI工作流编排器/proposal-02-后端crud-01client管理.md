@@ -10,13 +10,13 @@
 
 | 方法   | 路径                     | 请求 Body | 响应                                       | 说明                         |
 | ------ | ------------------------ | --------- | ------------------------------------------ | ---------------------------- |
-| GET    | `/api/clients`           | —         | `{items:[Client], total, page, page_size}` | 列表, 支持 keyword/type 筛选 |
-| GET    | `/api/clients/{clientId}`      | —         | Client                                     | 详情                         |
+| GET    | `/api/clients`           | -         | `{items:[Client], total, page, page_size}` | 列表, 支持 keyword/type 筛选 |
+| GET    | `/api/clients/{clientId}`      | -         | Client                                     | 详情                         |
 | POST   | `/api/clients`           | Client    | Client                                     | 创建, id 由后端生成          |
 | PUT    | `/api/clients/{clientId}`      | Client    | Client                                     | 更新                         |
-| DELETE | `/api/clients/{clientId}`      | —         | `{ok:true}`                                | 删除                         |
+| DELETE | `/api/clients/{clientId}`      | -         | `{ok:true}`                                | 删除                         |
 | POST   | `/api/clients/{clientId}/test` | `ClientTestRequest`（可选） | `{success, exitCode, rawOutput, error, durationMs}` | 测试 Client 执行能力（封装 Executor::execute；请求体可选，用界面实时配置覆盖库中配置） |
-| POST   | `/api/clients/{clientId}/export` | —         | `{yaml}`                                   | 导出 Client 为 YAML（后端返回内容，前端落盘） |
+| POST   | `/api/clients/{clientId}/export` | -         | `{yaml}`                                   | 导出 Client 为 YAML（后端返回内容，前端落盘） |
 | POST   | `/api/clients/import`    | `{yaml}`  | Client                                     | 从 YAML 导入 Client（同名 409） |
 
 **Client 对象**：
@@ -107,8 +107,8 @@
 | --------- | ----- | ------- | ---- | -------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | page      | query | integer | 否   | 1              | 页码，从 1 开始                                                             | 分页控件「页码 / 上一页 / 下一页」                              |
 | page_size | query | integer | 否   | 10             | 每页条数，∈ {10, 50, 100, 1000}，非法值返回 400                             | 分页控件「每页条数」下拉                                        |
-| keyword   | query | string  | 否   | —              | 模糊匹配 name / type / binaryPath（LIKE，与 type 为 AND 关系）              | 搜索框「🔍 搜索...」                                             |
-| type      | query | string  | 否   | —              | 按类型过滤：`prompt` / `bash` / `python` / `powershell`                     | 类型筛选 chip「全部类型 / prompt / bash / python / powershell」 |
+| keyword   | query | string  | 否   | -              | 模糊匹配 name / type / binaryPath（LIKE，与 type 为 AND 关系）              | 搜索框「🔍 搜索...」                                             |
+| type      | query | string  | 否   | -              | 按类型过滤：`prompt` / `bash` / `python` / `powershell`                     | 类型筛选 chip「全部类型 / prompt / bash / python / powershell」 |
 | sort      | query | string  | 否   | `-createdAtMs` | 排序字段：`name` / `type` / `createdAtMs` / `updatedAtMs`，`-` 前缀表示降序 | 后端预留（界面暂未暴露排序控件）                                |
 
 **请求体**：无
@@ -723,7 +723,7 @@ OUTPUT_ARGS: <name2>: <base64Value2>
 
 ```bash
 #!/bin/bash
-# run.bash — bash 通用包装 (Executor 自带)  [子 shell source 模式]
+# run.bash - bash 通用包装 (Executor 自带)  [子 shell source 模式]
 # 固定入参: workspace main_file stdout_file stderr_file rc_file
 workspace="$1"; main_file="$2"; stdout_file="$3"; stderr_file="$4"; rc_file="$5"
 cd "$workspace" || { echo "ERR: workspace not found" >&2; echo 2 > "$rc_file"; exit 2; }
@@ -773,7 +773,7 @@ fi
 rc=$?                        # 用户脚本(main)的退出码: 写 rc_file, 供主进程判断用户脚本成败
 echo "$rc" > "$rc_file"
 
-# run.xxx 自身退出码仅表示"Executor 调用流程是否正常跑完" — 正常跑完即 0;
+# run.xxx 自身退出码仅表示"Executor 调用流程是否正常跑完" - 正常跑完即 0;
 # 用户脚本成败由主进程读 rc_file / stderr_file 判定, 不经 run.xxx 退出码感知
 exit 0
 ```
@@ -782,7 +782,7 @@ exit 0
 
 ```python
 #!/usr/bin/env python3
-# run.py — python 通用包装 (Executor 自带)  [exec 模式]
+# run.py - python 通用包装 (Executor 自带)  [exec 模式]
 # 固定入参: workspace main_file stdout_file stderr_file rc_file
 import os, sys, base64, contextlib, traceback
 workspace, main_file, stdout_file, stderr_file, rc_file = sys.argv[1:6]
@@ -837,7 +837,7 @@ with open(rc_file, "w") as f:
 **③ run.ps1**
 
 ```powershell
-# run.ps1 — powershell 通用包装 (Executor 自带)  [子进程 dot-source 模式]
+# run.ps1 - powershell 通用包装 (Executor 自带)  [子进程 dot-source 模式]
 # 固定入参: workspace main_file stdout_file stderr_file rc_file
 $workspace, $main_file, $stdout_file, $stderr_file, $rc_file = $args
 Set-Location $workspace
@@ -874,7 +874,7 @@ $env:W_AI_AUTO_OP_INPUT_NAMES  = ($inputNames -join ",")
 $env:W_AI_AUTO_OP_OUTPUT_NAMES = ($outNames -join ",")
 
 $inner = @'
-# inner — 在子进程内 dot-source 用户脚本 (同 run.bash 子 shell source)
+# inner - 在子进程内 dot-source 用户脚本 (同 run.bash 子 shell source)
 $ErrorActionPreference = 'Stop'   # Write-Error / throw 转终止性错误 → 子进程 rc 非 0 (失败)
 # PowerShell 平台差异: dot-source 下用户 exit 不终止子进程(出参仍可读), 但退出码不可得(恒 0),
 # 故失败请用 throw / Write-Error 表达, 勿用 exit 表达退出码
@@ -1018,7 +1018,7 @@ translation: 翻译后的英文文本
 
 ```bash
 #!/bin/bash
-# run.prompt.bash (Linux) — prompt 包装 (Executor 自带)
+# run.prompt.bash (Linux) - prompt 包装 (Executor 自带)
 # 固定入参: workspace main_file stdout_file stderr_file rc_file
 # 职责: 主进程按协议把 INPUT_ARGS / OUTPUT_NAMES 写入本脚本 stdin, 本脚本不读取不使用(协议不变, 脚本内忽略);
 #       入参/出参信息已由主线程组装进 final prompt 的 meta 指令;
@@ -1030,7 +1030,7 @@ workspace="$1"; main_file="$2"; stdout_file="$3"; stderr_file="$4"; rc_file="$5"
 cd "$workspace" || { echo 2 > "$rc_file"; exit 2; }
 
 # 注意: 主进程仍按协议把 INPUT_ARGS / OUTPUT_NAMES 写入本脚本 stdin, 但本脚本不读取、
-# 不使用这些值 (argsTemplate 只认 {{prompt}}, 出参由主函数解析) — 协议不变, 脚本内忽略即可。
+# 不使用这些值 (argsTemplate 只认 {{prompt}}, 出参由主函数解析) - 协议不变, 脚本内忽略即可。
 
 # 交付 prompt 并运行 agent CLI (argsTemplate 占位符按 inputMode 区分: arg={{prompt}} / file={{prompt-file}} / stdin=无)
 case "$W_AI_AUTO_OP_INPUT_MODE" in
@@ -1061,7 +1061,7 @@ esac
 rc=$?                        # CLI 退出码: 写 rc_file, 供主进程读取 (用户/CLI 执行结果)
 echo "$rc" > "$rc_file"
 
-# run.xxx 自身退出码仅表示流程是否正常跑完 — 正常跑完即 0; CLI 成败由主进程读 rc_file 判定。
+# run.xxx 自身退出码仅表示流程是否正常跑完 - 正常跑完即 0; CLI 成败由主进程读 rc_file 判定。
 # 出参解析不在脚本内进行, 由 Executor 主函数读 stdout_file/stderr_file/rc_file 及 outputs_file 统一完成
 exit 0
 ```
@@ -1069,7 +1069,7 @@ exit 0
 `run.prompt.ps1`（Windows，职责同 bash 变体）：
 
 ```powershell
-# run.prompt.ps1 (Windows) — prompt 包装 (Executor 自带)
+# run.prompt.ps1 (Windows) - prompt 包装 (Executor 自带)
 # 固定入参: workspace main_file stdout_file stderr_file rc_file
 # 职责: 主进程按协议把 INPUT_ARGS / OUTPUT_NAMES 写入本脚本 stdin, 本脚本不读取不使用(协议不变, 脚本内忽略);
 #       入参/出参信息已由主线程组装进 final prompt 的 meta 指令;
@@ -1081,7 +1081,7 @@ $workspace, $main_file, $stdout_file, $stderr_file, $rc_file = $args
 Set-Location $workspace
 
 # 注意: 主进程仍按协议把 INPUT_ARGS / OUTPUT_NAMES 写入本脚本 stdin, 但本脚本不读取、
-# 不使用这些值 (argsTemplate 只认 {{prompt}}, 出参由主函数解析) — 协议不变, 脚本内忽略即可。
+# 不使用这些值 (argsTemplate 只认 {{prompt}}, 出参由主函数解析) - 协议不变, 脚本内忽略即可。
 
 # 交付 prompt 并运行 agent CLI (argsTemplate 占位符按 inputMode 区分: arg={{prompt}} / file={{prompt-file}} / stdin=无)
 $cmd = $env:W_AI_AUTO_OP_COMMAND
@@ -1112,7 +1112,7 @@ switch ($env:W_AI_AUTO_OP_INPUT_MODE) {
 $rc = $LASTEXITCODE                       # CLI 退出码: 写 rc_file, 供主进程读取 (用户/CLI 执行结果)
 [IO.File]::WriteAllText($rc_file, "$rc", [Text.UTF8Encoding]::new($false))
 
-# run.xxx 自身退出码仅表示流程是否正常跑完 — 正常跑完即 0; CLI 成败由主进程读 rc_file 判定。
+# run.xxx 自身退出码仅表示流程是否正常跑完 - 正常跑完即 0; CLI 成败由主进程读 rc_file 判定。
 # 出参解析不在脚本内进行, 由 Executor 主函数读 stdout_file/stderr_file/rc_file 及 outputs_file 统一完成
 exit 0
 ```

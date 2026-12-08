@@ -134,20 +134,20 @@
 
 ### T9 Workflow 页接入
 
-- **任务描述**：展开区改为“详情 / 执行历史”双标签；历史接入 `/api/workflows/:id/runs`；“查看”输出 `index.html?runId=<runId>` 的 `<a href>` 超链接；Job 名称取 `jobName`；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`。
+- **任务描述**：展开区改为“详情 / 执行历史”双标签；历史接入 `/api/workflows/:id/runs`；“查看”输出 `index.html?runId=<runId>` 的 `<a href>` 超链接；Job 名称取 `jobName`；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `-`。
 - **涉及模块/文件**：`resource/ui/workflow.html`
 - **产出物**：Workflow 展开区改造。
 - **对应设计条目**：`design.md` §4.1、§5.3
 - **完成判据**：
   1. 展开默认“详情”，切历史触发请求；
   2. 历史列、排序、分页符合设计；
-  3. 单次运行显示对象名称；无名称虚拟运行显示“单次执行”；持久运行空快照显示 `—`；
+  3. 单次运行显示对象名称；无名称虚拟运行显示“单次执行”；持久运行空快照显示 `-`；
   4. `pytest tests/ui/test_workflow.py -q` 通过。
 - **回退**：还原 `resource/ui/workflow.html`。
 
 ### T10 OP 页接入
 
-- **任务描述**：展开区改为“详情 / 执行历史”双标签；历史接入 `/api/ops/:id/runs`；“查看”输出带 `runId/stepId/activationSeq/retrySeq` 的 `<a href>` 超链接；按 step 粒度展示，结果、开始时间、耗时取 `step*` 字段；Job 名称取 `jobName`；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `—`。
+- **任务描述**：展开区改为“详情 / 执行历史”双标签；历史接入 `/api/ops/:id/runs`；“查看”输出带 `runId/stepId/activationSeq/retrySeq` 的 `<a href>` 超链接；按 step 粒度展示，结果、开始时间、耗时取 `step*` 字段；Job 名称取 `jobName`；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”，`jobKind=persistent` 的异常空快照显示 `-`。
 - **涉及模块/文件**：`resource/ui/op.html`
 - **产出物**：OP 展开区改造。
 - **对应设计条目**：`design.md` §4.1、§5.4
@@ -155,7 +155,7 @@
   1. 同一 Run 的多次 activation/retry 在历史中显示为多行；
   2. 切到历史标签时按 `page=1` 发起请求；
   3. 列、排序、分页符合设计；
-  4. 单次运行显示对象名称；无名称虚拟运行显示“单次执行”；持久运行空快照显示 `—`；
+  4. 单次运行显示对象名称；无名称虚拟运行显示“单次执行”；持久运行空快照显示 `-`；
   5. `pytest tests/ui/test_op.py -q` 通过。
 - **回退**：还原 `resource/ui/op.html`。
 
@@ -187,17 +187,17 @@
   2. 用例使用 `conftest` 的临时实例，不依赖 7878；
   3. 用请求计数或响应差异断言“每次切到执行历史都重新请求”；
   4. 覆盖 Job 删除后 Workflow/OP 历史仍显示快照名称；
-  5. 覆盖 Job 历史 `manual/schedule/retry` 映射、三页严格列、`waiting` 状态、空态文案、持久运行空快照显示 `—`、Job 搜索 Target、深链两级回退，以及“查看”/名称链接的 `href`。
+  5. 覆盖 Job 历史 `manual/schedule/retry` 映射、三页严格列、`waiting` 状态、空态文案、持久运行空快照显示 `-`、Job 搜索 Target、深链两级回退，以及“查看”/名称链接的 `href`。
 - **回退**：删除测试文件；不影响功能。
 
 ### T13 OP 执行详情布局优化
 
-- **任务描述**：OP 详情标题补 `run.name`（缺失显示 `—`）；执行历史下拉框并入标题行；入参与正文独立折叠且默认折叠，进入详情和切换执行记录时重置；输出区最大高度改为 420，正文保持 280；Workflow 无 StepRecord 的 OP 节点置灰并禁止点击。
+- **任务描述**：OP 详情标题补 `run.name`（缺失显示 `-`）；执行历史下拉框并入标题行；入参与正文独立折叠且默认折叠，进入详情和切换执行记录时重置；输出区最大高度改为 420，正文保持 280；Workflow 无 StepRecord 的 OP 节点置灰并禁止点击。
 - **涉及模块/文件**：`resource/ui/index.html`、`resource/ui/workflow-canvas.js`、`resource/ui/workflow-canvas.css`、`tests/ui/test_history.py`
 - **产出物**：OP 执行详情布局与无记录节点交互。
 - **对应设计条目**：`design.md` §4.3、§4.4；`test-case.md` 第 6 节
 - **完成判据**：
-  1. 标题为 `执行详情: <targetname>(<run_name>)`，无 Run 时括号内为 `—`；
+  1. 标题为 `执行详情: <targetname>(<run_name>)`，无 Run 时括号内为 `-`；
   2. 执行历史下拉框紧跟标题，原独立区块删除；
   3. 入参、正文默认折叠，独立切换；进入详情及切换记录后均折叠；
   4. 输出 `max-height=420`、正文 `max-height=280`，长内容内部滚动；
@@ -207,14 +207,14 @@
 
 ### T14 执行详情开始与结束时间
 
-- **任务描述**：在 OP 与 Workflow 执行详情的 `info-grid` 中，于“耗时”后增加“开始时间”“结束时间”。OP 取当前选中 StepRecord 的 `startedAtMs` / `finishedAtMs`，切换“第 N 次执行”时同步；Workflow 取当前 Run 的 `startedAtMs` / `finishedAtMs`。统一格式 `YYYY-MM-DD HH:mm:ss`，空值显示 `—`。
+- **任务描述**：在 OP 与 Workflow 执行详情的 `info-grid` 中，于“耗时”后增加“开始时间”“结束时间”。OP 取当前选中 StepRecord 的 `startedAtMs` / `finishedAtMs`，切换“第 N 次执行”时同步；Workflow 取当前 Run 的 `startedAtMs` / `finishedAtMs`。统一格式 `YYYY-MM-DD HH:mm:ss`，空值显示 `-`。
 - **涉及模块/文件**：`resource/ui/index.html`、`tests/ui/test_history.py`
 - **产出物**：执行详情起止时间展示与切换联动。
 - **对应设计条目**：`design.md` §4.4；`test-case.md` 第 6 节
 - **完成判据**：
   1. OP 详情时间随选中的“第 N 次执行”变化；
   2. Workflow 详情时间取当前 Run；
-  3. 缺失或非法时间显示 `—`；
+  3. 缺失或非法时间显示 `-`；
   4. 字段顺序为状态、耗时、开始时间、结束时间、工作区；
   5. `pytest tests/ui/test_history.py -q` 通过。
 - **回退**：还原 `index.html` 与测试；不涉及 API、数据库和引擎。

@@ -151,8 +151,8 @@ Cache-Control: no-store
 | Run 不存在 | 404 | `RUN_NOT_FOUND` | 停止轮询，显示错误/空态 |
 | Run 存在但 Step 记录不存在 | 404 | `STEP_NOT_FOUND` | 停止轮询，显示“未执行” |
 | StepRecord 已终态 | 404 | `OUTPUT_NOT_FOUND` | 停止轮询，回退数据库完整结果 |
-| StepRecord 为 `waiting`/`running`，临时目录尚未创建 | 200 | — | 返回空增量，继续轮询 |
-| StepRecord 为 `waiting`/`running`，目录存在 | 200 | — | 返回增量片段 |
+| StepRecord 为 `waiting`/`running`，临时目录尚未创建 | 200 | - | 返回空增量，继续轮询 |
+| StepRecord 为 `waiting`/`running`，目录存在 | 200 | - | 返回增量片段 |
 | 参数非法 | 400 | `VALIDATION_ERROR` | 停止当前轮询并提示参数错误 |
 
 关键约束：

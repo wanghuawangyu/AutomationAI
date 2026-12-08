@@ -10,18 +10,18 @@
 
 | 方法   | 路径                             | 请求 Body            | 响应                 | 说明           |
 | ------ | -------------------------------- | -------------------- | -------------------- | -------------- |
-| GET    | `/api/jobs`                      | —                    | 分页列表             | 含最近运行结果 |
-| GET    | `/api/jobs/{jobId}`              | —                    | Job                  | 详情           |
+| GET    | `/api/jobs`                      | -                    | 分页列表             | 含最近运行结果 |
+| GET    | `/api/jobs/{jobId}`              | -                    | Job                  | 详情           |
 | POST   | `/api/jobs`                      | Job                  | Job                  | 创建           |
 | PUT    | `/api/jobs/{jobId}`              | `{job, bumpVersion}` | Job                  | 更新           |
-| DELETE | `/api/jobs/{jobId}`              | —                    | `{ok:true}`          | 删除           |
-| POST   | `/api/jobs/{jobId}/run`          | —                    | `{runId}`            | 手动触发一次   |
-| POST   | `/api/jobs/{jobId}/enable`       | —                    | Job                  | 启用           |
-| POST   | `/api/jobs/{jobId}/disable`      | —                    | Job                  | 禁用           |
-| POST   | `/api/jobs/{jobId}/export`       | —                    | `{zip: base64}`      | 导出           |
+| DELETE | `/api/jobs/{jobId}`              | -                    | `{ok:true}`          | 删除           |
+| POST   | `/api/jobs/{jobId}/run`          | -                    | `{runId}`            | 手动触发一次   |
+| POST   | `/api/jobs/{jobId}/enable`       | -                    | Job                  | 启用           |
+| POST   | `/api/jobs/{jobId}/disable`      | -                    | Job                  | 禁用           |
+| POST   | `/api/jobs/{jobId}/export`       | -                    | `{zip: base64}`      | 导出           |
 | POST   | `/api/jobs/import`               | `{zip: base64}`      | Job                  | 导入           |
-| GET    | `/api/jobs/{jobId}/last-run`     | —                    | JobRun\|null         | 最近一次执行   |
-| GET    | `/api/jobs/{jobId}/needs-update` | —                    | `{needsUpdate:bool}` | 动态计算       |
+| GET    | `/api/jobs/{jobId}/last-run`     | -                    | JobRun\|null         | 最近一次执行   |
+| GET    | `/api/jobs/{jobId}/needs-update` | -                    | `{needsUpdate:bool}` | 动态计算       |
 
 **Job 对象**：
 ```json
@@ -138,10 +138,10 @@
 |-|-|-|-|-|-|
 | page | query | integer | 否 | 1 | 页码 |
 | page_size | query | integer | 否 | 10 | 每页条数，∈ {10,50,100,1000} |
-| keyword | query | string | 否 | — | 模糊匹配 name / target 名称 / description |
-| needsUpdate | query | boolean | 否 | — | 按需更新状态过滤 |
-| enabled | query | boolean | 否 | — | 按启用状态过滤 |
-| failed | query | boolean | 否 | — | **true = 最近一次 Run 为 `failed` / `timeout` / `cancelled`；最近一次 Run 为非终态（waiting / running / terminating）或该 Job 无运行记录时 → 不匹配** |
+| keyword | query | string | 否 | - | 模糊匹配 name / target 名称 / description |
+| needsUpdate | query | boolean | 否 | - | 按需更新状态过滤 |
+| enabled | query | boolean | 否 | - | 按启用状态过滤 |
+| failed | query | boolean | 否 | - | **true = 最近一次 Run 为 `failed` / `timeout` / `cancelled`；最近一次 Run 为非终态（waiting / running / terminating）或该 Job 无运行记录时 → 不匹配** |
 | sort | query | string | 否 | `-createdAtMs` | 排序字段：name/createdAtMs/updatedAtMs，`-` 前缀降序 |
 
 **请求体**：无
@@ -721,6 +721,6 @@ cron 到点 (jobId):
 > 本节只说明前后端字段语义，不改变 `jobs.enabled` 存储与接口结构。
 
 - `jobs.enabled` 仅对 `trigger.kind=schedule` 的定时 Job 有业务意义；调度器只消费定时 Job 的启用状态。
-- `trigger.kind=manual` 的手动 Job 没有启用/停用概念：接口仍返回 `enabled` 以保持兼容，管理页显示灰色 `—`，不提供启用/停用按钮。
+- `trigger.kind=manual` 的手动 Job 没有启用/停用概念：接口仍返回 `enabled` 以保持兼容，管理页显示灰色 `-`，不提供启用/停用按钮。
 - 手动 Job 编辑保存时统一提交 `enabled=true`；新建默认 `true`，避免定时 Job 改为手动后残留已禁用状态。接口契约不变。
 - 定时 Job 的列表与详情继续展示 `✅ 启用` / `⏸ 禁用`，并保留启用/禁用操作。

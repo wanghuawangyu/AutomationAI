@@ -10,17 +10,17 @@
 
 | 方法 | 路径 | 请求 Body | 响应 | 说明 |
 |-|-|-|-|-|
-| GET | `/api/workflows` | — | 分页列表 | 含 nodeCount |
-| GET | `/api/workflows/{workflowId}` | — | Workflow | 完整定义 (nodes+edges) |
+| GET | `/api/workflows` | - | 分页列表 | 含 nodeCount |
+| GET | `/api/workflows/{workflowId}` | - | Workflow | 完整定义 (nodes+edges) |
 | POST | `/api/workflows` | Workflow | Workflow | 创建 |
 | PUT | `/api/workflows/{workflowId}` | `{workflow, bumpVersion}` | Workflow | 更新 |
-| DELETE | `/api/workflows/{workflowId}` | — | `{ok:true}` | 删除 |
-| POST | `/api/workflows/{workflowId}/validate` | — | `{valid:bool, errors:[]}` | DAG 校验: 连通性、Start/End 存在、节点字段合法（允许回跳环，运行时计数终止） |
+| DELETE | `/api/workflows/{workflowId}` | - | `{ok:true}` | 删除 |
+| POST | `/api/workflows/{workflowId}/validate` | - | `{valid:bool, errors:[]}` | DAG 校验: 连通性、Start/End 存在、节点字段合法（允许回跳环，运行时计数终止） |
 | POST | `/api/workflows/{workflowId}/execute` | `{inputs, workspace}` | `{runId}` | 单次执行 (virtual Job) |
-| POST | `/api/workflows/{workflowId}/export` | — | `{zip: base64}` | 返回 ZIP 内容 |
+| POST | `/api/workflows/{workflowId}/export` | - | `{zip: base64}` | 返回 ZIP 内容 |
 | POST | `/api/workflows/import` | `{zip: base64}` | Workflow | 导入 |
-| GET | `/api/workflows/{workflowId}/needs-update` | — | `{needsUpdate:bool, outdatedNodes:[...]}` | 动态计算 |
-| GET | `/api/workflows/{workflowId}/outdated-nodes` | — | `[workflowNodeId,...]` | 节点 opVersion != OP 当前 version |
+| GET | `/api/workflows/{workflowId}/needs-update` | - | `{needsUpdate:bool, outdatedNodes:[...]}` | 动态计算 |
+| GET | `/api/workflows/{workflowId}/outdated-nodes` | - | `[workflowNodeId,...]` | 节点 opVersion != OP 当前 version |
 
 **Workflow 对象**：
 ```json
@@ -158,8 +158,8 @@
 |-|-|-|-|-|-|
 | page | query | integer | 否 | 1 | 页码 |
 | page_size | query | integer | 否 | 10 | 每页条数，∈ {10,50,100,1000} |
-| keyword | query | string | 否 | — | 模糊匹配 name / description |
-| needsUpdate | query | boolean | 否 | — | 按状态过滤：true=需要更新 / false=已同步 |
+| keyword | query | string | 否 | - | 模糊匹配 name / description |
+| needsUpdate | query | boolean | 否 | - | 按状态过滤：true=需要更新 / false=已同步 |
 | sort | query | string | 否 | `-createdAtMs` | 排序字段：name/version/createdAtMs/updatedAtMs，`-` 前缀降序 |
 
 **请求体**：无

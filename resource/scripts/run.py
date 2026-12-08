@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# run.py — python 通用包装 (Executor 自带)  [exec 模式]
+# run.py - python 通用包装 (Executor 自带)  [exec 模式]
 # 固定入参: workspace main_file stdout_file stderr_file rc_file
 # 本进程工作目录由 Executor 设为 .automation/scripts；执行用户脚本前再 cd 到 workspace
 #

@@ -39,7 +39,7 @@
 | Job `targetName` 后端返回 | §21.5 | crud-04 §3.4.13 | T11.5 | 完整 |
 | `needsUpdate` 轻量化 | §21.5 | `proposal-02` §3.7、crud-03 §3.3.12、crud-04 §3.4.13 | T11.4、T11.5 | 完整 |
 | 运行历史整行点击 / Workflow 执行详情 OP 名称 | §21.4 | `index.html` `openRunById` / `openWfDetail` | T11.12 | 完整 |
-| 验收口径 | §21.5 | — | T11.10、T11.11 | 完整 |
+| 验收口径 | §21.5 | - | T11.10、T11.11 | 完整 |
 
 ### 发现与修复
 
@@ -154,9 +154,9 @@
 | 被引用对象仍可修改 | §3.8、crud-02/03 | PUT 路径不加引用锁 | TC-R1、TC-R3 | 完整 |
 | 引用查询失败不得放行删除 | §3.8 | `jobs_referencing` 返回 `Result`；失败映射 `DeleteError::Db` → 500 | 代码审查 | 完整 |
 | 409 消息列出引用方并说明仅可修改 | §3.8 | API `OP_REFERENCED` / `WORKFLOW_REFERENCED` message | TC-R1–TC-R3 | 完整 |
-| 手动 Job 启用列显示 `—`、无启停按钮 | §21.7 | `job.html` 列表按 `trigger.kind` 分流 | `test_tc_j1_job_lifecycle` | 完整 |
+| 手动 Job 启用列显示 `-`、无启停按钮 | §21.7 | `job.html` 列表按 `trigger.kind` 分流 | `test_tc_j1_job_lifecycle` | 完整 |
 | 定时 Job 启用列与详情状态保持 | §21.7 | 定时分支保留原 badge / toggle | `test_tc_j3_enable_disable` | 完整 |
-| 手动 Job 详情状态显示 `—` | §21.7 | `job.html` 详情 `enabledText` | `test_tc_j1_job_lifecycle` | 完整 |
+| 手动 Job 详情状态显示 `-` | §21.7 | `job.html` 详情 `enabledText` | `test_tc_j1_job_lifecycle` | 完整 |
 
 ### 验证记录
 
@@ -178,8 +178,8 @@
 1. **原删除校验只存在于 API handler。** 已下沉到 `repo::delete_op` / `delete_workflow`，并新增 `jobs_referencing` 统一解析 Job.target；API 只做错误映射，避免未来调用方绕过。
 2. **Job 引用查询原用完整 `list_jobs`。** 改为轻量 `jobs_referencing`，只读 `name/target`，不再为一次删除检查构造 `targetName`、`needsUpdate`。
 3. **引用查询失败可能被当成“无引用”。** 新函数返回 `Result`，失败映射为 500，禁止静默放行。
-4. **手动 Job 仍展示启用/禁用。** 已按 `trigger.kind` 分流：手动显示灰色 `—`、隐藏按钮；详情状态同步；`toggleJob` 增加手动守卫。
-5. **测试契约更新。** Job 生命周期用例改为断言手动行 `—` 且无启停按钮；新增 4 条引用完整性 API 用例；原定时 Job 启停用例保持不变。
+4. **手动 Job 仍展示启用/禁用。** 已按 `trigger.kind` 分流：手动显示灰色 `-`、隐藏按钮；详情状态同步；`toggleJob` 增加手动守卫。
+5. **测试契约更新。** Job 生命周期用例改为断言手动行 `-` 且无启停按钮；新增 4 条引用完整性 API 用例；原定时 Job 启停用例保持不变。
 
 ### 结论
 
@@ -191,7 +191,7 @@
 ### 2026-12-07 修正：手动 Job 操作按钮改为置灰占位
 
 - 背景：手动 Job 隐藏启停按钮会导致操作列按钮数量与定时 Job 不一致，列宽和按钮位置漂移，存在误点风险。
-- 修正：手动 Job 保留一个 `disabled` 占位启停按钮，带“手动任务无启用/停用概念”提示；列表“是否启用”与详情状态继续显示灰色 `—`。
+- 修正：手动 Job 保留一个 `disabled` 占位启停按钮，带“手动任务无启用/停用概念”提示；列表“是否启用”与详情状态继续显示灰色 `-`。
 - 用例：`test_job.py` 改为断言占位按钮存在、文字为“禁用”、处于 disabled 状态，且不存在可点击的“启用”按钮。
 - 验证：`pytest tests/ui/test_job.py -q` 3 passed；完整 `pytest tests/ui -q` 116 passed，exit 0；`node --check` 通过。
 - 文档：proposal-01 §21.7 追加修正说明；tasks.md 追加 T13.5。
@@ -228,7 +228,7 @@
 
 ### 2026-12-07 补充：管理页执行历史与运行历史视觉统一
 
-- 改动：三个管理页执行历史“查看”改为 `btn btn-sm` 按钮形态，仍保留原生 `<a href>`；`history-tabs.js` 注入结果徽标样式，补齐 OP / Workflow 页缺失的 `.badge-*` 颜色；运行历史名称改为正文色、500 字重并保留链接，名称右侧补 Job 快照版本 `v{jobVersion}`；手动 Job 的“是否启用”列表与详情由长横杠 `—` 改为短横杠 `-`。
+- 改动：三个管理页执行历史“查看”改为 `btn btn-sm` 按钮形态，仍保留原生 `<a href>`；`history-tabs.js` 注入结果徽标样式，补齐 OP / Workflow 页缺失的 `.badge-*` 颜色；运行历史名称改为正文色、500 字重并保留链接，名称右侧补 Job 快照版本 `v{jobVersion}`；手动 Job 的“是否启用”列表与详情由长横杠 `-` 改为短横杠 `-`。
 - 验证：`pytest tests/ui/test_history.py tests/ui/test_job.py tests/ui/test_op.py tests/ui/test_workflow.py tests/ui/test_runs.py tests/ui/test_lazy_loading.py -q` 38 passed。
 - 用例覆盖：三页历史“查看”均为 `<a class="btn btn-sm">` 且 `display:inline-block`；成功色 `rgb(22,163,74)`、失败色 `rgb(220,38,38)`、终止中/超时黄色断言；运行历史名称 `rgb(31,36,48)`、`text-decoration:none`、Job 版本标签 `v1` 且未被名称列裁切；手动 Job 列表与详情状态为 `-`。
 - 部署实测：`http://127.0.0.1:7878`，version=0.1.0；实时页面 `echo-chiness-job` 名称右侧显示 `v1`，Job 历史“查看”为按钮，Workflow 历史成功/失败颜色正确，OP 历史失败颜色正确；实时数据无 timeout Run，超时/终止黄色由 `test_history` 固定种子数据验证。

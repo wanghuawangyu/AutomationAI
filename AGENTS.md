@@ -1,4 +1,4 @@
-# AGENTS.md — ai-automation 项目规范
+# AGENTS.md - ai-automation 项目规范
 
 本文件只补充**本项目特有**的工程事实与约束。需求归档、换行符、函数长度、Git 授权与推送等通用规则以全局规范 `~/.dsh/AGENTS.md` 为准；两者冲突时以全局规范为准。
 

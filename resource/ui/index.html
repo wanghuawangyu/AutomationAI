@@ -249,7 +249,7 @@
       <div class="detail-head">
         <div>
           <div class="detail-title-row">
-            <h1>执行详情: <span id="opDetailName">check_tests</span><span id="opDetailRunName">(—)</span></h1>
+            <h1>执行详情: <span id="opDetailName">check_tests</span><span id="opDetailRunName">(-)</span></h1>
             <select class="select op-history-select" id="opHistorySelect" onchange="switchOpHistory(this.value)">
             </select>
           </div>
@@ -278,10 +278,10 @@
         <div class="info-item"><div class="info-k">当前版本</div><div class="info-v" id="opInfoCurVer">v2</div></div>
         <div class="info-item"><div class="info-k">状态</div><div class="info-v" id="opInfoStatus"><span class="badge badge-success">✓ 成功</span></div></div>
         <div class="info-item"><div class="info-k">耗时</div><div class="info-v" id="opInfoDuration">12.3s</div></div>
-        <div class="info-item"><div class="info-k">开始时间</div><div class="info-v" id="opInfoStartedAt">—</div></div>
-        <div class="info-item"><div class="info-k">结束时间</div><div class="info-v" id="opInfoFinishedAt">—</div></div>
+        <div class="info-item"><div class="info-k">开始时间</div><div class="info-v" id="opInfoStartedAt">-</div></div>
+        <div class="info-item"><div class="info-k">结束时间</div><div class="info-v" id="opInfoFinishedAt">-</div></div>
         <div class="info-item"><div class="info-k">工作区</div><div class="info-v mono" id="opInfoWorkspace">/path/to/workspace</div></div>
-        <div class="info-item"><div class="info-k">客户端</div><div class="info-v" id="opInfoClient">—</div></div>
+        <div class="info-item"><div class="info-k">客户端</div><div class="info-v" id="opInfoClient">-</div></div>
         <div class="info-item"><div class="info-k">触发</div><div class="info-v" id="opInfoTrigger">虚拟 Job / 单次执行</div></div>
       </div>
 
@@ -367,8 +367,8 @@
         <div class="info-item"><div class="info-k">当前版本</div><div class="info-v" id="wfInfoCurVer">v2</div></div>
         <div class="info-item"><div class="info-k">状态</div><div class="info-v" id="wfInfoStatus"><span class="badge badge-failed">✗ 失败</span></div></div>
         <div class="info-item"><div class="info-k">耗时</div><div class="info-v" id="wfInfoDuration">8.1s</div></div>
-        <div class="info-item"><div class="info-k">开始时间</div><div class="info-v" id="wfInfoStartedAt">—</div></div>
-        <div class="info-item"><div class="info-k">结束时间</div><div class="info-v" id="wfInfoFinishedAt">—</div></div>
+        <div class="info-item"><div class="info-k">开始时间</div><div class="info-v" id="wfInfoStartedAt">-</div></div>
+        <div class="info-item"><div class="info-k">结束时间</div><div class="info-v" id="wfInfoFinishedAt">-</div></div>
         <div class="info-item"><div class="info-k">工作区</div><div class="info-v mono" id="wfInfoWorkspace">/path/to/workspace</div></div>
         <div class="info-item"><div class="info-k">触发</div><div class="info-v" id="wfInfoTrigger">持久 Job / 手动</div></div>
       </div>
@@ -1080,29 +1080,28 @@
   /* R6-S1：运行历史名称改为原生 <a href>，直接由浏览器导航；不再走 data-action 事件委托 */
 
   /* ==================== OP 执行详情 ==================== */
-  /* 详情页时间字段：统一本地时间格式，空值/非法值显示 — */
+  /* 详情页时间字段：统一本地时间格式，空值/非法值显示 - */
   function fmtDetailTime(ms) {
-    if (ms == null || ms === '') return '—';
-    var s = fmtTime(ms);
-    return s === '-' ? '—' : s;
+    if (ms == null || ms === '') return '-';
+    return fmtTime(ms);
   }
 
-  /* S1：进入 OP 执行详情时先把**所有展示位**重置为「— / 无」，无执行记录时不得残留上一个节点的任何字段 */
+  /* S1：进入 OP 执行详情时先把**所有展示位**重置为「- / 无」，无执行记录时不得残留上一个节点的任何字段 */
   function resetOpDetailSlots() {
     var st = document.getElementById('opInfoStatus');
-    if (st) st.innerHTML = '<span style="color:var(--text-dim)">—</span>';
+    if (st) st.innerHTML = '<span style="color:var(--text-dim)">-</span>';
     var dur = document.getElementById('opInfoDuration');
-    if (dur) dur.textContent = '—';
+    if (dur) dur.textContent = '-';
     var startedAt = document.getElementById('opInfoStartedAt');
-    if (startedAt) startedAt.textContent = '—';
+    if (startedAt) startedAt.textContent = '-';
     var finishedAt = document.getElementById('opInfoFinishedAt');
-    if (finishedAt) finishedAt.textContent = '—';
+    if (finishedAt) finishedAt.textContent = '-';
     var cli = document.getElementById('opInfoClient');
-    if (cli) cli.textContent = '—';
+    if (cli) cli.textContent = '-';
     var body = document.getElementById('opBodyBlock');
-    if (body) body.textContent = '—';
+    if (body) body.textContent = '-';
     var out = document.getElementById('opOutputBlock');
-    if (out) out.textContent = '—';
+    if (out) out.textContent = '-';
     var tables = document.querySelectorAll('#view-op-detail .section table');
     if (tables.length >= 2) {
       var emptyCell = '<tr><td colspan="2" style="padding:8px;color:var(--text-3)">';
@@ -1190,13 +1189,13 @@
         : h.status === 'cancelled' ? '<span class="badge badge-timeout">■ 已取消</span>'
         : h.status === 'waiting' ? '<span class="badge badge-running">● 等待中</span>'
         : '<span class="badge badge-running">● 运行中</span>';
-      var d = (h.durationMs == null) ? '—' : (h.durationMs / 1000).toFixed(1) + 's';
+      var d = (h.durationMs == null) ? '-' : (h.durationMs / 1000).toFixed(1) + 's';
       return {
         status: h.status, statusBadge: badge, durationText: d,
         startedAtMs: h.startedAtMs, finishedAtMs: h.finishedAtMs,
         error: h.error || '', output: h.rawOutput || '',
         exitCode: h.exitCode == null ? '' : String(h.exitCode),
-        clientText: h.clientName ? h.clientName + '（快照）' : (h.clientId || '—'),
+        clientText: h.clientName ? h.clientName + '（快照）' : (h.clientId || '-'),
         inputs: h.inputs || {}, outputs: h.outputs || {},
         activationSeq: h.activationSeq, retrySeq: h.retrySeq,
         label: '第 ' + h.retrySeq + ' 次 · (a' + h.activationSeq + '/r' + h.retrySeq + ') · ' + d
@@ -1228,12 +1227,12 @@
   /* 标题、版本、触发来源、返回按钮等头部信息 */
   function renderOpDetailHead(name, execVer, curVer, from, runData) {
     document.getElementById('opDetailName').textContent = name;
-    document.getElementById('opDetailRunName').textContent = '(' + ((runData && runData.name) ? runData.name : '—') + ')';
+    document.getElementById('opDetailRunName').textContent = '(' + ((runData && runData.name) ? runData.name : '-') + ')';
     document.getElementById('opExecVer').textContent = execVer;
     document.getElementById('opCurVer').textContent = curVer;
     document.getElementById('opInfoExecVer').textContent = execVer + '（快照）';
     document.getElementById('opInfoCurVer').textContent = curVer;
-    document.getElementById('opInfoWorkspace').textContent = (runData && runData.workspace) || '—';
+    document.getElementById('opInfoWorkspace').textContent = (runData && runData.workspace) || '-';
 
     var opRerunBtn = document.getElementById('opRerunBtn');
     if (opRerunBtn) {
@@ -1564,7 +1563,7 @@
       document.getElementById('opInfoStartedAt').textContent = fmtDetailTime(h.startedAtMs);
       document.getElementById('opInfoFinishedAt').textContent = fmtDetailTime(h.finishedAtMs);
       var cliEl = document.getElementById('opInfoClient');
-      if (cliEl) cliEl.textContent = h.clientText || '—';
+      if (cliEl) cliEl.textContent = h.clientText || '-';
       renderOpParamTables(h);
       renderOpTerminalOutput(h, atBottom);
       if (currentOpRunId && currentOpStepId) {
@@ -1648,7 +1647,7 @@
     document.getElementById('opInfoStartedAt').textContent = fmtDetailTime(h.startedAtMs);
     document.getElementById('opInfoFinishedAt').textContent = fmtDetailTime(h.finishedAtMs);
     var cliEl = document.getElementById('opInfoClient');
-    if (cliEl) cliEl.textContent = h.clientText || '—';
+    if (cliEl) cliEl.textContent = h.clientText || '-';
     // M15：切换执行记录时同步更新入参 / 出参（proposal-01 §12.5：入参、出参、输出一一对应）
     renderOpParamTables(h);
     // 当前展示记录同步到 URL；刷新后仍定位到该节点与第 N 次执行
@@ -1759,7 +1758,7 @@
     document.getElementById('wfInfoTrigger').textContent = triggerText;
     document.getElementById('wfDetailTrigger').textContent = '触发: ' + triggerText;
     var wfWsEl = document.getElementById('wfInfoWorkspace');
-    if (wfWsEl) wfWsEl.textContent = run.workspace || '—';
+    if (wfWsEl) wfWsEl.textContent = run.workspace || '-';
     document.getElementById('wfInfoExecVer').textContent = 'v' + wfVersion + '（快照）';
     document.getElementById('wfInfoCurVer').textContent = 'v' + wf.version;
 
@@ -1804,8 +1803,8 @@
       terminating: '<span class="badge badge-terminating">⏹ 终止中</span>',
       cancelled:   '<span class="badge badge-off">⊘ 已取消</span>'
     };
-    document.getElementById('wfInfoStatus').innerHTML = WF_BADGE[run.status] || '<span style="color:var(--text-dim)">—</span>';
-    document.getElementById('wfInfoDuration').textContent = (run.durationMs == null) ? '—' : (run.durationMs / 1000).toFixed(1) + 's';
+    document.getElementById('wfInfoStatus').innerHTML = WF_BADGE[run.status] || '<span style="color:var(--text-dim)">-</span>';
+    document.getElementById('wfInfoDuration').textContent = (run.durationMs == null) ? '-' : (run.durationMs / 1000).toFixed(1) + 's';
     document.getElementById('wfInfoStartedAt').textContent = fmtDetailTime(run.startedAtMs);
     document.getElementById('wfInfoFinishedAt').textContent = fmtDetailTime(run.finishedAtMs);
 
@@ -1820,7 +1819,7 @@
       timeoutBar.style.display = 'none';
     } else if (run.status === 'timeout') {
       var toOp = run.timeoutOpName ? OP_BY_NAME[run.timeoutOpName] : null;
-      var toName = run.timeoutOpName || run.timeoutStepId || '—';
+      var toName = run.timeoutOpName || run.timeoutStepId || '-';
       timeoutBar.innerHTML = '⏱ 该 Workflow 执行超时。超时节点: ' + escText(toName) +
         (toOp ? ' · 引用 OP ' + escText(toOp.name) + '（timeout = ' + escText(toOp.timeoutSeconds) + 's）' : '');
       timeoutBar.style.display = 'inline-flex';
@@ -1850,7 +1849,7 @@
           ? '<button class="btn" onclick="openRerun(\'' + escText(run.runId) + '\')">重跑</button>'
           : '<button class="btn" disabled title="' + escText(rerunInfo.reason || '不可重跑') + '">重跑</button>');
     } else {
-      headActions.innerHTML = '<span style="color:var(--text-dim);font-size:13px">—</span>';
+      headActions.innerHTML = '<span style="color:var(--text-dim);font-size:13px">-</span>';
     }
     lastWfRunStatus = run.status;
   }
@@ -2121,7 +2120,7 @@
 
   /* G8：相对当前时间的展示文案（重试对话框「执行时间」用） */
   function relativeTimeText(ms) {
-    if (ms == null) return '—';
+    if (ms == null) return '-';
     var diff = Date.now() - Number(ms);
     if (!(diff > 0)) diff = 0;
     var min = Math.floor(diff / 60000);
@@ -2145,8 +2144,8 @@
     var stepPos = fstep ? (steps.indexOf(fstep) + 1) : 0;
     document.getElementById('retryFailedNode').textContent = fstep
       ? ((fstep.opName || fstep.stepId) + (stepPos ? ' (step ' + stepPos + '/' + steps.length + ')' : ''))
-      : '—';
-    document.getElementById('retryReason').textContent = fstep ? (fstep.error || '（无错误信息）') : '—';
+      : '-';
+    document.getElementById('retryReason').textContent = fstep ? (fstep.error || '（无错误信息）') : '-';
     document.getElementById('retryExecTime').textContent = relativeTimeText(fstep ? fstep.startedAtMs : (run && run.startedAtMs));
     openModal('retryModal');
   }

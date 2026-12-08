@@ -268,14 +268,14 @@
             <div class="field">
               <label>OP<span class="required">*</span></label>
               <select id="opSelect" onchange="onOpSelected()">
-                <option value="">— 请选择 OP —</option>
+                <option value="">- 请选择 OP -</option>
               </select>
               <div class="hint">ℹ 超时由 OP 定义</div>
             </div>
             <div class="field">
               <label>Client<span class="required">*</span></label>
               <select id="clientSelect">
-                <option value="">— 请选择 Client —</option>
+                <option value="">- 请选择 Client -</option>
               </select>
               <div class="hint">ℹ Client 为 OP 专有，选择后存放在 target 内（target=OP 时必选）</div>
             </div>
@@ -286,7 +286,7 @@
             <div class="field">
               <label>Workflow<span class="required">*</span></label>
               <select id="wfSelect" onchange="onWfSelected()">
-                <option value="">— 请选择 Workflow —</option>
+                <option value="">- 请选择 Workflow -</option>
               </select>
               <div class="hint">ℹ 超时由各节点引用的 OP 定义</div>
             </div>
@@ -329,7 +329,7 @@
           <div class="field" style="margin-top:18px;max-width:260px">
             <label>并发策略</label>
             <select id="concurrency">
-              <option value="">— 请选择 —</option>
+              <option value="">- 请选择 -</option>
               <option value="skip">跳过</option>
               <option value="queue">排队</option>
               <option value="parallel">并行</option>
@@ -594,7 +594,7 @@
       var workspace = j.workspace || '-';
       // G10：直接用列表项返回的 lastRun 摘要（crud-04 3.4.1 固定 5 字段），不再前端 join 全量 Run
       var lr = j.lastRun || null;
-      var lastStatus = !lr ? '<span class="badge badge-off">—</span>'
+      var lastStatus = !lr ? '<span class="badge badge-off">-</span>'
         : lr.status === 'success' ? '<span class="badge badge-success">✓ 成功</span>'
         : lr.status === 'failed' ? '<span class="badge badge-failed">✗ 失败</span>'
         : lr.status === 'timeout' ? '<span class="badge badge-timeout">⏱ 超时</span>'
@@ -603,7 +603,7 @@
         : lr.status === 'terminating' ? '<span class="badge badge-terminating">⏹ 终止中</span>'
         : '<span class="badge badge-running">● 运行中</span>';
       var lastDuration = (!lr || lr.durationMs == null) ? '' : ' ' + (lr.durationMs / 1000).toFixed(1) + 's';
-      var lastStarted = (!lr || lr.startedAtMs == null) ? '—' : fmtTime(lr.startedAtMs);
+      var lastStarted = (!lr || lr.startedAtMs == null) ? '-' : fmtTime(lr.startedAtMs);
       var runBtn = j.needsUpdate
         ? '<button class="btn btn-sm" disabled title="需要更新后才能运行">运行</button>'
         : '<button class="btn btn-sm btn-ghost-primary" data-action="run" data-name="' + escText(j.name) + '" data-target-type="' + escText(targetType) + '" data-target-name="' + escText(targetName) + '" data-target-version="v' + escText(targetVersion) + '">运行</button>';   // R6-S1：data-* 传参
@@ -923,11 +923,11 @@
 
   /* 下拉选项统一由 API 列表摘要生成：value = id，label = name；进入编辑器时加载并初始化 */
   function initSelects() {
-    document.getElementById('opSelect').innerHTML = '<option value="">— 请选择 OP —</option>' +
+    document.getElementById('opSelect').innerHTML = '<option value="">- 请选择 OP -</option>' +
       OPS.map(function (o) { return '<option value="' + escText(o.opId) + '">' + escText(o.name) + '</option>'; }).join('');
-    document.getElementById('clientSelect').innerHTML = '<option value="">— 请选择 Client —</option>' +
+    document.getElementById('clientSelect').innerHTML = '<option value="">- 请选择 Client -</option>' +
       CLIENTS.map(function (c) { return '<option value="' + escText(c.clientId) + '">' + escText(c.name) + '</option>'; }).join('');
-    document.getElementById('wfSelect').innerHTML = '<option value="">— 请选择 Workflow —</option>' +
+    document.getElementById('wfSelect').innerHTML = '<option value="">- 请选择 Workflow -</option>' +
       WORKFLOWS.map(function (w) { return '<option value="' + escText(w.workflowId) + '">' + escText(w.name) + '</option>'; }).join('');
   }
 

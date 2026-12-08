@@ -1194,7 +1194,7 @@
       selectedId: selectedNodeId,
       nodeMeta: function (id, n) {
         var def = OP_BY_ID[n.opId];
-        return 'OP v' + n.opVersion + ' · ' + (def ? def.timeoutSeconds : '—') + 's';
+        return 'OP v' + n.opVersion + ' · ' + (def ? def.timeoutSeconds : '-') + 's';
       },
       onNodeClick: function (id) { selectNode(id); },
       beforeAddEdge: function (from, to, condition) {
@@ -1416,7 +1416,7 @@
 
     var opDef = OP_BY_ID[n.opId];
     var opName = opDef ? opDef.name : '(已删除)';
-    var opTimeoutS = opDef ? opDef.timeoutSeconds : '—';
+    var opTimeoutS = opDef ? opDef.timeoutSeconds : '-';
 
     var html = '';
 
@@ -1443,7 +1443,7 @@
     html += '<div class="panel-section" style="margin-top:16px">';
     html += '<label class="ps-label">Client</label>';
     html += '<select class="ps-select" onchange="setNodeClient(this.value)">';
-    html += '<option value="">— 请选择 Client（必填） —</option>';
+    html += '<option value="">- 请选择 Client（必填） -</option>';
     CLIENTS.forEach(function (c) {
       html += '<option value="' + escText(c.clientId) + '"' + (draft.clientId === c.clientId ? ' selected' : '') + '>' + escText(c.name) + '</option>';
     });
@@ -1537,7 +1537,7 @@
   }
 
   function buildNodeOutputOptions(currentId, binding) {
-    var html = '<option value="">— 选择 —</option>';
+    var html = '<option value="">- 选择 -</option>';
     var nodes = curNodes();
 
     Object.keys(nodes).forEach(function (nid) {

@@ -937,16 +937,16 @@
   document.getElementById('view-list').addEventListener('click', runRowAction);
 
   /* ==================== OP 执行详情 ==================== */
-  /* S1：进入 OP 执行详情时先把**所有展示位**重置为「— / 无」，无执行记录时不得残留上一个节点的任何字段 */
+  /* S1：进入 OP 执行详情时先把**所有展示位**重置为「- / 无」，无执行记录时不得残留上一个节点的任何字段 */
   function resetOpDetailSlots() {
     var st = document.getElementById('opInfoStatus');
-    if (st) st.innerHTML = '<span style="color:var(--text-dim)">—</span>';
+    if (st) st.innerHTML = '<span style="color:var(--text-dim)">-</span>';
     var dur = document.getElementById('opInfoDuration');
-    if (dur) dur.textContent = '—';
+    if (dur) dur.textContent = '-';
     var body = document.getElementById('opBodyBlock');
-    if (body) body.textContent = '—';
+    if (body) body.textContent = '-';
     var out = document.getElementById('opOutputBlock');
-    if (out) out.textContent = '—';
+    if (out) out.textContent = '-';
     var tables = document.querySelectorAll('#view-op-detail .section table');
     if (tables.length >= 2) {
       var emptyCell = '<tr><td colspan="2" style="padding:8px;color:var(--text-3)">';
@@ -959,7 +959,7 @@
     currentOpName = name;
     currentOpFrom = from || 'from-list';
     currentOpRunId = runId || null;
-    resetOpDetailSlots();   // S1：先重置再填充（无执行记录时各展示位保持「— / 无」）
+    resetOpDetailSlots();   // S1：先重置再填充（无执行记录时各展示位保持「- / 无」）
     document.getElementById('opDetailName').textContent = name;
     document.getElementById('opExecVer').textContent = execVer;
     document.getElementById('opCurVer').textContent = curVer;
@@ -1000,7 +1000,7 @@
     // M14：工作区取该 Run 的实际值（不再硬编码 /path/to/workspace）；N13：改用 id 定位（原按 .info-v 序号取第 5 项，
     // 新增「当前版本」常驻行后序号会漂移）
     var opWsEl = document.getElementById('opInfoWorkspace');
-    if (opWsEl) opWsEl.textContent = (runData && runData.workspace) || '—';
+    if (opWsEl) opWsEl.textContent = (runData && runData.workspace) || '-';
 
     // 重跑按钮动态绑定本次 run 的 runId（静态默认 onclick 仅作占位；A1 修复）
     var opRerunBtn = document.getElementById('opRerunBtn');
@@ -1018,7 +1018,7 @@
           : h.status === 'failed' ? '<span class="badge badge-failed">✗ 失败</span>'
           : h.status === 'timeout' ? '<span class="badge badge-timeout">⏱ 超时</span>'
           : '<span class="badge badge-running">● 运行中</span>';
-        var d = (h.durationMs == null) ? '—' : (h.durationMs / 1000).toFixed(1) + 's';
+        var d = (h.durationMs == null) ? '-' : (h.durationMs / 1000).toFixed(1) + 's';
         return {
           status: h.status, statusBadge: badge, durationText: d,
           error: h.error || '', output: h.rawOutput || '',
@@ -1217,7 +1217,7 @@
       terminating: '<span class="badge badge-terminating">⏹ 终止中</span>',
       cancelled:   '<span class="badge badge-off">⊘ 已取消</span>'
     };
-    statusHtml = WF_BADGE[run.status] || '<span style="color:var(--text-dim)">—</span>';
+    statusHtml = WF_BADGE[run.status] || '<span style="color:var(--text-dim)">-</span>';
     document.getElementById('wfInfoStatus').innerHTML = statusHtml;
 
     // 触发对象（G7：triggeredBy 五值统一映射）
@@ -1227,10 +1227,10 @@
 
     // M14：工作区取该 Run 的实际值；N13：改用 id 定位（原按 .info-v 序号取第 5 项，新增「当前版本」常驻行后序号会漂移）
     var wfWsEl = document.getElementById('wfInfoWorkspace');
-    if (wfWsEl) wfWsEl.textContent = run.workspace || '—';
+    if (wfWsEl) wfWsEl.textContent = run.workspace || '-';
 
     // 耗时
-    document.getElementById('wfInfoDuration').textContent = (run.durationMs == null) ? '—' : (run.durationMs / 1000).toFixed(1) + 's';
+    document.getElementById('wfInfoDuration').textContent = (run.durationMs == null) ? '-' : (run.durationMs / 1000).toFixed(1) + 's';
     document.getElementById('wfInfoExecVer').textContent = 'v' + wfVersion + '（快照）';
     document.getElementById('wfInfoCurVer').textContent = 'v' + wf.version;   // N13：当前版本为执行信息**常驻字段**（§12.6），版本一致时同样展示
 
@@ -1247,7 +1247,7 @@
     } else if (run.status === 'timeout') {
       // M11：超时提示条按该 Run 的超时节点/所引 OP 动态生成（原为静态文案）
       var toOp = run.timeoutOpName ? OP_BY_NAME[run.timeoutOpName] : null;
-      var toName = run.timeoutOpName || run.timeoutStepId || '—';
+      var toName = run.timeoutOpName || run.timeoutStepId || '-';
       timeoutBar.innerHTML = '⏱ 该 Workflow 执行超时。超时节点: ' + escText(toName) +
         (toOp ? ' · 引用 OP ' + escText(toOp.name) + '（timeout = ' + escText(toOp.timeoutSeconds) + 's）' : '');
       timeoutBar.style.display = 'inline-flex';
@@ -1289,7 +1289,7 @@
           : '<button class="btn" disabled title="' + (rerunInfo.reason || '不可重跑') + '">重跑</button>');
     } else {
       // G3：waiting / terminating 无操作（§12.6 头部操作按钮表：等待调度 / 已提交终止，均不给按钮）
-      headActions.innerHTML = '<span style="color:var(--text-dim);font-size:13px">—</span>';
+      headActions.innerHTML = '<span style="color:var(--text-dim);font-size:13px">-</span>';
     }
 
     // 入参 / 出参（proposal-01 §12.6：入参值读取该 Run 的 JobRun.inputs 运行入参快照）
@@ -1388,7 +1388,7 @@
 
   /* G8：相对当前时间的展示文案（重试对话框「执行时间」用） */
   function relativeTimeText(ms) {
-    if (ms == null) return '—';
+    if (ms == null) return '-';
     var diff = Date.now() - Number(ms);
     if (!(diff > 0)) diff = 0;
     var min = Math.floor(diff / 60000);
@@ -1412,8 +1412,8 @@
     var stepPos = fstep ? (steps.indexOf(fstep) + 1) : 0;
     document.getElementById('retryFailedNode').textContent = fstep
       ? ((fstep.opName || fstep.stepId) + (stepPos ? ' (step ' + stepPos + '/' + steps.length + ')' : ''))
-      : '—';
-    document.getElementById('retryReason').textContent = fstep ? (fstep.error || '（无错误信息）') : '—';
+      : '-';
+    document.getElementById('retryReason').textContent = fstep ? (fstep.error || '（无错误信息）') : '-';
     document.getElementById('retryExecTime').textContent = relativeTimeText(fstep ? fstep.startedAtMs : (run && run.startedAtMs));
     openModal('retryModal');
   }

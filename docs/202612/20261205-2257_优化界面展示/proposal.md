@@ -91,8 +91,8 @@ Job / Workflow / OP 三个管理页目前只能看对象本身配置，看不到
 
 - 数据来源：`job.lastRun.startedAtMs`，与"最近运行结果"使用同一个 `lastRun` 摘要。
 - 展示格式：与现有时间列一致（`fmtTime`）。
-- 最新一次运行尚未开始（`startedAtMs` 为空）时显示 `—`。
-- 无任何运行记录时显示 `—`。
+- 最新一次运行尚未开始（`startedAtMs` 为空）时显示 `-`。
+- 无任何运行记录时显示 `-`。
 
 #### 4.1.3 展开区标签
 
@@ -110,10 +110,10 @@ Job / Workflow / OP 三个管理页目前只能看对象本身配置，看不到
 | 排序 | 按开始时间倒序；未开始的记录用 `createdAtMs` 参与排序 |
 | 分页 | 后端分页，接口参数 `page`（默认 1）/`pageSize`（前端固定 5），响应 `{items,total,page,pageSize}`；显示“上一页 / 下一页 + 第 x/y 页 + 共 n 条” |
 | 列 | 开始时间、触发方式、结果、耗时、操作 |
-| 开始时间 | `run.startedAtMs`；为空显示 `—` |
+| 开始时间 | `run.startedAtMs`；为空显示 `-` |
 | 触发方式 | 复用 `triggerTextOf()`：手动 / 定时 / 重试；未知值按现有兜底文案 |
 | 结果 | 状态徽标：成功 / 失败 / 超时 / 已取消 / 等待中 / 运行中 / 终止中 |
-| 耗时 | `run.durationMs` 转秒（保留 1 位小数）；为空显示 `—` |
+| 耗时 | `run.durationMs` 转秒（保留 1 位小数）；为空显示 `-` |
 | 操作 | 仅一个 `查看` 按钮 |
 
 ### 4.2 Workflow 管理页
@@ -130,8 +130,8 @@ Job / Workflow / OP 三个管理页目前只能看对象本身配置，看不到
 | 排序 | 按开始时间倒序；未开始的用 `createdAtMs` 参与排序 |
 | 分页 | 后端分页，`page` / `pageSize`（前端固定 5） |
 | 列 | Job 名称、开始时间、结果、耗时、操作 |
-| Job 名称 | `run.jobName` 非空 → 展示快照（单次 OP / Workflow 为对象名称）；为空且 `jobKind=virtual` → `单次执行`（历史异常 / Job 删除后重跑）；其他空值（异常持久运行）→ `—` |
-| 开始时间 | `run.startedAtMs`；为空 `—` |
+| Job 名称 | `run.jobName` 非空 → 展示快照（单次 OP / Workflow 为对象名称）；为空且 `jobKind=virtual` → `单次执行`（历史异常 / Job 删除后重跑）；其他空值（异常持久运行）→ `-` |
+| 开始时间 | `run.startedAtMs`；为空 `-` |
 | 结果 / 耗时 | 同 Job 执行历史口径 |
 | 操作 | 仅 `查看`，跳该 Run 的 Workflow 执行详情 |
 
@@ -149,8 +149,8 @@ Job / Workflow / OP 三个管理页目前只能看对象本身配置，看不到
 | 排序 | 按 step `startedAtMs` 倒序；为空时用 step 的 `createdAtMs` 参与排序；同时间用 `activationSeq`、`retrySeq` 倒序兜底 |
 | 分页 | 后端分页，`page` / `pageSize`（前端固定 5） |
 | 列 | Job 名称、开始时间、结果、耗时、操作 |
-| Job 名称 | 所属 Run 的 `jobName` 非空 → 快照（单次 OP / Workflow 为对象名称）；为空且 `jobKind=virtual` → `单次执行`（历史异常 / Job 删除后重跑）；其他空值（异常持久运行）→ `—` |
-| 开始时间 | 该 step 记录的 `startedAtMs`；为空 `—` |
+| Job 名称 | 所属 Run 的 `jobName` 非空 → 快照（单次 OP / Workflow 为对象名称）；为空且 `jobKind=virtual` → `单次执行`（历史异常 / Job 删除后重跑）；其他空值（异常持久运行）→ `-` |
+| 开始时间 | 该 step 记录的 `startedAtMs`；为空 `-` |
 | 结果 | 该 step 记录的 `status` 徽标 |
 | 耗时 | 该 step 记录的 `durationMs` |
 | 操作 | 仅 `查看`：跳所属 Run 详情并定位该 step，URL 带 `stepId/activationSeq/retrySeq` |
@@ -200,7 +200,7 @@ index.html?runId=<runId>&stepId=<stepId>&activationSeq=<a>&retrySeq=<r>
 - 标题格式固定为：`执行详情: <targetname>(<run_name>)`。
 - `<targetname>` 取当前 OP 名称（`opDetailName`）。
 - `<run_name>` 取运行历史列表“名称”列的 `run.name`。
-- 没有对应 Run 时，括号内显示 `—`，即 `执行详情: <targetname>(—)`。
+- 没有对应 Run 时，括号内显示 `-`，即 `执行详情: <targetname>(-)`。
 - 只调整 OP 执行详情；Workflow 执行详情标题不变。
 
 #### 4.5.2 执行历史下拉框
@@ -237,7 +237,7 @@ index.html?runId=<runId>&stepId=<stepId>&activationSeq=<a>&retrySeq=<r>
 - Workflow 执行详情：`info-grid` 增加“开始时间”“结束时间”，取当前 Run 的 `startedAtMs`、`finishedAtMs`。
 - 两个时间字段放在“耗时”之后，顺序固定为“状态 → 耗时 → 开始时间 → 结束时间 → 工作区”。
 - 时间按本地时区展示，格式为 `YYYY-MM-DD HH:mm:ss`。
-- 字段为空或非法时统一显示 `—`，不显示“未开始/进行中”等状态文案。
+- 字段为空或非法时统一显示 `-`，不显示“未开始/进行中”等状态文案。
 
 ### 4.6 交互与展示细节
 
@@ -361,7 +361,7 @@ WHERE job_kind = 'virtual'
 
 1. 表头不再出现 `Target`，原 Target 单元格不再渲染。
 2. 出现 `最近运行时间` 列，值与"最近运行结果"来自同一条 `lastRun`。
-3. 最新运行未开始或无运行时显示 `—`。
+3. 最新运行未开始或无运行时显示 `-`。
 
 ### 7.2 三页展开区
 
@@ -375,7 +375,7 @@ WHERE job_kind = 'virtual'
 8. 均按开始时间倒序，后端分页每页 5 条，可翻页，页码与总数正确。
 9. `waiting / running / terminating` 记录可见，状态徽标正确。
 10. Job 历史触发方式映射正确（手动/定时/重试）。
-11. Workflow 历史：Job 运行显示快照名，单次运行显示 OP/Workflow 名称；持久运行快照为空（异常数据）显示 `—`。
+11. Workflow 历史：Job 运行显示快照名，单次运行显示 OP/Workflow 名称；持久运行快照为空（异常数据）显示 `-`。
 12. OP 历史：按 step 记录出行；同一 Run 内同一 OP 执行多次出现多行；Job 名称规则同第 11 条。
 13. OP 历史的结果/开始时间/耗时取该 step 记录，而不是整个 Run。
 
@@ -398,14 +398,14 @@ WHERE job_kind = 'virtual'
 
 ### 7.6 执行详情布局（OP / Workflow）
 
-- 标题展示 `执行详情: <targetname>(<run_name>)`；无 Run 时括号内为 `—`。
+- 标题展示 `执行详情: <targetname>(<run_name>)`；无 Run 时括号内为 `-`。
 - 执行历史下拉框位于标题同一行、标题后约 2 字符处，原“执行历史”区块消失。
 - 入参、正文默认折叠；分别点击图标可独立展开/折叠；切换“第 N 次执行”后恢复折叠。
 - 输出区最大高度 420：短内容按实际高度，长内容出现容器内滚动条；正文仍为 280。
 - Workflow 画布中无执行记录的 OP 节点置灰且不可点击。
 - OP 执行详情在“耗时”后展示开始时间、结束时间，取当前选中 StepRecord；切换记录时同步变化。
 - Workflow 执行详情在“耗时”后展示开始时间、结束时间，取当前 Run。
-- 时间格式为 `YYYY-MM-DD HH:mm:ss`；缺失或非法值显示 `—`。
+- 时间格式为 `YYYY-MM-DD HH:mm:ss`；缺失或非法值显示 `-`。
 
 ### 7.7 回归
 
@@ -433,7 +433,7 @@ WHERE job_kind = 'virtual'
 | 页面 | 三页展开切换标签；执行历史 5 条分页、倒序、列严格符合需求 |
 | 页面 | 构造 waiting/running/terminating 记录，断言状态与开始时间展示 |
 | 页面 | OP 详情切换“第 N 次执行”，开始/结束时间随选中 StepRecord 变化 |
-| 页面 | Workflow 详情开始/结束时间取当前 Run；缺失时为 `—` |
+| 页面 | Workflow 详情开始/结束时间取当前 Run；缺失时为 `-` |
 | 页面 | Job 历史触发方式映射正确 |
 | 页面 | OP 历史多 retry 记录，查看能定位到指定 activation/retry |
 | 页面 | 删除 Job 后在 Workflow / OP 页面查看历史，Job 名称仍为快照名 |
@@ -464,12 +464,12 @@ WHERE job_kind = 'virtual'
 | 历史接口 | 三个专用只读接口，不复用 `GET /api/runs` 做前端过滤分页 |
 | 刷新策略 | 每次切到执行历史实时请求一次，不缓存、不轮询 |
 | 未结束运行 | 包含（waiting / running / terminating） |
-| Job 名称来源 | `job_runs.job_name` 快照；单次 OP/Workflow 为对象名称，Job 删除后重跑等空快照虚拟运行显示"单次执行"；异常空快照显示 `—` |
+| Job 名称来源 | `job_runs.job_name` 快照；单次 OP/Workflow 为对象名称，Job 删除后重跑等空快照虚拟运行显示"单次执行"；异常空快照显示 `-` |
 | `最近运行时间` 位置 | 放在"最近运行结果"之后 |
 | 展开默认标签 | `详情` |
 | 执行详情时间粒度 | OP 取当前选中 StepRecord；Workflow 取当前 Run |
 | 时间字段位置 | “耗时”之后，顺序为开始时间、结束时间 |
-| 时间缺失文案 | 统一显示 `—` |
+| 时间缺失文案 | 统一显示 `-` |
 | 编辑画布扩展策略 | 容器保持 600px；画布宽度为容器 1.5 倍、高度固定 832px，内容超出继续扩展；始终显示水平/垂直滚动条，不在拖动中动态扩展 |
 
 ---

@@ -61,7 +61,7 @@
 
 - Job 不存在：接口返回 404 `JOB_NOT_FOUND`，组件显示“对象不存在或已删除”。
 - 请求失败：显示错误条 + “重试”。
-- 最新运行未开始：开始时间显示 `—`。
+- 最新运行未开始：开始时间显示 `-`。
 
 ---
 
@@ -77,7 +77,7 @@
 2. 组件请求 `GET /api/workflows/:id/runs?page=1&pageSize=5`。
 3. 后端按 `target_kind='workflow' AND target_id=:id` 查询并分页。
 4. 组件渲染：Job 名称、开始时间、结果、耗时、操作。
-5. Job 名称取 `jobName` 快照；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `—`。
+5. Job 名称取 `jobName` 快照；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `-`。
 
 **异常流程**
 
@@ -100,12 +100,12 @@
 3. 后端执行 `step_records JOIN job_runs`，按 `op_id` 过滤，按 step 开始时间倒序分页。
 4. 每行对应一次 step 执行记录，组件渲染：Job 名称、开始时间、结果、耗时、操作。
 5. 同一 Run 的多次执行分别成行；`activationSeq` / `retrySeq` 仅用于“查看”定位，不展示。
-6. Job 名称取所属 Run 的 `jobName` 快照；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `—`。
+6. Job 名称取所属 Run 的 `jobName` 快照；单次 OP/Workflow 显示对象名称；为空且 `jobKind=virtual` 显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `-`。
 
 **异常流程**
 
 - OP 不存在：404 `OP_NOT_FOUND`。
-- step 尚未开始：开始时间显示 `—`；结果按 step 状态展示。
+- step 尚未开始：开始时间显示 `-`；结果按 step 状态展示。
 
 ---
 
@@ -175,7 +175,7 @@
 
 **异常流程**
 
-- 历史数据 `job_name` 为空：`jobKind=virtual` 显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `—`；单次 OP/Workflow 新数据及已回填老数据为对象名称。
+- 历史数据 `job_name` 为空：`jobKind=virtual` 显示“单次执行”；`jobKind=persistent` 的异常空快照显示 `-`；单次 OP/Workflow 新数据及已回填老数据为对象名称。
 
 ---
 
@@ -232,7 +232,7 @@
 
 **异常流程**
 
-- 详情没有对应 Run：标题括号内显示 `—`。
+- 详情没有对应 Run：标题括号内显示 `-`。
 - Workflow 画布中的 OP 节点在本 Run 没有 StepRecord：节点置灰且不可点击，不进入 OP 执行详情。
 
 **后置条件**
@@ -256,8 +256,8 @@
 
 **异常流程**
 
-- 开始或结束时间为空、缺失或非法：对应字段显示 `—`。
-- 运行中结束时间为空：显示 `—`，不显示“进行中”。
+- 开始或结束时间为空、缺失或非法：对应字段显示 `-`。
+- 运行中结束时间为空：显示 `-`，不显示“进行中”。
 
 **后置条件**
 

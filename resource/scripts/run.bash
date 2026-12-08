@@ -1,5 +1,5 @@
 #!/bin/bash
-# run.bash — bash 通用包装 (Executor 自带)  [子 shell source 模式]
+# run.bash - bash 通用包装 (Executor 自带)  [子 shell source 模式]
 # 固定入参: workspace main_file stdout_file stderr_file rc_file
 # 本进程工作目录由 Executor 设为 .automation/scripts；执行用户脚本前再 cd 到 workspace
 workspace="$1"; main_file="$2"; stdout_file="$3"; stderr_file="$4"; rc_file="$5"

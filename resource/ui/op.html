@@ -1067,7 +1067,7 @@
     document.getElementById('confirmOpName').textContent =
       document.getElementById('execOpName').textContent;
     document.getElementById('confirmClient').textContent =
-      (CLIENT_BY_ID[document.getElementById('execClientSelect').value] || {}).name || '—';
+      (CLIENT_BY_ID[document.getElementById('execClientSelect').value] || {}).name || '-';
     document.getElementById('confirmWorkspace').textContent = ws || '（未填写）';
     document.getElementById('confirmInputs').textContent = formatInputs(inputs);
     openModal('confirmModal');

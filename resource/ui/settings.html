@@ -206,9 +206,9 @@ function render(){
   const RD = (CFG && CFG.runDir) ? CFG.runDir : '';
   const SEP = RD.indexOf('\\') >= 0 ? '\\' : '/';
   const cfgFile = RD ? (RD + SEP + 'ai-automation.json') : 'ai-automation.json';
-  const DB = (CFG && CFG.general && CFG.general.db_path) ? CFG.general.db_path : '—';
-  const WS = (CFG && CFG.general && CFG.general.workspace_root) ? CFG.general.workspace_root : '—';
-  const LOG = RD ? (RD + SEP + 'logs' + SEP) : '—';
+  const DB = (CFG && CFG.general && CFG.general.db_path) ? CFG.general.db_path : '-';
+  const WS = (CFG && CFG.general && CFG.general.workspace_root) ? CFG.general.workspace_root : '-';
+  const LOG = RD ? (RD + SEP + 'logs' + SEP) : '-';
   document.getElementById('srcInfo').innerHTML =
     '配置文件：<code>' + cfgFile + '</code> · DB：<code>' + DB + '</code> · 默认工作区根目录：<code>' + WS + '</code> · 日志目录：<code>' + LOG + '</code>';
   const g = GROUPS.find(x=>x.id===current);

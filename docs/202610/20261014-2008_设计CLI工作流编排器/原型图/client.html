@@ -803,13 +803,13 @@
       document.getElementById('testArgs').textContent = '-p hello --output-format json';
     } else if (type === 'bash') {
       document.getElementById('testCommand').textContent = document.getElementById('bashPath').value || '(未填写)';
-      document.getElementById('testArgs').textContent = '—';
+      document.getElementById('testArgs').textContent = '-';
     } else if (type === 'python') {
       document.getElementById('testCommand').textContent = document.getElementById('pythonPath').value || '(未填写)';
-      document.getElementById('testArgs').textContent = '—';
+      document.getElementById('testArgs').textContent = '-';
     } else {
       document.getElementById('testCommand').textContent = document.getElementById('psPath').value || '(未填写)';
-      document.getElementById('testArgs').textContent = '—';
+      document.getElementById('testArgs').textContent = '-';
     }
 
     // 重置结果

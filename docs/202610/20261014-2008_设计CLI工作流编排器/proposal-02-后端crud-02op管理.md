@@ -10,13 +10,13 @@
 
 | 方法 | 路径 | 请求 Body | 响应 | 说明 |
 |-|-|-|-|-|
-| GET | `/api/ops` | — | 分页列表 | 支持 keyword/type |
-| GET | `/api/ops/{opId}` | — | OP | 详情 |
+| GET | `/api/ops` | - | 分页列表 | 支持 keyword/type |
+| GET | `/api/ops/{opId}` | - | OP | 详情 |
 | POST | `/api/ops` | OP | OP | 创建, 默认 version=1 |
 | PUT | `/api/ops/{opId}` | `{op, bumpVersion:bool}` | OP | 更新, bumpVersion=true 时 version+1 |
-| DELETE | `/api/ops/{opId}` | — | `{ok:true}` | 删除, 被 Workflow 引用时 409 |
+| DELETE | `/api/ops/{opId}` | - | `{ok:true}` | 删除, 被 Workflow 引用时 409 |
 | POST | `/api/ops/{opId}/execute` | `{clientId, inputs, workspace}` | `{runId}` | 单次执行 (virtual Job) |
-| POST | `/api/ops/{opId}/export` | — | `{yaml: "..."}` | 返回 YAML 内容, 前端写文件 |
+| POST | `/api/ops/{opId}/export` | - | `{yaml: "..."}` | 返回 YAML 内容, 前端写文件 |
 | POST | `/api/ops/import` | `{yaml: "..."}` | OP | 从 YAML 创建 |
 
 **OP 对象**：
@@ -100,8 +100,8 @@
 |-|-|-|-|-|-|
 | page | query | integer | 否 | 1 | 页码 |
 | page_size | query | integer | 否 | 10 | 每页条数，∈ {10,50,100,1000} |
-| keyword | query | string | 否 | — | 模糊匹配 name / type / description |
-| type | query | string | 否 | — | 按类型过滤：prompt/bash/python/powershell |
+| keyword | query | string | 否 | - | 模糊匹配 name / type / description |
+| type | query | string | 否 | - | 按类型过滤：prompt/bash/python/powershell |
 | sort | query | string | 否 | `-createdAtMs` | 排序字段：name/type/createdAtMs/updatedAtMs，`-` 前缀降序 |
 
 **请求体**：无

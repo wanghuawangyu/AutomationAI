@@ -10,15 +10,15 @@
 
 | 方法 | 路径 | 请求 Body | 响应 | 说明 |
 |-|-|-|-|-|
-| GET | `/api/runs` | — | 分页列表 | 支持筛选: status/triggeredBy/workspace/timeRange |
-| GET | `/api/runs/{runId}` | — | JobRun | 完整详情 (含 steps) |
-| GET | `/api/runs/{runId}/status` | — | `{status, updatedAtMs}` | 轻量轮询 |
-| GET | `/api/runs/{runId}/steps` | — | StepRecord[] | 步骤列表 |
-| GET | `/api/runs/{runId}/steps/{stepId}` | — | StepRecord[] | 单步骤多次执行记录 (按 activation/attempt 降序) |
+| GET | `/api/runs` | - | 分页列表 | 支持筛选: status/triggeredBy/workspace/timeRange |
+| GET | `/api/runs/{runId}` | - | JobRun | 完整详情 (含 steps) |
+| GET | `/api/runs/{runId}/status` | - | `{status, updatedAtMs}` | 轻量轮询 |
+| GET | `/api/runs/{runId}/steps` | - | StepRecord[] | 步骤列表 |
+| GET | `/api/runs/{runId}/steps/{stepId}` | - | StepRecord[] | 单步骤多次执行记录 (按 activation/attempt 降序) |
 | POST | `/api/runs/{runId}/terminate` | `{force?:true}` | `{ok:true}` | 终止运行中 Run；`force:true` 强制 kill 进程树 |
-| POST | `/api/runs/{runId}/rerun` | — | `{runId}` | 重跑 (用最新版本) |
-| POST | `/api/runs/{runId}/retry` | — | `{runId}` | 从失败 step 重试 |
-| GET | `/api/runs/{runId}/can-retry` | — | `{canRetry:bool, reason:string}` | 检查前提条件 |
+| POST | `/api/runs/{runId}/rerun` | - | `{runId}` | 重跑 (用最新版本) |
+| POST | `/api/runs/{runId}/retry` | - | `{runId}` | 从失败 step 重试 |
+| GET | `/api/runs/{runId}/can-retry` | - | `{canRetry:bool, reason:string}` | 检查前提条件 |
 | POST | `/api/runs/export` | `{filters}` | `{xlsx: base64, count}` | 生成运行历史 Excel（前端解码后落盘；count=本次导出运行历史条数） |
 
 **JobRun 对象**：
@@ -145,7 +145,7 @@
 | `JobRun.retryFromRunId` / `retryFromStepId` | `job_runs.retry_from_run_id` / `retry_from_step_id` | 重跑 / 重试溯源 |
 | `JobRun.startedAtMs` / `finishedAtMs` / `durationMs` | `job_runs.started_at_ms` / `finished_at_ms` / `duration_ms` | 时间与耗时 |
 | `JobRun.createdAtMs` / `updatedAtMs` | `job_runs.created_at_ms` / `job_runs.updated_at_ms` | 创建时间 / 最后状态更新时间 |
-| `JobRun.result` | —（**不落库**） | 详情接口由 `step_records` 聚合得出 |
+| `JobRun.result` | -（**不落库**） | 详情接口由 `step_records` 聚合得出 |
 | `StepRecord.recordId` | `step_records.record_id` | 主键，32 位 UUID |
 | `StepRecord.stepId` | `step_records.step_id` | 等于 workflow_nodes.workflow_node_id；单次 OP/Job 执行时为 run_id |
 | `StepRecord.runId` | `step_records.run_id` | 引用 job_runs.run_id |
@@ -187,14 +187,14 @@
 |-|-|-|-|-|-|
 | page | query | integer | 否 | 1 | 页码 |
 | page_size | query | integer | 否 | 10 | 每页条数，∈ {10,50,100,1000} |
-| keyword | query | string | 否 | — | 模糊匹配 **name / target 名称**（文本字段 LIKE）；**状态与版本请用 `status` / `version` 参数**（精确等值，keyword 不参与） |
-| targetKind | query | string | 否 | — | 类型：`op` / `workflow` |
-| triggeredBy | query | string | 否 | — | 触发来源：manual/schedule/single_op/single_workflow/retry |
-| status | query | string | 否 | — | 状态：waiting/running/terminating/success/failed/cancelled/timeout |
-| workspace | query | string | 否 | — | 工作区 |
-| jobKind | query | string | 否 | — | 来源：persistent/virtual |
-| version | query | string | 否 | — | **纯数字**（如 `2`），按 **`job_version`**（Job 修订号）精确等值过滤——非 target 快照版本（OP / Workflow 的 target_version）；**virtual Run 的 `job_version` 为 NULL，任何版本值都不匹配**。若需按快照版本过滤暂不支持（可用 `keyword` 检索目标名称辅助定位） |
-| timeRange | query | string | 否 | — | `last_1h` / `last_24h` / `last_2d` / `last_3d` / `last_5d` / `last_7d` / `last_30d`（固定枚举，无自定义区间）。**过滤列（定稿）= `job_runs.started_at_ms`**（即以「开始执行时刻」为基准，非 `created_at_ms`）；`waiting` 记录 `started_at_ms` 为 NULL，故**不匹配任何 timeRange 档**（清空时间筛选才可见） |
+| keyword | query | string | 否 | - | 模糊匹配 **name / target 名称**（文本字段 LIKE）；**状态与版本请用 `status` / `version` 参数**（精确等值，keyword 不参与） |
+| targetKind | query | string | 否 | - | 类型：`op` / `workflow` |
+| triggeredBy | query | string | 否 | - | 触发来源：manual/schedule/single_op/single_workflow/retry |
+| status | query | string | 否 | - | 状态：waiting/running/terminating/success/failed/cancelled/timeout |
+| workspace | query | string | 否 | - | 工作区 |
+| jobKind | query | string | 否 | - | 来源：persistent/virtual |
+| version | query | string | 否 | - | **纯数字**（如 `2`），按 **`job_version`**（Job 修订号）精确等值过滤——非 target 快照版本（OP / Workflow 的 target_version）；**virtual Run 的 `job_version` 为 NULL，任何版本值都不匹配**。若需按快照版本过滤暂不支持（可用 `keyword` 检索目标名称辅助定位） |
+| timeRange | query | string | 否 | - | `last_1h` / `last_24h` / `last_2d` / `last_3d` / `last_5d` / `last_7d` / `last_30d`（固定枚举，无自定义区间）。**过滤列（定稿）= `job_runs.started_at_ms`**（即以「开始执行时刻」为基准，非 `created_at_ms`）；`waiting` 记录 `started_at_ms` 为 NULL，故**不匹配任何 timeRange 档**（清空时间筛选才可见） |
 | sort | query | string | 否 | `-startedAtMs` | 排序字段：startedAtMs/durationMs/createdAtMs，`-` 前缀降序。**NULL 排序语义**：`started_at_ms` 为 NULL 的 `waiting` 记录在降序中排在**最后**（SQLite：NULL 视为最小值，故 `DESC` 时居末；同序时以 `created_at_ms` 为次序参考） |
 
 **请求体**：无
@@ -480,8 +480,8 @@
 
 | 层 | 归属文档 | 职责 | 并行关系 |
 | - | - | - | - |
-| **Executor** | crud-01 第 5.1 节 | 最小原子执行单元，执行**一个 OP**，返回 `ExecuteResult`（归属 Client 层：client 提供执行能力） | — |
-| **Task Runner** | 本章 4.6 | 调度层：创建并管理 **JobRun 生命周期**（waiting / running / terminating / 终态）、并发控制、按序调度分派 | — |
+| **Executor** | crud-01 第 5.1 节 | 最小原子执行单元，执行**一个 OP**，返回 `ExecuteResult`（归属 Client 层：client 提供执行能力） | - |
+| **Task Runner** | 本章 4.6 | 调度层：创建并管理 **JobRun 生命周期**（waiting / running / terminating / 终态）、并发控制、按序调度分派 | - |
 | **Engine** | crud-03 第 4.3 节 | workflow DAG 调度（并行后台任务）：**异步入口 `engine.notify(EngineStart)`（实例方法 &self）——消息即事件：EngineStart / Terminate 先写 engine_events 落库，**写后立即 `process_event` 同步处理**（无事件循环 / 无信号）**，按 DAG 顺序决定下一步执行哪个 OP 并派发给 WorkerPool；整体完成时在处理 `workflow_done` / `terminate` 事件时调用**全局 JobComplete** 更新 job_runs 终态（事件持久化 + 单例重启重建，重放幂等） | 与 WorkerPool 并行（互不嵌套） |
 | **WorkerPool** | crud-03 第 4.4 节 | 单个 OP 的实际执行（**数据库排队 + Worker 池**：`worker.run_job(req)` / `worker.run_step(req, inst)`（实例方法 &self）**总是**在 step_records 插入 waiting 记录（含 activation_seq / retry_seq）即返回（**池满不报错**）；WorkerPool 调度线程常驻轮询 waiting → 指派空闲 Worker（**池大小 = `ceil(job_queue_running_max × 1.5)`，数值派生自同一配置、语义不同**）→ 执行 Executor → 更新 step_records 终态+结果）；完成回调为**全局实现**（`JobComplete` 更新终态、`StepComplete` 写事件后调全局 ENGINE 推进），Worker 执行完**同步调用**；WorkerPool 不感知业务 | 与 Engine 并行（互不嵌套） |
 
