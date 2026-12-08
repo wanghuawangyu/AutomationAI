@@ -209,8 +209,8 @@
         </div>
         <div class="head-actions">
           <span class="last-updated" id="daemonStatus"></span><span class="last-updated" id="lastUpdated">最后更新 12:03:41</span>
-          <button class="btn" onclick="manualRefresh()">刷新</button>
-          <button class="btn toggle on" id="autoRefresh">自动刷新: 开</button>
+          <button class="btn" id="manualRefreshBtn" onclick="manualRefresh()">刷新</button>
+          <button class="btn toggle on" id="autoRefresh" onclick="toggleAutoRefresh()">自动刷新: 开</button>
           <button class="btn btn-primary" id="exportAllBtn" onclick="exportAll()">全部导出</button><span class="last-updated" id="exportCdnHint" style="display:none;color:var(--failed)">导出组件未加载（SheetJS CDN 不可达）</span>
         </div>
       </div>
@@ -330,7 +330,8 @@
           <p class="sub" id="wfDetailTrigger">触发: 持久 Job / 手动</p>
         </div>
         <div class="head-actions" id="wfHeadActions">
-          <!-- 由 JS 渲染：失败 → [重试] [重跑]，运行中 → [终止]，超时 → [重跑] -->
+          <button class="btn toggle on" id="wfAutoRefresh" onclick="toggleAutoRefresh()">自动刷新: 开</button>
+          <span id="wfActionButtons" style="display:flex;gap:8px;align-items:center"></span>
         </div>
       </div>
 
@@ -539,22 +540,35 @@
     opDetail: document.getElementById('view-op-detail'),
     wfDetail: document.getElementById('view-wf-detail')
   };
+  var activeView = 'list';
 
   function showView(name) {
+    activeView = name;
     if (name !== 'opDetail') stopOpLive();
     Object.keys(views).forEach(function (k) {
       views[k].classList.toggle('active', k === name);
     });
+    if (name === 'opDetail') stopAutoRefresh();
+    else if (autoRefreshOn) startAutoRefresh();
+    syncRefreshControls(name);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   function closeView() {
+    clearDetailQuery();
+    currentWfRunId = null;
+    currentWfNodes = {};
+    currentWfEdges = [];
+    currentWfHighlightId = null;
     showView('list');
   }
 
   /* ==================== 自动刷新开关（按 general.poll_interval_ms 轮询，crud-06 一） ==================== */
   var autoRefreshBtn = document.getElementById('autoRefresh');
+  var wfAutoRefreshBtn = document.getElementById('wfAutoRefresh');
+  var manualRefreshBtn = document.getElementById('manualRefreshBtn');
   var autoRefreshTimer = null;
+  var autoRefreshOn = true;
   // M3/N6：前端轮询间隔经 GET /api/settings 读取（crud-06 3.3 / proposal-01 §18.2 D1 定稿）——
   // 页面不持有也不读取 mock 全局 SETTINGS（真实后端下该全局不存在，原兜底分支会成为 ReferenceError 隐患）
   var DEFAULT_POLL_INTERVAL_MS = 2000;   // N6：接口未返回前的**常量**兜底（与 general.poll_interval_ms 默认值一致）
@@ -570,9 +584,21 @@
     // 前端轮询间隔 = general.poll_interval_ms（默认 2000）；勿与后端 runner.runner_poll_interval_ms 混用
     return pollIntervalCache || DEFAULT_POLL_INTERVAL_MS;
   }
+  function setAutoRefreshUi(on) {
+    autoRefreshOn = !!on;
+    [autoRefreshBtn, wfAutoRefreshBtn].forEach(function (btn) {
+      if (!btn) return;
+      btn.classList.toggle('on', autoRefreshOn);
+      btn.textContent = autoRefreshOn ? '自动刷新: 开' : '自动刷新: 关';
+    });
+  }
+  function toggleAutoRefresh() {
+    setAutoRefreshUi(!autoRefreshOn);
+    if (autoRefreshOn) startAutoRefresh(); else stopAutoRefresh();
+  }
   function startAutoRefresh() {
-    if (autoRefreshTimer) return;
-    autoRefreshTimer = setInterval(refreshRuns, pollIntervalMs());
+    if (autoRefreshTimer || activeView === 'opDetail' || !autoRefreshOn) return;
+    autoRefreshTimer = setInterval(refreshActiveView, pollIntervalMs());
   }
   function stopAutoRefresh() {
     if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; }
@@ -583,12 +609,19 @@
     stopAutoRefresh();
     startAutoRefresh();
   }
-  autoRefreshBtn.addEventListener('click', function () {
-    autoRefreshBtn.classList.toggle('on');
-    var on = autoRefreshBtn.classList.contains('on');
-    autoRefreshBtn.textContent = on ? '自动刷新: 开' : '自动刷新: 关';
-    if (on) startAutoRefresh(); else stopAutoRefresh();
-  });
+  function refreshActiveView() {
+    if (activeView === 'list') refreshRuns();
+    else if (activeView === 'wfDetail') refreshWfRunStatus();
+  }
+  function syncRefreshControls(view) {
+    var showAuto = view === 'list' || view === 'wfDetail';
+    var showManual = view === 'list';
+    [autoRefreshBtn, wfAutoRefreshBtn].forEach(function (btn) {
+      if (btn) btn.style.display = showAuto ? '' : 'none';
+    });
+    if (manualRefreshBtn) manualRefreshBtn.style.display = showManual ? '' : 'none';
+  }
+  // 两个按钮均通过内联 onclick 调用 toggleAutoRefresh，避免重复绑定导致一次点击切换两次
 
   function refreshDaemonStatus() {
     // M12：crud-06 3.1 / 3.2 —— 首页展示守护进程是否运行及运行时长（GET /api/system/status + GET /api/system/version）
@@ -618,13 +651,14 @@
       mockFetch('/api/runs/' + rid + '/can-retry').then(function (res) {
         canRetryCache[rid] = { ok: !!(res && res.canRetry), reason: (res && res.reason) || null };
         delete canRetryPending[rid];
-        renderRunList();
+        patchRunRowById(rid, true);
       });
     }
     return canRetryOf(r);
   }
 
   function manualRefresh() {
+    if (activeView !== 'list') return;
     var el = document.getElementById('lastUpdated');
     var now = new Date();
     function pad(n) { return n < 10 ? '0' + n : '' + n; }
@@ -750,7 +784,15 @@
   /* 筛选 / 搜索（与 crud-05 3.5.1 参数对齐：status / targetKind / jobKind / triggeredBy / workspace / version / timeRange / keyword） */
   var fetchedRuns = RUNS.slice();   // 最近一次接口返回的全部 Run（初始化 = mock 数据）
   var RANGE_MS = { last_1h: 3600000, last_24h: 86400000, last_2d: 172800000, last_3d: 259200000, last_5d: 432000000, last_30d: 2592000000 };
-  function applyFilters() {
+  var lastListStructure = null;
+  function runListStructureKey() {
+    return allRuns.map(function (r) { return r.runId; }).join('|');
+  }
+  function currentPageData() {
+    var start = (currentPage - 1) * pageSize;
+    return allRuns.slice(start, start + pageSize);
+  }
+  function applyFilters(resetPage) {
     var kw = (document.getElementById('searchInput').value || '').trim().toLowerCase();
     var st = document.getElementById('statusFilter').value;
     var ty = document.getElementById('typeFilter').value;
@@ -780,8 +822,18 @@
       }
       return true;
     });
-    currentPage = 1;
-    renderRunList();
+    if (resetPage !== false) {
+      currentPage = 1;
+      lastListStructure = null;
+    }
+    var totalPages = Math.max(1, Math.ceil(allRuns.length / pageSize));
+    if (currentPage > totalPages) currentPage = totalPages;
+    var key = runListStructureKey();
+    if (lastListStructure !== null && key === lastListStructure) {
+      if (!patchRunRows(currentPageData())) renderRunList();
+    } else {
+      renderRunList();
+    }
   }
   function loadWorkspaces() {
     mockFetch('/api/workspaces').then(function (res) {
@@ -795,26 +847,154 @@
   loadWorkspaces();
   /* 刷新数据源（手动刷新 / 自动刷新共用）：重新拉取后按当前筛选重渲染
      crud-05 3.5.1：列表响应为 { items, total, page, page_size }，用 listItems 取数组 */
+  var listRefreshInFlight = null;
   function refreshRuns() {
-    mockFetch('/api/runs').then(function (res) { fetchedRuns = listItems(res); applyFilters(); });
+    if (listRefreshInFlight) return listRefreshInFlight;
+    var p = mockFetch('/api/runs').then(function (res) {
+      if (!res || res.error) return;
+      fetchedRuns = listItems(res);
+      applyFilters(false);
+    }).catch(function () { /* 失败保持当前列表 */ });
+    listRefreshInFlight = p.then(function () { listRefreshInFlight = null; },
+      function () { listRefreshInFlight = null; });
+    return listRefreshInFlight;
   }
 
   function changePageSize() {
-    pageSize = parseInt(document.getElementById('pageSize').value);
+    pageSize = parseInt(document.getElementById('pageSize').value, 10) || 10;
     currentPage = 1;
+    lastListStructure = null;
     renderRunList();
   }
 
   function changePage(delta) {
-    currentPage += delta;
+    var totalPages = Math.max(1, Math.ceil(allRuns.length / pageSize));
+    currentPage = Math.max(1, Math.min(totalPages, currentPage + delta));
     renderRunList();
+  }
+
+  function runBadgeOf(r) {
+    var map = {
+      success: ['badge-success', '✓ 成功'],
+      failed: ['badge-failed', '✗ 失败'],
+      timeout: ['badge-timeout', '⏱ 超时'],
+      waiting: ['badge-waiting', '⏳ 等待中'],
+      terminating: ['badge-terminating', '⏹ 终止中'],
+      cancelled: ['badge-off', '⊘ 已取消'],
+      running: ['badge-running', '● 运行中']
+    };
+    return map[r.status] || ['badge-running', '● 运行中'];
+  }
+
+  function failedNodeText(r) {
+    var fs = failedStepOf(r);
+    return fs ? (fs.opName || fs.stepId) : '-';
+  }
+
+  function runResultCellHtml(r) {
+    var b = runBadgeOf(r);
+    var durationText = (r.durationMs == null) ? '-' : (r.durationMs / 1000).toFixed(1) + 's';
+    return '<td data-field="result" style="padding:10px 8px;font-size:12px">' +
+      '<span class="badge ' + b[0] + '">' + b[1] + '</span> ' +
+      '<span data-field="duration">' + durationText + '</span>' +
+    '</td>';
+  }
+
+  function runActionsHtml(r) {
+    var retryInfo = canRetryInfo(r);
+    var rerunInfo = canRerunOf(r);
+    var actions = '';
+    if (r.status === 'running') {
+      var opStepRunning = !!r.target && r.target.kind === 'op' && (r.steps || []).some(function (s) { return s.status === 'running'; });
+      actions += opStepRunning
+        ? '<button class="btn btn-sm btn-danger" title="终止失败：OP 正在运行，不可终止" onclick="alert(\'终止失败：OP 正在运行，不可终止\')">终止</button>'
+        : '<button class="btn btn-sm btn-danger" onclick="openTerminate(\'' + escText(r.runId) + '\')">终止</button>';
+    }
+    if (r.status === 'success' || r.status === 'failed' || r.status === 'timeout' || r.status === 'cancelled') {
+      actions += retryInfo.ok
+        ? '<button class="btn btn-sm btn-ghost-primary" onclick="openRetry(\'' + escText(r.runId) + '\')">重试</button>'
+        : '<button class="btn btn-sm" disabled title="' + escText(retryInfo.reason || '不满足重试条件') + '">重试</button>';
+      actions += rerunInfo.ok
+        ? '<button class="btn btn-sm" onclick="openRerun(\'' + escText(r.runId) + '\')">重跑</button>'
+        : '<button class="btn btn-sm" disabled title="' + escText(rerunInfo.reason || '不可重跑') + '">重跑</button>';
+    }
+    return actions;
+  }
+
+  function runRowHtml(r) {
+    var targetKind = r.target && r.target.kind === 'op' ? 'OP' : 'Workflow';
+    var tagClass = targetKind === 'OP' ? 'tag-op' : 'tag-wf';
+    var targetName = (r.target && r.target.name) || r.name;
+    var targetVersion = r.target ? (r.target.kind === 'op' ? r.target.opVersion : r.target.workflowVersion) : r.jobVersion;
+    var runHref = 'index.html?runId=' + encodeURIComponent(r.runId);
+    var jobVersionTag = (r.jobVersion == null || r.jobVersion === '')
+      ? ''
+      : ' <span class="tag tag-ver">v' + escText(r.jobVersion) + '</span>';
+    var workspace = r.workspace || '-';
+    var triggerText = triggerTextOf(r.triggeredBy);
+    return '<tr data-run-id="' + escText(r.runId) + '" data-status="' + escText(r.status) + '" style="border-bottom:1px solid var(--border)">' +
+      '<td style="padding:10px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+        '<a class="run-name" href="' + escText(runHref) + '" onclick="event.preventDefault();openRunById(\'' + escText(r.runId) + '\')">' + escText(r.name) + '</a>' + jobVersionTag +
+      '</td>' +
+      '<td style="padding:10px 8px;font-family:monospace;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+        '<span class="tag ' + tagClass + '">' + escText(targetKind) + '</span> ' + escText(targetName) + ' v' + escText(targetVersion) +
+      '</td>' +
+      '<td data-field="failed-node" style="padding:10px 8px;font-size:12px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escText(failedNodeText(r)) + '</td>' +
+      '<td style="padding:10px 8px;font-family:monospace;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escText(workspace) + '</td>' +
+      '<td style="padding:10px 8px;font-size:12px">' + escText(triggerText) + '</td>' +
+      runResultCellHtml(r) +
+      '<td style="padding:10px 8px;font-family:monospace;font-size:12px;color:var(--text-dim);white-space:nowrap">' + fmtTime(r.createdAtMs) + '</td>' +
+      '<td data-field="actions" style="padding:10px 8px">' + runActionsHtml(r) + '</td>' +
+    '</tr>';
+  }
+
+  function updateRunRowDom(row, r) {
+    row.dataset.status = r.status;
+    var failed = row.querySelector('[data-field="failed-node"]');
+    if (failed) failed.textContent = failedNodeText(r);
+    var result = row.querySelector('[data-field="result"]');
+    if (result) result.outerHTML = runResultCellHtml(r);
+    var actions = row.querySelector('[data-field="actions"]');
+    if (actions) actions.innerHTML = runActionsHtml(r);
+  }
+
+  function patchRunRows(pageData) {
+    var card = document.querySelector('#view-list .card');
+    if (!card) return false;
+    var tbody = card.querySelector('table tbody');
+    if (!tbody) return false;
+    var rows = tbody.querySelectorAll('tr[data-run-id]');
+    if (rows.length !== pageData.length) return false;
+    for (var i = 0; i < pageData.length; i++) {
+      if (rows[i].dataset.runId !== pageData[i].runId) return false;
+    }
+    pageData.forEach(function (r, idx) {
+      if (rows[idx].dataset.status !== r.status) updateRunRowDom(rows[idx], r);
+    });
+    return true;
+  }
+
+  function patchRunRowById(runId, force) {
+    var card = document.querySelector('#view-list .card');
+    if (!card) return false;
+    var rows = card.querySelectorAll('table tbody tr[data-run-id]');
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].dataset.runId !== runId) continue;
+      var r = (typeof RUN_BY_ID !== 'undefined' && RUN_BY_ID[runId]) || null;
+      if (!r) {
+        for (var j = 0; j < allRuns.length; j++) if (allRuns[j].runId === runId) { r = allRuns[j]; break; }
+      }
+      if (!r) return false;
+      if (force || rows[i].dataset.status !== r.status) updateRunRowDom(rows[i], r);
+      return true;
+    }
+    return false;
   }
 
   /* ==================== 渲染运行历史列表 ==================== */
   function renderRunList(runs) {
     if (runs) { allRuns = runs; }
     var card = document.querySelector('#view-list .card');
-    // S1：渲染前先清空旧表格（本页没有 .run-card 元素，原清理逻辑形同虚设 → 每次渲染都堆叠新表）与旧分页控件
     card.querySelectorAll('table').forEach(function (t) { t.remove(); });
     var oldPaginationEl = card.querySelector('.pagination');
     if (oldPaginationEl) oldPaginationEl.remove();
@@ -824,11 +1004,8 @@
     var total = allRuns.length;
     var totalPages = Math.max(1, Math.ceil(total / pageSize));
     if (currentPage > totalPages) currentPage = totalPages;
-    var start = (currentPage - 1) * pageSize;
-    var end = Math.min(start + pageSize, total);
-    var pageData = allRuns.slice(start, end);
+    var pageData = currentPageData();
 
-    // 表头
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
       '<thead>' +
         '<tr style="border-bottom:2px solid var(--border)">' +
@@ -842,75 +1019,13 @@
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:13%">操作</th>' +
         '</tr>' +
       '</thead>' +
-      '<tbody>';
-
-    pageData.forEach(function(r) {
-      var badgeClass = r.status === 'success' ? 'badge-success' : r.status === 'failed' ? 'badge-failed' : r.status === 'timeout' ? 'badge-timeout' : r.status === 'waiting' ? 'badge-waiting' : r.status === 'terminating' ? 'badge-terminating' : r.status === 'cancelled' ? 'badge-off' : 'badge-running';
-      var badgeText = r.status === 'success' ? '✓ 成功' : r.status === 'failed' ? '✗ 失败' : r.status === 'timeout' ? '⏱ 超时' : r.status === 'waiting' ? '⏳ 等待中' : r.status === 'terminating' ? '⏹ 终止中' : r.status === 'cancelled' ? '⊘ 已取消' : '● 运行中';
-      var targetKind = r.target && r.target.kind === 'op' ? 'OP' : 'Workflow';
-      var tagClass = targetKind === 'OP' ? 'tag-op' : 'tag-wf';
-      var targetName = (r.target && r.target.name) || r.name;
-      var targetVersion = r.target ? (r.target.kind === 'op' ? r.target.opVersion : r.target.workflowVersion) : r.jobVersion;
-      // G1：执行版本取 Run 快照版本（§12.5 版本对比）
-      // 名称使用真实 <a href> 入口：左键当前窗口、右键可新窗口打开；深链只带 runId，由 initDeepLink 选择默认最新 step
-      var runHref = 'index.html?runId=' + encodeURIComponent(r.runId);
-      // 名称右侧的版本号取 Job 快照版本（jobVersion）；单次 OP/Workflow 运行没有 Job 版本，不展示标签
-      var jobVersionTag = (r.jobVersion == null || r.jobVersion === '')
-        ? ''
-        : ' <span class="tag tag-ver">v' + escText(r.jobVersion) + '</span>';
-      // 按钮可用性：严格按 can-retry 五条件 / 重跑前提（M2：重试可点性经 GET /api/runs/{runId}/can-retry 获取）
-      var retryInfo = canRetryInfo(r);
-      var rerunInfo = canRerunOf(r);
-      var actions = '';
-      // G9：[终止] 仅 running（运行中）展示；terminating（终止中）无操作（proposal-01 §12.4 操作按钮表）
-      if (r.status === 'running') {
-        // G9：target=OP 且其 OP 步骤已开始执行 → OP 运行中不可终止（按钮置灰 + 点击提示；crud-05 3.5.6 返回 409 RUN_NOT_TERMINABLE）
-        // N1：判定与 openTerminate() / crud-05 3.5.6 对齐 —— 依据是该 Run 的 OP 步骤状态（step_records.status=running），**不是只判 target.kind==='op'**
-        // 仅 target=OP 且其步骤仍在 waiting 排队时后端允许终止（proposal-01 §12.4 [终止]）
-        var opStepRunning = !!r.target && r.target.kind === 'op' && (r.steps || []).some(function (s) { return s.status === 'running'; });
-        actions += opStepRunning
-          ? '<button class="btn btn-sm btn-danger" title="终止失败：OP 正在运行，不可终止" onclick="alert(\'终止失败：OP 正在运行，不可终止\')">终止</button>'
-          : '<button class="btn btn-sm btn-danger" onclick="openTerminate(\'' + escText(r.runId) + '\')">终止</button>';
-      }
-      if (r.status === 'success' || r.status === 'failed' || r.status === 'timeout' || r.status === 'cancelled') {
-        actions += retryInfo.ok
-          ? '<button class="btn btn-sm btn-ghost-primary" onclick="openRetry(\'' + escText(r.runId) + '\')">重试</button>'
-          : '<button class="btn btn-sm" disabled title="' + escText(retryInfo.reason || '不满足重试条件') + '">重试</button>';
-        actions += rerunInfo.ok
-          ? '<button class="btn btn-sm" onclick="openRerun(\'' + escText(r.runId) + '\')">重跑</button>'
-          : '<button class="btn btn-sm" disabled title="' + escText(rerunInfo.reason || '不可重跑') + '">重跑</button>';
-      }
-      // 「失败节点」为前端聚合（后端无 failedNode 字段）：N14 收敛口径 —— 仅当 Run **最终结果非成功**
-      // （failed / timeout / cancelled）时取最后一条 failed/timeout step 的 opName；成功的 Run 一律显示 `-`（与 §12.4 示例行一致）
-      var fs = failedStepOf(r);
-      var failedNode = fs ? (fs.opName || fs.stepId) : '-';
-      var workspace = r.workspace || '-';
-      var triggerText = triggerTextOf(r.triggeredBy);   // G7：triggeredBy 五值统一映射（含 single_workflow）
-      var durationText = (r.durationMs == null) ? '-' : (r.durationMs / 1000).toFixed(1) + 's';
-      // 只有名称链接可进入详情；整行不绑定点击，避免点空白/状态/时间也误跳转
-      html += '<tr style="border-bottom:1px solid var(--border)">' +
-        '<td style="padding:10px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
-          '<a class="run-name" href="' + escText(runHref) + '" onclick="event.preventDefault();openRunById(\'' + escText(r.runId) + '\')">' + escText(r.name) + '</a>' + jobVersionTag +
-        '</td>' +
-        '<td style="padding:10px 8px;font-family:monospace;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
-          '<span class="tag ' + tagClass + '">' + escText(targetKind) + '</span> ' + escText(targetName) + ' v' + escText(targetVersion) +
-        '</td>' +
-        '<td style="padding:10px 8px;font-size:12px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escText(failedNode) + '</td>' +
-        '<td style="padding:10px 8px;font-family:monospace;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escText(workspace) + '</td>' +
-        '<td style="padding:10px 8px;font-size:12px">' + escText(triggerText) + '</td>' +
-        '<td style="padding:10px 8px;font-size:12px"><span class="badge ' + badgeClass + '">' + badgeText + '</span> ' + durationText + '</td>' +
-        '<td style="padding:10px 8px;font-family:monospace;font-size:12px;color:var(--text-dim);white-space:nowrap">' + fmtTime(r.createdAtMs) + '</td>' +
-        '<td style="padding:10px 8px">' + actions + '</td>' +
-      '</tr>';
-    });
-    html += '</tbody></table>';
+      '<tbody>' +
+      pageData.map(runRowHtml).join('') +
+      '</tbody></table>';
     card.insertAdjacentHTML('beforeend', html);
 
-    // 先删除旧的分页控件
     var oldPagination = card.querySelector('.pagination');
     if (oldPagination) oldPagination.remove();
-
-    // 动态添加分页控件
     var paginationHtml = '<div class="pagination" style="display:flex;align-items:center;justify-content:flex-end;gap:16px;padding:12px 0;margin-top:12px;font-size:13px;color:var(--text-dim)">' +
       '<div style="display:flex;align-items:center;gap:8px">' +
         '<span>每页</span>' +
@@ -929,9 +1044,8 @@
       '</div>' +
     '</div>';
     card.insertAdjacentHTML('beforeend', paginationHtml);
+    lastListStructure = runListStructureKey();
   }
-  // 调用接口获取数据
-  refreshRuns();
 
   /* R6-S1：运行历史名称改为原生 <a href>，直接由浏览器导航；不再走 data-action 事件委托 */
 
@@ -1118,8 +1232,13 @@
     var backBtn = document.getElementById('opBackBtn');
     backBtn.textContent = from === 'from-wf' ? '← 返回 Workflow 执行详情' : '← 返回';
     backBtn.onclick = function () {
-      if (from === 'from-wf') showView('wfDetail');
-      else closeView();
+      if (from === 'from-wf') {
+        if (currentWfRunId) replaceWfDetailQuery(currentWfRunId);
+        showView('wfDetail');
+        refreshWfRunStatus();
+      } else {
+        closeView();
+      }
     };
   }
 
@@ -1416,28 +1535,7 @@
   /* 从 OP 详情返回 Workflow 详情时，画布节点状态需要反映最新 Run（不自动跳回） */
   function refreshWfNodesFromRun(run) {
     if (!run || !currentWfRunId) return;
-    Object.keys(currentWfNodes).forEach(function (id) {
-      var n = currentWfNodes[id];
-      if (!n || n.kind !== 'op') return;
-      var rec = lastRecordOf(run, id);
-      n.noRecord = !rec;
-      if (rec) {
-        n.status = rec.status;
-        n.durationMs = rec.durationMs;
-        n.exitCode = rec.exitCode;
-        n.error = rec.error;
-        n.inputs = rec.inputs;
-        n.outputs = rec.outputs;
-      } else {
-        n.status = 'waiting';
-      }
-    });
-    Object.keys(currentWfNodes).forEach(function (id) {
-      var n = currentWfNodes[id];
-      if (n && n.kind === 'start') n.status = 'success';
-      if (n && n.kind === 'end') n.status = run.status === 'success' ? 'success' : 'waiting';
-    });
-    renderExecCanvas();
+    applyWfRunDiff(run);
   }
 
   window.addEventListener('beforeunload', stopOpLive);
@@ -1455,6 +1553,26 @@
       url.searchParams.set('activationSeq', String(activationSeq));
       url.searchParams.set('retrySeq', String(retrySeq));
     }
+    window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+  }
+
+  /* Workflow 详情地址：与列表名称超链接一致，只保留 runId */
+  function replaceWfDetailQuery(runId) {
+    if (!runId || !window.history || !window.history.replaceState) return;
+    var url = new URL(window.location.href);
+    url.searchParams.set('runId', runId);
+    url.searchParams.delete('stepId');
+    url.searchParams.delete('activationSeq');
+    url.searchParams.delete('retrySeq');
+    window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+  }
+
+  function clearDetailQuery() {
+    if (!window.history || !window.history.replaceState) return;
+    var url = new URL(window.location.href);
+    ['runId', 'stepId', 'activationSeq', 'retrySeq'].forEach(function (k) {
+      url.searchParams.delete(k);
+    });
     window.history.replaceState(null, '', url.pathname + url.search + url.hash);
   }
 
@@ -1545,73 +1663,93 @@
     alert(lines.join('\n'));
   }
 
-  function openWfDetail(runId, select) {
-    // 通过 mock API 异步查询 run 和 workflow 定义
-    mockFetch('/api/runs/' + runId).then(function(run) {
-      if (!run) return;
+  var wfDetailSeq = 0;
+  var lastWfRunStatus = null;
+  var wfRunMissing = false;
+  var wfRefreshInFlight = null;
 
-      // 查找对应的 Workflow 定义（run.target 为快照，取 target.workflowId）；画布标题需要 OP 名称
+  function fetchWfDetailContext(runId) {
+    return mockFetch('/api/runs/' + encodeURIComponent(runId)).then(function (run) {
+      if (!run || run.error || !run.runId) throw new Error('RUN_NOT_FOUND');
       var wfVersion = run.target ? run.target.workflowVersion : run.jobVersion;
       var wfId = run.target ? run.target.workflowId : null;
-      return Promise.all([mockFetch('/api/workflows/' + wfId), ensureOps()]).then(function(arr) {
+      return Promise.all([mockFetch('/api/workflows/' + encodeURIComponent(wfId)), ensureOps()]).then(function (arr) {
+        if (!arr[0] || arr[0].error || !arr[0].workflowId) throw new Error('WORKFLOW_NOT_FOUND');
         return { run: run, wf: arr[0], wfVersion: wfVersion };
       });
-    }).then(function(result) {
-      if (!result || !result.wf) return;
-      var run = result.run;
-      var wf = result.wf;
-      var wfVersion = result.wfVersion;
-      currentWfRunId = run.runId;   // G8：从画布进入 OP 执行详情时须带上本 Run 的 runId
+    });
+  }
 
-    // 构建节点状态：从 run.steps 中匹配每个 op 节点的执行状态（steps 为扁平数组；同一 step 多条记录时取最后一条，D3）
-    currentWfNodes = {};
+  function createWfNodes(wf, run) {
+    var nodes = {};
     (wf.nodes || []).forEach(function (n) {
       var workflowNodeId = n.workflowNodeId;
-      currentWfNodes[workflowNodeId] = Object.assign({}, n);
-      // 坐标直接保留 position（与编辑画布结构体一致，由 workflow-canvas.js 渲染）
-
+      var node = Object.assign({}, n);
+      node.noRecord = false;
       if (n.kind === 'start') {
-        currentWfNodes[workflowNodeId].status = 'success';
+        node.status = 'success';
       } else if (n.kind === 'end') {
-        if (run.status === 'success') currentWfNodes[workflowNodeId].status = 'success';
-        else currentWfNodes[workflowNodeId].status = 'waiting';
+        node.status = run.status === 'success' ? 'success' : 'waiting';
       } else {
-        // op 节点：stepId === workflowNodeId（一条执行 = 一条 StepRecord）
         var matched = lastRecordOf(run, workflowNodeId);
-        currentWfNodes[workflowNodeId].noRecord = !matched;
+        node.noRecord = !matched;
         if (matched) {
-          currentWfNodes[workflowNodeId].status = matched.status;
-          currentWfNodes[workflowNodeId].exitCode = matched.exitCode;
-          currentWfNodes[workflowNodeId].error = matched.error;
-          currentWfNodes[workflowNodeId].inputs = matched.inputs;
-          currentWfNodes[workflowNodeId].outputs = matched.outputs;
+          node.status = matched.status;
+          node.exitCode = matched.exitCode;
+          node.error = matched.error;
+          node.inputs = matched.inputs;
+          node.outputs = matched.outputs;
         } else {
-          currentWfNodes[workflowNodeId].status = 'waiting';
+          node.status = 'waiting';
         }
       }
+      nodes[workflowNodeId] = node;
     });
+    return nodes;
+  }
 
-    currentWfEdges = wf.edges || [];
+  function renderWfStaticHead(run, wf, wfVersion) {
+    document.getElementById('wfDetailName').textContent = wf.name;
+    var triggerText = triggerTextOf(run.triggeredBy);
+    document.getElementById('wfInfoTrigger').textContent = triggerText;
+    document.getElementById('wfDetailTrigger').textContent = '触发: ' + triggerText;
+    var wfWsEl = document.getElementById('wfInfoWorkspace');
+    if (wfWsEl) wfWsEl.textContent = run.workspace || '—';
+    document.getElementById('wfInfoExecVer').textContent = 'v' + wfVersion + '（快照）';
+    document.getElementById('wfInfoCurVer').textContent = 'v' + wf.version;
 
-    // 深链定位：优先 stepId；该 step 在本 Run 中不存在时回退到默认（最新）step
-    if (!select) {
-      currentWfHighlightId = null;
+    var verCompare = document.getElementById('wfVerCompare');
+    verCompare.classList.toggle('show', wfVersion !== wf.version);
+    if (wfVersion !== wf.version) {
+      verCompare.innerHTML = '⚠ 本次执行使用的版本: v' + wfVersion + '，当前最新版本: v' + wf.version +
+        ' <button class="btn" style="margin-left:12px">查看 v' + wfVersion + ' 定义</button>' +
+        '<button class="btn" style="margin-left:6px">查看 v' + wf.version + ' 定义</button>';
     } else {
-      var wantedStep = select.stepId ? String(select.stepId) : '';
-      var runSteps = Array.isArray(run.steps) ? run.steps : [];
-      var stepExists = wantedStep && runSteps.some(function (s) { return s.stepId === wantedStep; });
-      if (!stepExists) {
-        wantedStep = runSteps.length ? runSteps[runSteps.length - 1].stepId : '';
-      }
-      currentWfHighlightId = wantedStep || null;
+      verCompare.innerHTML = '';
+    }
+    var wfDefBtns = verCompare.querySelectorAll('button');
+    if (wfDefBtns.length >= 2) {
+      wfDefBtns[0].onclick = function () { showWfDef(wf.name, wfVersion); };
+      wfDefBtns[1].onclick = function () { showWfDef(wf.name, wf.version); };
     }
 
-    // 更新标题
-    document.getElementById('wfDetailName').textContent = wf.name;
+    var execInputs = {};
+    var execOutputs = {};
+    var runResult = run.result || null;
+    if (runResult) {
+      execInputs = (run.inputs && Object.keys(run.inputs).length) ? run.inputs : ((run.steps && run.steps[0]) ? (run.steps[0].inputs || {}) : {});
+      execOutputs = runResult.outputs || {};
+    } else if (run.steps && run.steps.length) {
+      execInputs = (run.inputs && Object.keys(run.inputs).length) ? run.inputs : (run.steps[0].inputs || {});
+      execOutputs = run.steps[run.steps.length - 1].outputs || {};
+    }
+    document.getElementById('wfDetailInputs').innerHTML = detailKvRows(execInputs, '无入参');
+    document.getElementById('wfDetailOutputs').innerHTML = detailKvRows(execOutputs, '无出参');
+    setDetailSectionCollapsed('wfInputSection', true);
+  }
 
-    // 状态展示
-    var statusHtml = '';
-    // G2：§12.6「状态徽标（7 态）」—— waiting / terminating / cancelled 也要渲染（与列表口径一致）
+  function renderWfRunStatus(run, force) {
+    if (!force && run.status === lastWfRunStatus) return;
     var WF_BADGE = {
       success:     '<span class="badge badge-success">✓ 成功</span>',
       failed:      '<span class="badge badge-failed">✗ 失败</span>',
@@ -1621,26 +1759,11 @@
       terminating: '<span class="badge badge-terminating">⏹ 终止中</span>',
       cancelled:   '<span class="badge badge-off">⊘ 已取消</span>'
     };
-    statusHtml = WF_BADGE[run.status] || '<span style="color:var(--text-dim)">—</span>';
-    document.getElementById('wfInfoStatus').innerHTML = statusHtml;
-
-    // 触发对象（G7：triggeredBy 五值统一映射）
-    var triggerText = triggerTextOf(run.triggeredBy);
-    document.getElementById('wfInfoTrigger').textContent = triggerText;
-    document.getElementById('wfDetailTrigger').textContent = '触发: ' + triggerText;
-
-    // M14：工作区取该 Run 的实际值；N13：改用 id 定位（原按 .info-v 序号取第 5 项，新增「当前版本」常驻行后序号会漂移）
-    var wfWsEl = document.getElementById('wfInfoWorkspace');
-    if (wfWsEl) wfWsEl.textContent = run.workspace || '—';
-
-    // 耗时
+    document.getElementById('wfInfoStatus').innerHTML = WF_BADGE[run.status] || '<span style="color:var(--text-dim)">—</span>';
     document.getElementById('wfInfoDuration').textContent = (run.durationMs == null) ? '—' : (run.durationMs / 1000).toFixed(1) + 's';
     document.getElementById('wfInfoStartedAt').textContent = fmtDetailTime(run.startedAtMs);
     document.getElementById('wfInfoFinishedAt').textContent = fmtDetailTime(run.finishedAtMs);
-    document.getElementById('wfInfoExecVer').textContent = 'v' + wfVersion + '（快照）';
-    document.getElementById('wfInfoCurVer').textContent = 'v' + wf.version;   // N13：当前版本为执行信息**常驻字段**（§12.6），版本一致时同样展示
 
-    // 失败/超时提示条
     var failBar = document.getElementById('wfFailBar');
     var timeoutBar = document.getElementById('wfTimeoutBar');
     if (run.status === 'failed' && failedStepOf(run)) {
@@ -1651,7 +1774,6 @@
       failBar.style.display = 'inline-flex';
       timeoutBar.style.display = 'none';
     } else if (run.status === 'timeout') {
-      // M11：超时提示条按该 Run 的超时节点/所引 OP 动态生成（原为静态文案）
       var toOp = run.timeoutOpName ? OP_BY_NAME[run.timeoutOpName] : null;
       var toName = run.timeoutOpName || run.timeoutStepId || '—';
       timeoutBar.innerHTML = '⏱ 该 Workflow 执行超时。超时节点: ' + escText(toName) +
@@ -1663,64 +1785,132 @@
       timeoutBar.style.display = 'none';
     }
 
-    // 版本对比提示
-    var verCompare = document.getElementById('wfVerCompare');
-    verCompare.classList.toggle('show', wfVersion !== wf.version);   // M2：仅执行版本 ≠ 当前版本时显示（§12.6）
-    if (wfVersion !== wf.version) {
-      verCompare.innerHTML = '⚠ 本次执行使用的版本: v' + wfVersion + '，当前最新版本: v' + wf.version +
-        ' <button class="btn" style="margin-left:12px">查看 v' + wfVersion + ' 定义</button>' +
-        '<button class="btn" style="margin-left:6px">查看 v' + wf.version + ' 定义</button>';
+    var headActions = document.getElementById('wfActionButtons') || document.getElementById('wfHeadActions');
+    // 仅终态需要重试判定：waiting/running 不发起 can-retry，避免详情页轮询额外请求
+    var retryInfo = { ok: false, reason: '' };
+    if (run.status === 'success' || run.status === 'failed' || run.status === 'timeout' || run.status === 'cancelled') {
+      retryInfo = canRetryInfo(run);
     }
-    // M14：「查看 vX 定义」按钮不再为静态示例
-    var wfDefBtns = verCompare.querySelectorAll('button');
-    if (wfDefBtns.length >= 2) {
-      wfDefBtns[0].onclick = function () { showWfDef(wf.name, wfVersion); };
-      wfDefBtns[1].onclick = function () { showWfDef(wf.name, wf.version); };
-    }
-
-    // 操作按钮
-    var headActions = document.getElementById('wfHeadActions');
-    var retryInfo = canRetryInfo(run);   // M2：经 GET /api/runs/{runId}/can-retry 取权威判定
     var rerunInfo = canRerunOf(run);
-    // G9：[终止] 仅 running 展示；waiting / terminating 无操作（proposal-01 §12.6 头部操作按钮表）
     if (run.status === 'running') {
-      headActions.innerHTML = '<button class="btn btn-danger" onclick="openTerminate(\'' + run.runId + '\')">终止</button>';
+      headActions.innerHTML = '<button class="btn btn-danger" onclick="openTerminate(\'' + escText(run.runId) + '\')">终止</button>';
     } else if (run.status === 'success' || run.status === 'failed' || run.status === 'timeout' || run.status === 'cancelled') {
       headActions.innerHTML =
         (retryInfo.ok
-          ? '<button class="btn btn-ghost-primary" onclick="openRetry(\'' + run.runId + '\')">重试</button>'
-          : '<button class="btn" disabled title="' + (retryInfo.reason || '不满足重试条件') + '">重试</button>') +
+          ? '<button class="btn btn-ghost-primary" onclick="openRetry(\'' + escText(run.runId) + '\')">重试</button>'
+          : '<button class="btn" disabled title="' + escText(retryInfo.reason || '不满足重试条件') + '">重试</button>') +
         (rerunInfo.ok
-          ? '<button class="btn" onclick="openRerun(\'' + run.runId + '\')">重跑</button>'
-          : '<button class="btn" disabled title="' + (rerunInfo.reason || '不可重跑') + '">重跑</button>');
+          ? '<button class="btn" onclick="openRerun(\'' + escText(run.runId) + '\')">重跑</button>'
+          : '<button class="btn" disabled title="' + escText(rerunInfo.reason || '不可重跑') + '">重跑</button>');
     } else {
-      // G3：waiting / terminating 无操作（§12.6 头部操作按钮表：等待调度 / 已提交终止，均不给按钮）
       headActions.innerHTML = '<span style="color:var(--text-dim);font-size:13px">—</span>';
     }
+    lastWfRunStatus = run.status;
+  }
 
-    // 入参 / 出参（proposal-01 §12.6：入参值读取该 Run 的 JobRun.inputs 运行入参快照）
-    var execInputs = {};
-    var execOutputs = {};
-    // M3：详情优先使用详情接口的 result（§12.3 RunResult）；缺失时回退到 steps 末条聚合的旧逻辑
-    var runResult = run.result || null;
-    if (runResult) {
-      execInputs = (run.inputs && Object.keys(run.inputs).length) ? run.inputs : ((run.steps && run.steps[0]) ? (run.steps[0].inputs || {}) : {});
-      execOutputs = runResult.outputs || {};
-    } else if (run.steps && run.steps.length) {
-      execInputs = (run.inputs && Object.keys(run.inputs).length) ? run.inputs : (run.steps[0].inputs || {});
-      // 从最后一步的 outputs 中提取 workflow 级出参
-      execOutputs = run.steps[run.steps.length - 1].outputs || {};
+  function applyWfNodeStates(run) {
+    var changed = [];
+    Object.keys(currentWfNodes).forEach(function (id) {
+      var n = currentWfNodes[id];
+      if (!n) return;
+      var nextStatus;
+      var nextNoRecord = false;
+      var matched = null;
+      if (n.kind === 'start') {
+        nextStatus = 'success';
+      } else if (n.kind === 'end') {
+        nextStatus = run.status === 'success' ? 'success' : 'waiting';
+      } else {
+        matched = lastRecordOf(run, id);
+        nextNoRecord = !matched;
+        nextStatus = matched ? matched.status : 'waiting';
+      }
+      var statusChanged = n.status !== nextStatus;
+      var recordChanged = !!n.noRecord !== nextNoRecord;
+      n.status = nextStatus;
+      n.noRecord = nextNoRecord;
+      if (matched) {
+        n.exitCode = matched.exitCode;
+        n.error = matched.error;
+        n.inputs = matched.inputs;
+        n.outputs = matched.outputs;
+      }
+      if (statusChanged || recordChanged) changed.push(id);
+    });
+    return changed;
+  }
+
+  function applyWfRunDiff(run) {
+    var changedIds = applyWfNodeStates(run);
+    if (run.status !== lastWfRunStatus) renderWfRunStatus(run, false);
+    if (changedIds.length) {
+      var canvas = document.getElementById('execCanvas');
+      if (canvas && typeof WFCanvas.updateStatuses === 'function') {
+        WFCanvas.updateStatuses(canvas, currentWfNodes, currentWfEdges, execCanvasStatusOpts(), changedIds);
+      }
     }
+    return changedIds;
+  }
 
-    // 入参 / 出参：与 OP 执行详情共用 detailKvRows，展示本次执行的实际键值
-    document.getElementById('wfDetailInputs').innerHTML = detailKvRows(execInputs, '无入参');
-    document.getElementById('wfDetailOutputs').innerHTML = detailKvRows(execOutputs, '无出参');
+  function showWfMissingOnce() {
+    if (wfRunMissing) return;
+    wfRunMissing = true;
+    alert('运行记录不存在');
+  }
 
-    // 每次打开 Workflow 执行详情，入参区恢复默认折叠
-    setDetailSectionCollapsed('wfInputSection', true);
+  function refreshWfRunStatus() {
+    if (activeView !== 'wfDetail' || !currentWfRunId || wfRunMissing) return Promise.resolve();
+    if (wfRefreshInFlight) return wfRefreshInFlight;
+    var runId = currentWfRunId;
+    var seq = wfDetailSeq;
+    var p = mockFetch('/api/runs/' + encodeURIComponent(runId)).then(function (run) {
+      if (seq !== wfDetailSeq || activeView !== 'wfDetail' || currentWfRunId !== runId) return;
+      if (!run || run.error) {
+        if (errorCode(run) === 'RUN_NOT_FOUND' || (run && !run.runId)) showWfMissingOnce();
+        return;
+      }
+      if (!run.runId) { showWfMissingOnce(); return; }
+      applyWfRunDiff(run);
+    }).catch(function () { /* 普通请求失败保留当前 DOM */ });
+    wfRefreshInFlight = p.then(function () { wfRefreshInFlight = null; },
+      function () { wfRefreshInFlight = null; });
+    return wfRefreshInFlight;
+  }
 
-    showView('wfDetail');
-    renderExecCanvas();
+  function openWfDetail(runId, select) {
+    var seq = ++wfDetailSeq;
+    fetchWfDetailContext(runId).then(function (result) {
+      if (seq !== wfDetailSeq) return;
+      var run = result.run;
+      var wf = result.wf;
+      var wfVersion = result.wfVersion;
+      currentWfRunId = run.runId;
+      currentWfNodes = createWfNodes(wf, run);
+      currentWfEdges = wf.edges || [];
+      lastWfRunStatus = null;
+      wfRunMissing = false;
+
+      if (!select) {
+        currentWfHighlightId = null;
+      } else {
+        var wantedStep = select.stepId ? String(select.stepId) : '';
+        var runSteps = Array.isArray(run.steps) ? run.steps : [];
+        var stepExists = wantedStep && runSteps.some(function (s) { return s.stepId === wantedStep; });
+        if (!stepExists) wantedStep = runSteps.length ? runSteps[runSteps.length - 1].stepId : '';
+        currentWfHighlightId = wantedStep || null;
+      }
+
+      renderWfStaticHead(run, wf, wfVersion);
+      renderWfRunStatus(run, true);
+      showView('wfDetail');
+      replaceWfDetailQuery(run.runId);
+      renderExecCanvas();
+      requestAnimationFrame(syncExecHScroll);
+    }).catch(function (err) {
+      if (seq !== wfDetailSeq) return;
+      var msg = (err && err.message === 'RUN_NOT_FOUND') ? '运行记录不存在' : ('加载失败：' + ((err && err.message) || '未知错误'));
+      alert(msg);
+      closeView();
     });
   }
 
@@ -1740,35 +1930,28 @@
     ids.forEach(function (id) {
       var n = currentWfNodes[id];
       var pos = n.position || { x: 0, y: 0 };
-      layout[id] = Object.assign({}, n, { position: { x: Number(pos.x) || 0, y: Number(pos.y) || 0 } });
+      n.position = { x: Number(pos.x) || 0, y: Number(pos.y) || 0 };
+      layout[id] = n;
       var nodeW = n.kind === 'op'
         ? WFCanvas.measureNodeWidth(execNodeTitle(id, n) || '')
         : WFCanvas.NODE_W;
-      maxRight = Math.max(maxRight, layout[id].position.x + nodeW);
+      maxRight = Math.max(maxRight, n.position.x + nodeW);
     });
 
     var width = Math.max(Number(containerWidth) || 0, Math.ceil(maxRight) + 24);
     return { nodes: layout, width: Math.max(1, width) };
   }
 
-  function renderExecCanvas() {
-    var canvas = document.getElementById('execCanvas');
-    var wrap = canvas.parentElement;
-    var layout = layoutExecNodes(wrap ? wrap.clientWidth : 0);
-    var width = layout.width;
-    var layoutNodes = layout.nodes;
+  var EXEC_STATUS_MAP = {
+    success:  { cls: 'st-success',  text: '✓ 成功' },
+    failed:   { cls: 'st-failed',   text: '✗ 失败' },
+    timeout:  { cls: 'st-timeout',  text: '⏱ 超时' },
+    running:  { cls: 'st-running',  text: '● 运行中' },
+    waiting:  { cls: 'st-wait',     text: '◌ 等待中' }
+  };
 
-    var STATUS_MAP = {
-      success:  { cls: 'st-success',  text: '✓ 成功' },
-      failed:   { cls: 'st-failed',   text: '✗ 失败' },
-      timeout:  { cls: 'st-timeout',  text: '⏱ 超时' },
-      running:  { cls: 'st-running',  text: '● 运行中' },
-      waiting:  { cls: 'st-wait',     text: '◌ 等待中' }
-    };
-
-    WFCanvas.render(canvas, layoutNodes, currentWfEdges, {
-      width: width,
-      highlightId: currentWfHighlightId,
+  function execCanvasStatusOpts() {
+    return {
       nodeStatus: function (id, n) {
         if (n.kind === 'start') {
           return n.status === 'success' ? { cls: 'st-success', text: '已开始' } : { cls: 'st-wait', text: '未开始' };
@@ -1776,7 +1959,7 @@
         if (n.kind === 'end') {
           return n.status === 'success' ? { cls: 'st-success', text: '已到达' } : { cls: 'st-wait', text: '未到达' };
         }
-        return STATUS_MAP[n.status] || STATUS_MAP.waiting;
+        return EXEC_STATUS_MAP[n.status] || EXEC_STATUS_MAP.waiting;
       },
       nodeMeta: function (id, n) {
         return 'v' + (n.opVersion || '1');
@@ -1791,14 +1974,28 @@
         return (to.status === 'waiting');
       },
       onNodeClick: function (id, n) {
-        if (n.kind === 'start' || n.kind === 'end') return;
-        if (n.noRecord) return;   // 无执行记录：置灰且不可进入详情
-        var opDef = OP_BY_ID[n.opId];
+        var live = currentWfNodes[id] || n;
+        if (live.kind === 'start' || live.kind === 'end') return;
+        if (live.noRecord) return;   // 无执行记录：置灰且不可进入详情
+        var opDef = OP_BY_ID[live.opId];
         // G1：当前版本取该 OP 定义的当前版本（而非执行快照版本）
-        var opCurVer = opDef ? opDef.version : n.opVersion;
-        openOpDetail(opDef ? opDef.name : (n.label || id), n.opVersion, opCurVer, 'from-wf', n, currentWfRunId);
+        var opCurVer = opDef ? opDef.version : live.opVersion;
+        openOpDetail(opDef ? opDef.name : (live.label || id), live.opVersion, opCurVer, 'from-wf', live, currentWfRunId);
       }
-    });
+    };
+  }
+
+  function renderExecCanvas() {
+    var canvas = document.getElementById('execCanvas');
+    var wrap = canvas.parentElement;
+    var layout = layoutExecNodes(wrap ? wrap.clientWidth : 0);
+    var width = layout.width;
+    var layoutNodes = layout.nodes;
+
+    WFCanvas.render(canvas, layoutNodes, currentWfEdges, Object.assign({
+      width: width,
+      highlightId: currentWfHighlightId
+    }, execCanvasStatusOpts()));
     requestAnimationFrame(syncExecHScroll);
   }
 
@@ -2025,6 +2222,8 @@
   }
 
   /* ==================== 初始化 ==================== */
+  activeView = 'list';
+  setAutoRefreshUi(autoRefreshBtn ? autoRefreshBtn.classList.contains('on') : true);
   bindExecHScroll();
   renderExecCanvas();
   var execResizeTimer = null;
@@ -2033,9 +2232,11 @@
     clearTimeout(execResizeTimer);
     execResizeTimer = setTimeout(renderExecCanvas, 120);
   });
+  refreshRuns();
   initDeepLink();
-  // G6：自动刷新按钮默认 on，页面加载时须同步启动轮询（否则界面显示“开”却不轮询，首次点击反而切到“关”）
-  if (autoRefreshBtn.classList.contains('on')) startAutoRefresh();
+  syncRefreshControls(activeView);
+  // 深链由 openRunById/openWfDetail 自行切视图；进入 OP 后 showView 会停掉列表定时器
+  if (autoRefreshOn) startAutoRefresh();
   // M12：首页展示守护进程状态与版本（GET /api/system/status + /api/system/version）
   refreshDaemonStatus();
 </script>

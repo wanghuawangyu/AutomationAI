@@ -130,6 +130,9 @@ var WFCanvas = (function () {
     path.setAttribute('stroke-width', '2');
     path.setAttribute('fill', 'none');
     path.setAttribute('marker-end', marker);
+    path.setAttribute('data-from', edge.from);
+    path.setAttribute('data-to', edge.to);
+    path.setAttribute('data-condition', edge.condition || 'on_success');
     if (dashed) path.setAttribute('stroke-dasharray', '5 4');
 
     if (opts.editable && opts.onEdgeContextMenu) {
@@ -360,6 +363,54 @@ var WFCanvas = (function () {
     if (opts.editable) bindEditable(canvas, nodes, edges, opts);
   }
 
+  /* 运行态原地更新：只改状态变化节点的 class/文本/title 与相关边，不重建 DOM */
+  function updateStatuses(canvas, nodes, edges, opts, changedIds) {
+    if (!canvas || !nodes || !changedIds || !changedIds.length) return;
+    opts = opts || {};
+    var changed = {};
+    changedIds.forEach(function (id) { changed[id] = true; });
+    var stClasses = ['st-success', 'st-failed', 'st-timeout', 'st-running', 'st-wait'];
+
+    canvas.querySelectorAll('.dag-node[data-node]').forEach(function (el) {
+      var id = el.dataset.node;
+      if (!changed[id]) return;
+      var n = nodes[id];
+      if (!n) return;
+      var st = opts.nodeStatus ? opts.nodeStatus(id, n) : null;
+      stClasses.forEach(function (c) { el.classList.remove(c); });
+      if (st && st.cls) el.classList.add(st.cls);
+      el.classList.toggle('no-record', !!n.noRecord);
+      var stateEl = el.querySelector('.dn-state');
+      if (stateEl) stateEl.textContent = (st && st.text) ? st.text : '';
+      var title = opts.nodeTitle ? opts.nodeTitle(id, n) : null;
+      if (title != null) el.title = n.noRecord ? (String(title) + '（无执行记录）') : String(title);
+    });
+
+    var svg = canvas.querySelector('.dag-edges');
+    if (!svg) return;
+    var seq = svg.getAttribute('data-seq');
+    svg.querySelectorAll('path[data-from][data-to]').forEach(function (path) {
+      var toId = path.getAttribute('data-to');
+      if (!changed[toId]) return;
+      var to = nodes[toId];
+      if (!to) return;
+      var condition = path.getAttribute('data-condition') || 'on_success';
+      var edge = { from: path.getAttribute('data-from'), to: toId, condition: condition };
+      var color = EDGE_COLOR[condition] || '#16a34a';
+      var marker = 'url(#' + (EDGE_MARKER[condition] || 'wf-arr-g') + '-' + seq + ')';
+      var dashed = false;
+      if (opts.edgeDashed && opts.edgeDashed(edge, to)) {
+        color = '#c3c8d0';
+        marker = 'url(#wf-arr-gray-' + seq + ')';
+        dashed = true;
+      }
+      path.setAttribute('stroke', color);
+      path.setAttribute('marker-end', marker);
+      if (dashed) path.setAttribute('stroke-dasharray', '5 4');
+      else path.removeAttribute('stroke-dasharray');
+    });
+  }
+
   return {
     NODE_W: NODE_W,
     NODE_MAX_W: NODE_MAX_W,
@@ -369,6 +420,7 @@ var WFCanvas = (function () {
     EDGE_COLOR: EDGE_COLOR,
     EDGE_MARKER: EDGE_MARKER,
     normalizeEdges: normalizeEdges,
-    render: render
+    render: render,
+    updateStatuses: updateStatuses
   };
 })();
