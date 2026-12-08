@@ -33,6 +33,81 @@ pub struct ExecIds<'a> {
     pub retry: i64,
 }
 
+fn valid_component(s: &str) -> bool {
+    let n = s.chars().count();
+    if n == 0 || n > 128 || s == "." || s == ".." {
+        return false;
+    }
+    !s.chars().any(|c| {
+        c == '/'
+            || c == '\\'
+            || c == '\0'
+            || c == '*'
+            || c == '?'
+            || c == '"'
+            || c == '<'
+            || c == '>'
+            || c == '|'
+            || c == ':'
+    })
+}
+
+/// 路径组件校验（run_id / step_id）：拒绝路径分隔符、盘符/UNC 前缀、Windows 非法字符，
+/// 允许 Unicode、空格与普通点号。
+pub fn validate_exec_ids(ids: &ExecIds<'_>) -> Result<(), String> {
+    if !valid_component(ids.run_id) {
+        return Err("run_id 不是合法的路径组件".into());
+    }
+    if !valid_component(ids.step_id) {
+        return Err("step_id 不是合法的路径组件".into());
+    }
+    if ids.activation < 1 || ids.retry < 1 {
+        return Err("activation_seq/retry_seq 必须大于等于 1".into());
+    }
+    Ok(())
+}
+
+fn result_dir_in(root: &std::path::Path, ids: &ExecIds<'_>) -> Result<PathBuf, String> {
+    validate_exec_ids(ids)?;
+    let exec_id = format!("{}_{}_{}_{}", ids.run_id, ids.step_id, ids.activation, ids.retry);
+    Ok(root.join(format!(".ai_auto_result-{}", exec_id)))
+}
+
+/// 结果目录：`{run_dir}/.ai_auto_result-{run_id}_{step_id}_{activation}_{retry}`。
+/// 路径只能由已落库的四元组生成，不接受任意文件路径。
+pub fn result_dir(ids: &ExecIds<'_>) -> Result<PathBuf, String> {
+    result_dir_in(&run_dir(), ids)
+}
+
+pub(crate) async fn ensure_result_dir(path: &std::path::Path) -> Result<(), String> {
+    tokio::fs::create_dir_all(path)
+        .await
+        .map_err(|e| format!("创建结果目录失败 {}: {}", path.display(), e))
+}
+
+/// 删除本次执行对应的结果目录；非法四元组不做任何删除。
+pub fn cleanup_result_dir(ids: &ExecIds<'_>) {
+    cleanup_result_dir_at(&run_dir(), ids);
+}
+
+fn cleanup_result_dir_at(root: &std::path::Path, ids: &ExecIds<'_>) {
+    if let Ok(p) = result_dir_in(root, ids) {
+        let _ = std::fs::remove_dir_all(p);
+    }
+}
+
+/// 启动清理：删除上次进程遗留的所有 `.ai_auto_result-*` 临时结果目录。
+pub fn cleanup_stale_result_dirs(root: &std::path::Path) {
+    if let Ok(ents) = std::fs::read_dir(root) {
+        for e in ents.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with(".ai_auto_result-") {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+}
+
 pub struct ExecOutcome {
     pub status: &'static str,       // success | failed | timeout
     pub outputs: Value,
@@ -89,7 +164,6 @@ pub async fn execute(
     let ctype = client["type"].as_str().unwrap_or("bash");
     let content = op["content"].as_str().unwrap_or("");
     let prompt_mode = ctype == "prompt";
-    let mut stdin_data: Option<String> = None;
 
     let ws = normalize_workspace(workspace);
     let _ = tokio::fs::create_dir_all(&ws).await;
@@ -108,9 +182,24 @@ pub async fn execute(
 
     // 包装脚本目录（启动时已从二进制内嵌资源还原到 <exe 同级>/.automation/scripts）
     let scripts_dir = crate::scripts::ensure_scripts();
-    // 运行结果目录：.ai_auto_result-<executionId>/{stdout,stderr,rc,outputs.json}，运行后清理
-    let result_dir = run_dir().join(format!(".ai_auto_result-{}", exec_id));
-    let _ = tokio::fs::create_dir_all(&result_dir).await;
+    // 运行结果目录：.ai_auto_result-<executionId>/{stdout,stderr,rc,outputs.json}
+    // 目录由 engine/client_test 在写库后清理；execute 只负责生成与写入。
+    let result_dir = match result_dir(ids) {
+        Ok(p) => p,
+        Err(e) => return ExecOutcome {
+            status: "failed", outputs: json!(null), raw_output: String::new(),
+            error: Some(e), exit_code: None, timed_out: false,
+            duration_ms: now_ms() - started,
+        },
+    };
+    if let Err(e) = ensure_result_dir(&result_dir).await {
+        return ExecOutcome {
+            status: "failed", outputs: json!(null), raw_output: String::new(),
+            error: Some(e),
+            exit_code: None, timed_out: false,
+            duration_ms: now_ms() - started,
+        };
+    }
     let stdout_file = result_dir.join("stdout");
     let stderr_file = result_dir.join("stderr");
     let rc_file = result_dir.join("rc");
@@ -141,7 +230,7 @@ pub async fn execute(
     if !out_names.is_empty() {
         buf.push_str(&format!("OUTPUT_NAMES: {}\n", out_names.join(",")));
     }
-    stdin_data = Some(buf);
+    let stdin_data = Some(buf);
 
     // 构造命令：脚本类一律经包装脚本执行（固定 5 参数）；prompt 类由主线程直启外部 CLI
     let mut cmd = match ctype {
@@ -157,6 +246,7 @@ pub async fn execute(
                 .arg(&ws_abs).arg(&main_file).arg(&stdout_file).arg(&stderr_file).arg(&rc_file);
             // Windows 重定向 stdio 默认跟随 ANSI 代码页（GBK）→ 强制 UTF-8，中文输出/出参不乱码
             c.env("PYTHONIOENCODING", "utf-8");
+            c.env("PYTHONUNBUFFERED", "1");
             c
         }
         "powershell" => {
@@ -222,7 +312,6 @@ pub async fn execute(
         Ok(c) => c,
         Err(e) => {
             let _ = tokio::fs::remove_file(&main_file).await;
-            let _ = tokio::fs::remove_dir_all(&result_dir).await;
             return ExecOutcome {
                 status: "failed", outputs: json!(null), raw_output: String::new(),
                 error: Some(format!("spawn 失败: {}", e)), exit_code: None, timed_out: false,
@@ -279,7 +368,8 @@ pub async fn execute(
 
     let _ = tokio::fs::remove_file(&main_file).await;      // 运行后清理 main 文件
     if prompt_mode { let _ = tokio::fs::remove_file(&origin_file).await; }   // prompt 原始输入
-    let _ = tokio::fs::remove_dir_all(&result_dir).await;  // 运行后清理临时结果目录
+    // 结果目录保留：engine 在 finish_step 写终态后清理，client_test 使用完清理，
+    // 启动时清理异常退出残留。execute 不得提前删除。
     outcome
 }
 

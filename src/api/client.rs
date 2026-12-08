@@ -135,8 +135,10 @@ pub async fn client_test(State(app): State<std::sync::Arc<App>>, Path(id): Path<
     let op = json!({"opId":"test","name":"client-test","content":content,"timeoutSeconds":15});
     let ws = app.run_dir.join("tmp-client-test");
     let started = now_ms();
-    let out = crate::executor::execute(&client, &op, &json!({}), &ws, 15000,
-        &crate::executor::ExecIds { run_id: "client-test", step_id: "test", activation: 1, retry: 1 }).await;
+    let ids = crate::executor::ExecIds { run_id: "client-test", step_id: "test", activation: 1, retry: 1 };
+    let out = crate::executor::execute(&client, &op, &json!({}), &ws, 15000, &ids).await;
+    // Client 测试不再落库，使用完立即清理本次结果目录
+    crate::executor::cleanup_result_dir(&ids);
     ok(json!({
         "success": out.status == "success",
         "exitCode": out.exit_code,

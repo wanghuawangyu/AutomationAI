@@ -85,3 +85,49 @@ fn ut_004_flip_run_running_then_finalize_yields_cancelled() {
         .unwrap();
     assert_eq!(step, "cancelled");
 }
+
+fn output_db() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE job_runs(run_id TEXT PRIMARY KEY);
+         CREATE TABLE step_records(
+            record_id TEXT PRIMARY KEY, run_id TEXT, step_id TEXT,
+            activation_seq INTEGER, retry_seq INTEGER, status TEXT
+         );
+         INSERT INTO job_runs(run_id) VALUES('r1');
+         INSERT INTO step_records(record_id,run_id,step_id,activation_seq,retry_seq,status)
+            VALUES('s1','r1','n1',1,1,'success');
+         INSERT INTO step_records(record_id,run_id,step_id,activation_seq,retry_seq,status)
+            VALUES('s2','r1','n1',2,1,'running');
+         INSERT INTO step_records(record_id,run_id,step_id,activation_seq,retry_seq,status)
+            VALUES('s3','r1','n1',2,2,'waiting');",
+    ).unwrap();
+    conn
+}
+
+/// UT-REC-01：不传三元组取最新 (activation,retry) 记录，正常路径
+#[test]
+fn ut_rec_01_latest_record_without_triplet() {
+    let conn = output_db();
+    let v = step_record_for_output(&conn, "r1", "n1", None, None).unwrap();
+    assert_eq!(v["recordId"], "s3");
+    assert_eq!(v["activationSeq"], 2);
+    assert_eq!(v["retrySeq"], 2);
+}
+
+/// UT-REC-02：完整三元组精确命中，正常路径
+#[test]
+fn ut_rec_02_exact_triplet() {
+    let conn = output_db();
+    let v = step_record_for_output(&conn, "r1", "n1", Some(2), Some(1)).unwrap();
+    assert_eq!(v["recordId"], "s2");
+    assert!(step_record_for_output(&conn, "r1", "n1", Some(3), Some(1)).is_none());
+}
+
+/// run_exists 只判定 Run 是否存在，正常路径
+#[test]
+fn ut_rec_run_exists() {
+    let conn = output_db();
+    assert!(run_exists(&conn, "r1"));
+    assert!(!run_exists(&conn, "nope"));
+}

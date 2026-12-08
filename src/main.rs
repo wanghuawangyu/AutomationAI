@@ -4,6 +4,7 @@ mod assets;
 mod engine;
 mod executor;
 mod io;
+mod live_output;
 mod repo;
 mod scripts;
 mod settings;
@@ -169,14 +170,7 @@ async fn run_daemon(args: StartArgs) -> Result<(), Box<dyn std::error::Error>> {
     let scripts_dir = scripts::ensure_scripts();
     log::info!("scripts_dir={}", scripts_dir.display());
     // 启动清理：上一次进程遗留的 .ai_auto_result-<executionId>/ 临时结果目录
-    if let Ok(ents) = std::fs::read_dir(&run_dir) {
-        for e in ents.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with(".ai_auto_result-") {
-                let _ = std::fs::remove_dir_all(e.path());
-            }
-        }
-    }
+    executor::cleanup_stale_result_dirs(&run_dir);
     let app = Arc::new(App {
         db: pool,
         settings: Mutex::new(st),

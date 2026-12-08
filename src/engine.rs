@@ -136,10 +136,11 @@ async fn drive_op(app: Arc<App>, run_id: String) {
     let step_id = rec["stepId"].as_str().unwrap_or("op").to_string();
     let activation = rec["activationSeq"].as_i64().unwrap_or(1);
     let retry = rec["retrySeq"].as_i64().unwrap_or(1);
-    let out = executor::execute(&client, &op, &run["inputs"], &workspace, timeout_ms,
-        &executor::ExecIds { run_id: &run_id, step_id: &step_id, activation, retry }).await;
+    let ids = executor::ExecIds { run_id: &run_id, step_id: &step_id, activation, retry };
+    let out = executor::execute(&client, &op, &run["inputs"], &workspace, timeout_ms, &ids).await;
     db(&app, |c| repo::finish_step(c, &record_id, out.status, &out.outputs, &out.raw_output,
         out.exit_code, out.error.as_deref(), out.timed_out, now, out.duration_ms));
+    executor::cleanup_result_dir(&ids);
     match out.status {
         "timeout" => db(&app, |c| repo::finalize_run(c, &run_id, "timeout", Some("timeout"), Some(&run_id), op["name"].as_str())),
         "success" => db(&app, |c| repo::finalize_run(c, &run_id, "success", None, None, None)),
@@ -376,10 +377,10 @@ async fn run_node_once(app: Arc<App>, run_id: String, node: Value) -> (String, S
         let started = now_ms();
         db(&app, |c| repo::update_step_status(c, &record_id, "running", Some(started), None));
         let timeout_ms = op["timeoutSeconds"].as_i64().unwrap_or(60) * 1000;
+        let ids = executor::ExecIds { run_id: &run_id, step_id: &nid, activation, retry: retry_seq };
         // 未绑定/不存在 Client：该步直接失败，绝不静默回退为 bash 执行
         let out = match &client {
-            Some(c) => executor::execute(c, &op, &inputs, &workspace, timeout_ms,
-                &executor::ExecIds { run_id: &run_id, step_id: &nid, activation, retry: retry_seq }).await,
+            Some(c) => executor::execute(c, &op, &inputs, &workspace, timeout_ms, &ids).await,
             None => executor::ExecOutcome {
                 status: "failed", outputs: Value::Null, raw_output: String::new(),
                 error: Some("op 节点未绑定 Client 或 Client 不存在，无法执行".into()),
@@ -388,6 +389,8 @@ async fn run_node_once(app: Arc<App>, run_id: String, node: Value) -> (String, S
         };
         db(&app, |c| repo::finish_step(c, &record_id, out.status, &out.outputs, &out.raw_output,
             out.exit_code, out.error.as_deref(), out.timed_out, started, out.duration_ms));
+        // 先写库、后删目录：终态对前端可见后才清理临时结果目录。
+        executor::cleanup_result_dir(&ids);
 
         if out.status == "timeout" {
             // 超时是终止信号：不走边、不重试、不回跳；立即终止整个 Run

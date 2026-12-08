@@ -1,5 +1,5 @@
 // job_runs / step_records 表：运行实例与步骤记录的读写与状态推进
-use super::utils::{q_map, stx, txt};
+use super::utils::{q_map, stx};
 use crate::util::{now_ms, uuid32};
 use rusqlite::{params, Connection, Row};
 use serde_json::{json, Value};
@@ -53,6 +53,43 @@ pub fn run_json(conn: &Connection, row: &Row, with_steps: bool, with_result: boo
 }
 pub fn run_by_id(conn: &Connection, id: &str) -> Option<Value> {
     conn.query_row("SELECT * FROM job_runs WHERE run_id=?1", params![id], |r| Ok(run_json(conn, r, true, true))).ok()
+}
+
+/// 实时输出接口用：Run 是否存在（不加载 steps，避免每条轮询重读整棵 Run）。
+pub fn run_exists(conn: &Connection, run_id: &str) -> bool {
+    conn.query_row("SELECT 1 FROM job_runs WHERE run_id=?1 LIMIT 1", params![run_id], |_| Ok(())).is_ok()
+}
+
+/// 实时输出接口用：按 (run_id, step_id) + 可选 (activation, retry) 定位 StepRecord。
+/// 三元组缺省时取 (activation_seq, retry_seq) 最大记录；提供时精确匹配。
+pub fn step_record_for_output(
+    conn: &Connection,
+    run_id: &str,
+    step_id: &str,
+    activation: Option<i64>,
+    retry: Option<i64>,
+) -> Option<Value> {
+    let sql = if activation.is_some() && retry.is_some() {
+        "SELECT record_id,run_id,step_id,activation_seq,retry_seq,status FROM step_records
+         WHERE run_id=?1 AND step_id=?2 AND activation_seq=?3 AND retry_seq=?4 LIMIT 1"
+    } else {
+        "SELECT record_id,run_id,step_id,activation_seq,retry_seq,status FROM step_records
+         WHERE run_id=?1 AND step_id=?2 ORDER BY activation_seq DESC, retry_seq DESC LIMIT 1"
+    };
+    let map = |r: &Row| -> rusqlite::Result<Value> {
+        Ok(json!({
+            "recordId": r.get::<_, String>(0)?,
+            "runId": r.get::<_, String>(1)?,
+            "stepId": r.get::<_, String>(2)?,
+            "activationSeq": r.get::<_, i64>(3)?,
+            "retrySeq": r.get::<_, i64>(4)?,
+            "status": r.get::<_, String>(5)?,
+        }))
+    };
+    match (activation, retry) {
+        (Some(a), Some(b)) => conn.query_row(sql, params![run_id, step_id, a, b], map).ok(),
+        _ => conn.query_row(sql, params![run_id, step_id], map).ok(),
+    }
 }
 pub fn list_runs(conn: &Connection) -> Vec<Value> {
     let ids: Vec<String> = {

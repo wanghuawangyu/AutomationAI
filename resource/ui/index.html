@@ -139,6 +139,7 @@
 
   .pre-block{background:#f8f9fc;border:1px solid var(--border-soft);border-radius:8px;padding:12px 14px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;color:var(--text);white-space:pre-wrap;word-break:break-all;line-height:1.7;max-height:280px;overflow:auto}
   #opOutputBlock{max-height:420px}
+  #opOutputBlock .live-stderr{color:var(--failed)}
 
   /* ---------- Workflow 执行详情（画布只读） ---------- */
   .exec-dag{background:#fff;border:1px solid var(--border);border-radius:12px;overflow:hidden;min-height:420px;margin-bottom:14px;width:100%;max-width:100%;box-sizing:border-box}
@@ -540,6 +541,7 @@
   };
 
   function showView(name) {
+    if (name !== 'opDetail') stopOpLive();
     Object.keys(views).forEach(function (k) {
       views[k].classList.toggle('active', k === name);
     });
@@ -1041,6 +1043,8 @@
       var badge = h.status === 'success' ? '<span class="badge badge-success">✓ 成功</span>'
         : h.status === 'failed' ? '<span class="badge badge-failed">✗ 失败</span>'
         : h.status === 'timeout' ? '<span class="badge badge-timeout">⏱ 超时</span>'
+        : h.status === 'cancelled' ? '<span class="badge badge-timeout">■ 已取消</span>'
+        : h.status === 'waiting' ? '<span class="badge badge-running">● 等待中</span>'
         : '<span class="badge badge-running">● 运行中</span>';
       var d = (h.durationMs == null) ? '—' : (h.durationMs / 1000).toFixed(1) + 's';
       return {
@@ -1120,6 +1124,8 @@
   }
 
   function openOpDetail(name, execVer, curVer, from, nodeData, runId, select) {
+    stopOpLive();
+    opDetailSeq++;
     currentOpName = name;
     currentOpFrom = from || 'from-list';
     currentOpRunId = runId || null;
@@ -1145,8 +1151,12 @@
     if (unexecBar) unexecBar.style.display = opHistoryData.length ? 'none' : 'inline-flex';
     if (opHistoryData.length) {
       switchOpHistory(history.selectedIndex);
-    } else if (currentOpRunId && currentOpStepId) {
-      replaceOpDetailQuery(currentOpRunId, currentOpStepId, null, null);
+    } else {
+      var outEl = opOutputEl();
+      if (outEl) outEl.textContent = '未执行';
+      if (currentOpRunId && currentOpStepId) {
+        replaceOpDetailQuery(currentOpRunId, currentOpStepId, null, null);
+      }
     }
     showView('opDetail');
   }
@@ -1157,6 +1167,280 @@
   var currentOpFrom = 'from-list';
   var currentOpRunId = null;
   var currentOpStepId = null;
+  var opDetailSeq = 0;   // 详情代次：切换记录/重新打开详情后，旧异步刷新不得覆盖新页面
+
+  /* ---------- OP 实时输出（运行中轮询临时文件，终态回退数据库） ---------- */
+  var opLive = {
+    active: false, timer: null, controller: null, inFlight: false,
+    runId: null, stepId: null, activationSeq: null, retrySeq: null,
+    stdoutOffset: 0, stderrOffset: 0, lastStream: null, stderrSpan: null,
+    placeholder: false, record: null
+  };
+
+  function stopOpLive() {
+    opDetailSeq++;   // 任何停止/切页都让在途的终态刷新失效，避免离开详情后回写
+    if (opLive.timer) { clearTimeout(opLive.timer); opLive.timer = null; }
+    if (opLive.controller) { try { opLive.controller.abort(); } catch (e) {} opLive.controller = null; }
+    opLive.active = false;
+    opLive.inFlight = false;
+  }
+
+  function opOutputEl() { return document.getElementById('opOutputBlock'); }
+
+  function opOutputAtBottom() {
+    var el = opOutputEl();
+    if (!el) return true;
+    return (el.scrollHeight - el.scrollTop - el.clientHeight) <= 8;
+  }
+
+  function opOutputToBottom() {
+    var el = opOutputEl();
+    if (el) el.scrollTop = el.scrollHeight;
+  }
+
+  function ensureOutputNewline() {
+    var el = opOutputEl();
+    if (!el) return;
+    var t = el.textContent;
+    if (t && t.charAt(t.length - 1) !== '\n') el.appendChild(document.createTextNode('\n'));
+  }
+
+  function appendOpOutputText(text, stream, atBottom) {
+    if (!text) return;
+    var el = opOutputEl();
+    if (!el) return;
+    if (opLive.placeholder) { el.textContent = ''; opLive.placeholder = false; opLive.lastStream = null; }
+    if (stream === 'stderr') {
+      if (opLive.lastStream !== 'stderr') {
+        ensureOutputNewline();
+        opLive.stderrSpan = document.createElement('span');
+        opLive.stderrSpan.className = 'live-stderr';
+        opLive.stderrSpan.appendChild(document.createTextNode('[stderr] '));
+        el.appendChild(opLive.stderrSpan);
+      }
+      if (!opLive.stderrSpan) {
+        opLive.stderrSpan = document.createElement('span');
+        opLive.stderrSpan.className = 'live-stderr';
+        opLive.stderrSpan.appendChild(document.createTextNode('[stderr] '));
+        el.appendChild(opLive.stderrSpan);
+      }
+      opLive.stderrSpan.appendChild(document.createTextNode(text));
+      opLive.lastStream = 'stderr';
+    } else {
+      if (opLive.lastStream === 'stderr') { ensureOutputNewline(); opLive.stderrSpan = null; }
+      el.appendChild(document.createTextNode(text));
+      opLive.lastStream = 'stdout';
+    }
+    if (atBottom) opOutputToBottom();
+  }
+
+  function renderOpTerminalOutput(record, forceBottom) {
+    var el = opOutputEl();
+    if (!el) return;
+    var atBottom = forceBottom === true || opOutputAtBottom();
+    el.textContent = '';
+    opLive.lastStream = null;
+    opLive.stderrSpan = null;
+    opLive.placeholder = false;
+    var raw = record && record.output != null ? record.output : '';
+    var err = record && record.error != null ? record.error : '';
+    if (!raw && !err) {
+      el.textContent = '无输出';
+    } else {
+      appendOpOutputText(raw, 'stdout', false);
+      appendOpOutputText(err, 'stderr', false);
+    }
+    if (atBottom) opOutputToBottom();
+  }
+
+  function appendOpLiveNotice(msg, atBottom) {
+    var el = opOutputEl();
+    if (!el) return;
+    ensureOutputNewline();
+    var span = document.createElement('span');
+    span.className = 'live-stderr';
+    span.textContent = '[参数错误] ' + msg;
+    el.appendChild(span);
+    if (atBottom) opOutputToBottom();
+  }
+
+  function scheduleOpLive(delay) {
+    if (!opLive.active) return;
+    if (opLive.timer) clearTimeout(opLive.timer);
+    opLive.timer = setTimeout(doOpLivePoll, delay);
+  }
+
+  function startOpLive(record, forceBottom) {
+    stopOpLive();
+    var el = opOutputEl();
+    if (!el) return;
+    opLive.runId = currentOpRunId;
+    opLive.stepId = currentOpStepId;
+    opLive.activationSeq = record.activationSeq;
+    opLive.retrySeq = record.retrySeq;
+    opLive.stdoutOffset = 0;
+    opLive.stderrOffset = 0;
+    opLive.lastStream = null;
+    opLive.stderrSpan = null;
+    opLive.record = record;
+    opLive.active = true;
+    opLive.inFlight = false;
+    if (record.status === 'waiting' || record.status === 'running') {
+      el.textContent = record.status === 'waiting' ? '等待执行…' : '执行中，等待输出…';
+      opLive.placeholder = true;
+      if (forceBottom === true) opOutputToBottom();
+      scheduleOpLive(0);
+    } else {
+      opLive.active = false;
+      renderOpTerminalOutput(record, forceBottom);
+    }
+  }
+
+  function doOpLivePoll() {
+    if (!opLive.active || opLive.inFlight || !opLive.runId || !opLive.stepId) return;
+    var url = '/api/runs/' + encodeURIComponent(opLive.runId) +
+      '/steps/' + encodeURIComponent(opLive.stepId) + '/output?activationSeq=' +
+      encodeURIComponent(opLive.activationSeq) + '&retrySeq=' + encodeURIComponent(opLive.retrySeq) +
+      '&stdoutOffset=' + encodeURIComponent(opLive.stdoutOffset) +
+      '&stderrOffset=' + encodeURIComponent(opLive.stderrOffset);
+    var atBottom = opOutputAtBottom();
+    opLive.inFlight = true;
+    var ctrl = new AbortController();
+    opLive.controller = ctrl;
+    fetch(url, { signal: ctrl.signal }).then(function (resp) {
+      return resp.json().catch(function () { return null; }).then(function (data) {
+        return { status: resp.status, data: data };
+      });
+    }).then(function (r) {
+      if (!opLive.active || ctrl !== opLive.controller) return;
+      opLive.inFlight = false;
+      opLive.controller = null;
+      var data = r.data || {};
+      if (r.status === 200) {
+        var reset = data.reset === true;
+        var applyAtBottom = atBottom;
+        var resetTop = 0;
+        var el = null;
+        if (reset) {
+          el = opOutputEl();
+          applyAtBottom = opOutputAtBottom();
+          resetTop = el ? el.scrollTop : 0;
+          if (el) el.textContent = '';
+          opLive.lastStream = null;
+          opLive.stderrSpan = null;
+          opLive.placeholder = false;
+        }
+        appendOpOutputText(data.stdout || '', 'stdout', applyAtBottom);
+        appendOpOutputText(data.stderr || '', 'stderr', applyAtBottom);
+        if (reset && !applyAtBottom && el) el.scrollTop = resetTop;
+        opLive.stdoutOffset = Number(data.stdoutOffset) || 0;
+        opLive.stderrOffset = Number(data.stderrOffset) || 0;
+        scheduleOpLive(data.hasMore === true ? 0 : 1000);
+      } else if (r.status === 404) {
+        var code = data.error && data.error.code;
+        stopOpLive();
+        if (code === 'OUTPUT_NOT_FOUND') {
+          refreshOpAfterTerminal();
+        } else {
+          renderOpTerminalOutput({ output: '', error: code === 'STEP_NOT_FOUND' ? '未执行' : 'Run 不存在' }, true);
+        }
+      } else if (r.status === 400) {
+        stopOpLive();
+        appendOpLiveNotice('参数校验失败，已停止实时刷新', atBottom);
+      } else {
+        scheduleOpLive(1000);
+      }
+    }).catch(function (e) {
+      if (!opLive.active || ctrl !== opLive.controller) return;
+      opLive.inFlight = false;
+      opLive.controller = null;
+      if (e && e.name === 'AbortError') return;
+      scheduleOpLive(1000);
+    });
+  }
+
+  function refreshOpAfterTerminal() {
+    var runId = currentOpRunId;
+    var stepId = currentOpStepId;
+    var activation = opLive.activationSeq;
+    var retry = opLive.retrySeq;
+    var atBottom = opOutputAtBottom();
+    if (!runId || !stepId) return;
+    var token = ++opDetailSeq;
+    function stale() {
+      return token !== opDetailSeq || runId !== currentOpRunId || stepId !== currentOpStepId;
+    }
+    mockFetch('/api/runs/' + encodeURIComponent(runId)).then(function (run) {
+      if (stale()) return;
+      if (!run || run.error) {
+        renderOpTerminalOutput({ output: '', error: '无法刷新执行结果' }, true);
+        return;
+      }
+      var recs = stepRecordsOf(run, stepId);
+      var exact = null;
+      for (var i = 0; i < recs.length; i++) {
+        if (String(recs[i].activationSeq) === String(activation) && String(recs[i].retrySeq) === String(retry)) {
+          exact = recs[i];
+          break;
+        }
+      }
+      exact = exact || recs[0] || null;
+      if (!exact) {
+        renderOpTerminalOutput({ output: '', error: '执行记录不存在' }, true);
+        return;
+      }
+      var history = buildOpHistoryItems(run, exact, exact);
+      opHistoryData = history.items;
+      renderOpHistoryOptions(history.selectedIndex);
+      var h = opHistoryData[history.selectedIndex];
+      if (!h) return;
+      opLive.record = h;
+      document.getElementById('opInfoStatus').innerHTML = h.statusBadge;
+      document.getElementById('opInfoDuration').textContent = h.durationText;
+      document.getElementById('opInfoStartedAt').textContent = fmtDetailTime(h.startedAtMs);
+      document.getElementById('opInfoFinishedAt').textContent = fmtDetailTime(h.finishedAtMs);
+      var cliEl = document.getElementById('opInfoClient');
+      if (cliEl) cliEl.textContent = h.clientText || '—';
+      renderOpParamTables(h);
+      renderOpTerminalOutput(h, atBottom);
+      if (currentOpRunId && currentOpStepId) {
+        replaceOpDetailQuery(currentOpRunId, currentOpStepId, h.activationSeq, h.retrySeq);
+      }
+      if (currentOpFrom === 'from-wf') refreshWfNodesFromRun(run);
+    }).catch(function () {
+      if (stale()) return;
+      renderOpTerminalOutput({ output: '', error: '无法刷新执行结果' }, true);
+    });
+  }
+
+  /* 从 OP 详情返回 Workflow 详情时，画布节点状态需要反映最新 Run（不自动跳回） */
+  function refreshWfNodesFromRun(run) {
+    if (!run || !currentWfRunId) return;
+    Object.keys(currentWfNodes).forEach(function (id) {
+      var n = currentWfNodes[id];
+      if (!n || n.kind !== 'op') return;
+      var rec = lastRecordOf(run, id);
+      n.noRecord = !rec;
+      if (rec) {
+        n.status = rec.status;
+        n.durationMs = rec.durationMs;
+        n.exitCode = rec.exitCode;
+        n.error = rec.error;
+        n.inputs = rec.inputs;
+        n.outputs = rec.outputs;
+      } else {
+        n.status = 'waiting';
+      }
+    });
+    Object.keys(currentWfNodes).forEach(function (id) {
+      var n = currentWfNodes[id];
+      if (n && n.kind === 'start') n.status = 'success';
+      if (n && n.kind === 'end') n.status = run.status === 'success' ? 'success' : 'waiting';
+    });
+    renderExecCanvas();
+  }
+
+  window.addEventListener('beforeunload', stopOpLive);
 
   /* 详情内联动：把当前 Run/step/执行记录同步到地址栏，不新增历史、不重载页面 */
   function replaceOpDetailQuery(runId, stepId, activationSeq, retrySeq) {
@@ -1191,7 +1475,9 @@
 
   function switchOpHistory(idx) {
     var h = opHistoryData[idx];
-    if (!h) { resetOpDetailSlots(); return; }   // S1：无记录时不得残留上一条记录的值
+    if (!h) { stopOpLive(); resetOpDetailSlots(); return; }   // S1：无记录时不得残留上一条记录的值
+    stopOpLive();
+    opDetailSeq++;
     resetOpDetailSections();   // 每次切换执行记录均恢复折叠
     // N13：改按 id 定位（原按 .info-v 序号取第 3/4 项；新增「当前版本」常驻行后序号漂移，会把状态写进错误元素）
     document.getElementById('opInfoStatus').innerHTML = h.statusBadge;
@@ -1200,18 +1486,13 @@
     document.getElementById('opInfoFinishedAt').textContent = fmtDetailTime(h.finishedAtMs);
     var cliEl = document.getElementById('opInfoClient');
     if (cliEl) cliEl.textContent = h.clientText || '—';
-    var outputBlocks = document.querySelectorAll('#view-op-detail .pre-block');
-    if (h.status === 'failed' || h.status === 'timeout') {
-      outputBlocks[1].textContent = h.error;
-    } else {
-      outputBlocks[1].textContent = h.output;
-    }
     // M15：切换执行记录时同步更新入参 / 出参（proposal-01 §12.5：入参、出参、输出一一对应）
     renderOpParamTables(h);
     // 当前展示记录同步到 URL；刷新后仍定位到该节点与第 N 次执行
     if (currentOpRunId && currentOpStepId) {
       replaceOpDetailQuery(currentOpRunId, currentOpStepId, h.activationSeq, h.retrySeq);
     }
+    startOpLive(h, true);
   }
 
   /* 执行详情入参 / 出参表格：OP 与 Workflow 共用同一套单元格样式 */

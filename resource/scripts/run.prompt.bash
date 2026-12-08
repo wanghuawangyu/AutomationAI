@@ -7,6 +7,9 @@
 #       把 CLI 的 stdout/stderr 重定向到 stdout_file/stderr_file → 写 rc_file。
 #       ★ 脚本只负责执行命令，不做任何出参解析；出参由 Executor 主函数在脚本退出后统一解析。
 workspace="$1"; main_file="$2"; stdout_file="$3"; stderr_file="$4"; rc_file="$5"
+# 执行开始即 truncate；CLI 继承 fd 后持续写入，包装层不缓存
+: > "$stdout_file"
+: > "$stderr_file"
 cd "$workspace" || { echo 2 > "$rc_file"; exit 2; }
 
 prompt="$(cat "$main_file")"

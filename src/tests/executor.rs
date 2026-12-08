@@ -337,3 +337,515 @@ fn ut_024_declared_outputs_fallback_null_stdout_parse_is_empty() {
     assert_eq!(raw, "raw");
     std::fs::remove_file(&f).ok();
 }
+
+// ---------- result_dir：路径公式与安全 ----------
+
+fn ids<'a>(run: &'a str, step: &'a str, a: i64, r: i64) -> ExecIds<'a> {
+    ExecIds { run_id: run, step_id: step, activation: a, retry: r }
+}
+
+/// 正常 ID：直接子目录 + 固定命名，正常路径
+#[test]
+fn ut_025_result_dir_formula() {
+    let root = PathBuf::from(r"C:\run");
+    let p = result_dir_in(&root, &ids("run1", "node_001", 2, 1)).unwrap();
+    assert_eq!(p, root.join(".ai_auto_result-run1_node_001_2_1"));
+    assert_eq!(p.parent(), Some(root.as_path()), "必须是 run_dir 直接子目录");
+}
+
+/// client-test 使用同一公式，正常路径
+#[test]
+fn ut_026_result_dir_client_test_formula() {
+    let root = PathBuf::from(r"C:\run");
+    let p = result_dir_in(&root, &ids("client-test", "test", 1, 1)).unwrap();
+    assert_eq!(p, root.join(".ai_auto_result-client-test_test_1_1"));
+}
+
+/// 路径穿越/分隔符/盘符/非法字符全部拒绝，异常
+#[test]
+fn ut_027_result_dir_rejects_unsafe_components() {
+    let root = PathBuf::from(r"C:\run");
+    for (r, s) in [
+        ("..", "step"),
+        ("run", ".."),
+        ("a/b", "step"),
+        ("run", r"a\b"),
+        ("C:", "step"),
+        ("run", "a:b"),
+        ("run", "a*b"),
+        ("run", "a?b"),
+        ("run", "a<b"),
+        ("run", "a>b"),
+        ("run", "a|b"),
+        ("run", "a\"b"),
+    ] {
+        assert!(result_dir_in(&root, &ids(r, s, 1, 1)).is_err(), "{r}/{s} 应被拒绝");
+    }
+    assert!(result_dir_in(&root, &ids("run", "step", 0, 1)).is_err());
+    assert!(result_dir_in(&root, &ids("run", "step", 1, 0)).is_err());
+    assert!(result_dir_in(&root, &ids(&"x".repeat(129), "step", 1, 1)).is_err());
+}
+
+/// Unicode 与空格合法，且仍为直接子目录，边界
+#[test]
+fn ut_028_result_dir_allows_unicode_and_space() {
+    let root = PathBuf::from(r"C:\run");
+    let p = result_dir_in(&root, &ids("运行 1", "节点 A", 1, 1)).unwrap();
+    assert_eq!(p.parent(), Some(root.as_path()));
+    assert!(p.file_name().unwrap().to_string_lossy().contains("节点 A"));
+}
+
+/// cleanup 只删除生成目录，不影响同根其他文件，正常路径
+#[test]
+fn ut_029_cleanup_result_dir_removes_only_target() {
+    let root = std::env::temp_dir().join(format!("ai-exec-clean-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let keep = root.join("keep.txt");
+    std::fs::write(&keep, b"keep").unwrap();
+    let ids_v = ids("r", "s", 1, 1);
+    let dir = result_dir_in(&root, &ids_v).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("stdout"), b"x").unwrap();
+    cleanup_result_dir_at(&root, &ids_v);
+    assert!(!dir.exists());
+    assert!(keep.exists());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test]
+async fn ut_030_ensure_result_dir_reports_path_conflict() {
+    let root = std::env::temp_dir().join(format!("ai-exec-dirconf-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let blocked = root.join("blocked");
+    std::fs::write(&blocked, b"file").unwrap();
+    let err = ensure_result_dir(&blocked).await.unwrap_err();
+    assert!(err.contains("创建结果目录失败"), "err={err}");
+    assert!(err.contains("blocked"), "err={err}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+// ---------- M4 包装脚本：T4.5 WR-* ----------
+// 真实启动 resource/scripts/run.*，验证“边执行边落盘”、协议隔离、并发读与截断。
+
+#[cfg(windows)]
+mod wrapper_live {
+    use super::*;
+    use std::io::Read;
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    fn scripts_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resource").join("scripts")
+    }
+    fn script(name: &str) -> PathBuf { scripts_dir().join(name) }
+    fn case_dir(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("ai-wrap-{}-{}-{}", tag, std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+    fn child_env(cmd: &mut Command) {
+        cmd.env_remove("PYTHONHOME").env_remove("PYTHONPATH")
+            .env_remove("W_AI_AUTO_OP_INPUT_COUNT").env_remove("W_AI_AUTO_OP_OUTPUT_COUNT")
+            .env_remove("W_AI_AUTO_OP_INPUT_MODE").env_remove("W_AI_AUTO_OP_ARGS_TEMPLATE")
+            .env_remove("W_AI_AUTO_OP_COMMAND").env("W_AI_AUTO_EXECUTION_ID", "wr-test");
+    }
+    fn ps(script_name: &str, args: &[&std::ffi::OsStr], dir: &Path) -> Child {
+        let s = script(script_name);
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&s).args(args)
+            .current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        child_env(&mut cmd);
+        cmd.spawn().unwrap()
+    }
+    fn bash(script_name: &str, args: &[&std::ffi::OsStr], dir: &Path) -> Child {
+        let s = script(script_name).to_string_lossy().replace('\\', "/");
+        let mut cmd = Command::new("bash");
+        cmd.arg(s).args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        child_env(&mut cmd);
+        cmd.spawn().unwrap()
+    }
+    fn py(script_name: &str, args: &[&std::ffi::OsStr], dir: &Path) -> Child {
+        let s = script(script_name);
+        let exe = if Path::new(r"C:\develop\Python312\python.exe").exists() { PathBuf::from(r"C:\develop\Python312\python.exe") } else { PathBuf::from("python") };
+        let mut cmd = Command::new(exe);
+        cmd.arg(s).args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        child_env(&mut cmd);
+        cmd.spawn().unwrap()
+    }
+    fn read(path: &Path) -> String { std::fs::read_to_string(path).unwrap_or_default() }
+    fn wait_contains(path: &Path, needle: &str, timeout: Duration) -> bool {
+        let end = Instant::now() + timeout;
+        while Instant::now() < end {
+            if read(path).contains(needle) { return true; }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        false
+    }
+    fn finish(mut c: Child) -> i32 { c.wait().unwrap().code().unwrap_or(-1) }
+    fn write(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, body).unwrap();
+        p
+    }
+    fn write_bom(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let p = dir.join(name);
+        let mut b = vec![0xEF, 0xBB, 0xBF];
+        b.extend_from_slice(body.as_bytes());
+        std::fs::write(&p, b).unwrap();
+        p
+    }
+    fn outputs(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        (dir.join("stdout"), dir.join("stderr"), dir.join("rc"))
+    }
+    fn arg<'a>(p: &'a Path) -> &'a std::ffi::OsStr { p.as_os_str() }
+
+    #[test]
+    fn wr_py_01_basic_streams_and_rc() {
+        let d = case_dir("py01");
+        let main = write(&d, "main.py", "import time,sys\nprint('out-1')\nprint('err-1', file=sys.stderr)\ntime.sleep(0.2)\nprint('out-2')\n");
+        let (o, e, r) = outputs(&d);
+        let c = py("run.py", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert_eq!(finish(c), 0);
+        assert!(read(&o).contains("out-1") && read(&o).contains("out-2"));
+        assert!(read(&e).contains("err-1"));
+        assert!(read(&r).trim().is_empty() || read(&r).trim() == "0");
+    }
+
+    #[test]
+    fn wr_py_02_subprocess_streams_while_running() {
+        let d = case_dir("py02sub");
+        let main = write(
+            &d,
+            "main.py",
+            "import subprocess,sys\ncode=\"import time,sys;print('child-first',flush=True);time.sleep(2.5);print('child-second')\"\nr=subprocess.run([sys.executable,'-c',code])\nsys.exit(r.returncode)\n",
+        );
+        let (o, e, r) = outputs(&d);
+        let mut c = py("run.py", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert!(wait_contains(&o, "child-first", Duration::from_millis(3000)), "子进程首行必须在退出前落盘");
+        assert!(c.try_wait().unwrap().is_none(), "子进程首行落盘时父进程仍应运行");
+        let _ = finish(c);
+        assert!(read(&o).contains("child-second"), "stdout={:?}", read(&o));
+        assert_eq!(read(&r).trim(), "0");
+    }
+
+    #[test]
+    fn wr_py_03_protocol_does_not_pollute_stdout() {
+        let d = case_dir("py02");
+        let main = write(&d, "main.py", "print('body-only')\nanswer='42'\n");
+        let (o, e, r) = outputs(&d);
+        let c = py("run.py", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert_eq!(finish(c), 0);
+        assert!(read(&o).contains("body-only"));
+        assert!(!read(&o).contains("OUTPUT_ARGS"), "协议不得进入 stdout 文件");
+    }
+
+    #[test]
+    fn wr_py_03_incremental_while_running() {
+        let d = case_dir("py03");
+        let main = write(&d, "main.py", "import time\nprint('first', flush=True)\ntime.sleep(4.0)\nprint('second')\n");
+        let (o, e, r) = outputs(&d);
+        let mut c = py("run.py", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert!(wait_contains(&o, "first", Duration::from_millis(3000)), "首行必须在进程退出前落盘");
+        assert!(c.try_wait().unwrap().is_none(), "首行落盘时进程仍应运行");
+        let _ = finish(c);
+        assert!(read(&o).contains("second"));
+    }
+
+    #[test]
+    fn wr_py_04_function_reads_toplevel_variable() {
+        let d = case_dir("py04");
+        let main = write(
+            &d,
+            "main.py",
+            "x = 'global-value'\n\ndef show():\n    print('fn=' + x, flush=True)\n\nshow()\nanswer = x\n",
+        );
+        let (o, e, r) = outputs(&d);
+        let c = py("run.py", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert_eq!(finish(c), 0, "stderr={}", read(&e));
+        assert!(read(&o).contains("fn=global-value"), "stdout={:?}", read(&o));
+        assert_eq!(read(&e).trim(), "", "stderr={:?}", read(&e));
+        assert_eq!(read(&r).trim(), "0");
+    }
+
+    #[test]
+    fn wr_bash_01_basic_and_incremental() {
+        let d = case_dir("bash01");
+        let main = write(&d, "main.sh", "echo out-1\necho err-1 >&2\nsleep 4.0\necho out-2\n");
+        let (o, e, r) = outputs(&d);
+        let mut c = bash("run.bash", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert!(wait_contains(&o, "out-1", Duration::from_millis(3000)));
+        assert!(c.try_wait().unwrap().is_none());
+        let _ = finish(c);
+        assert!(read(&o).contains("out-2"));
+        assert!(read(&e).contains("err-1"));
+        assert_eq!(read(&r).trim(), "0");
+    }
+
+    #[test]
+    fn wr_ps_01_basic_streams_and_rc() {
+        let d = case_dir("ps01");
+        let main = write(&d, "main.ps1", "1..5 | ForEach-Object { Write-Output \"out-$_\"; if ($_ -eq 1) { [Console]::Error.WriteLine('err-1') }; Start-Sleep -Milliseconds 300 }\n");
+        let (o, e, r) = outputs(&d);
+        let mut c = ps("run.ps1", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert!(wait_contains(&o, "out-3", Duration::from_millis(5000)), "5s 内至少 3 行可读");
+        assert!(c.try_wait().unwrap().is_none(), "读到第 3 行时任务仍应运行");
+        assert_eq!(finish(c), 0);
+        assert!(read(&o).contains("out-1") && read(&o).contains("out-5"));
+        assert!(read(&e).contains("err-1"));
+        assert_eq!(read(&r).trim(), "0");
+        assert!(script("run.ps1").exists(), "包装脚本自身不得被误删");
+    }
+
+    #[test]
+    fn wr_ps_02_incremental_while_running() {
+        let d = case_dir("ps02");
+        let main = write(&d, "main.ps1", "Write-Output 'first'\nStart-Sleep -Milliseconds 4000\nWrite-Output 'second'\n");
+        let (o, e, r) = outputs(&d);
+        let mut c = ps("run.ps1", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert!(wait_contains(&o, "first", Duration::from_millis(3000)), "PS 首行必须实时落盘");
+        assert!(c.try_wait().unwrap().is_none());
+        let _ = finish(c);
+        assert!(read(&o).contains("second"));
+    }
+
+    #[test]
+    fn wr_ps_03_utf8_chinese_roundtrip() {
+        let d = case_dir("ps03");
+        let main = write_bom(&d, "main.ps1", "Write-Output '中文输出'\n[Console]::Error.WriteLine('中文错误')\n");
+        let (o, e, r) = outputs(&d);
+        let c = ps("run.ps1", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert_eq!(finish(c), 0);
+        assert!(read(&o).contains("中文输出"), "stdout={:?}", read(&o));
+        assert!(read(&e).contains("中文错误"));
+    }
+
+    #[test]
+    fn wr_ps_04_missing_workspace_fails_fast() {
+        let d = case_dir("ps04");
+        let main = write(&d, "main.ps1", "Write-Output 'never'\n");
+        let (o, e, r) = outputs(&d);
+        let missing = d.join("missing-ws");
+        let c = ps("run.ps1", &[arg(&missing), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert_eq!(finish(c), 2);
+        assert_eq!(read(&r).trim(), "2");
+        assert!(read(&e).contains("workspace not found"), "stderr={:?}", read(&e));
+        assert!(!read(&o).contains("never"));
+    }
+
+    #[test]
+    fn wr_prompt_04_missing_workspace_fails_fast() {
+        let d = case_dir("prompt04");
+        let main = write(&d, "prompt.txt", "p");
+        let (o, e, r) = outputs(&d);
+        let missing = d.join("missing-ws");
+        let c = ps("run.prompt.ps1", &[arg(&missing), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert_eq!(finish(c), 2);
+        assert_eq!(read(&r).trim(), "2");
+        assert!(read(&e).contains("workspace not found"), "stderr={:?}", read(&e));
+    }
+
+    #[test]
+    fn wr_prompt_01_arg_mode() {
+        let d = case_dir("prompt01");
+        let cli = write(&d, "cli.ps1", "param([string]$p)\nWrite-Output (\"got=\" + $p)\n");
+        let main = write(&d, "prompt.txt", "hello prompt");
+        let (o, e, r) = outputs(&d);
+        let s = script("run.prompt.ps1");
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&s)
+            .args([arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)]);
+        child_env(&mut cmd);
+        cmd.env("W_AI_AUTO_OP_INPUT_MODE", "arg")
+            .env("W_AI_AUTO_OP_COMMAND", "powershell")
+            .env("W_AI_AUTO_OP_ARGS_TEMPLATE", format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\" \"{{{{prompt}}}}\"", cli.display()));
+        let c = cmd.spawn().unwrap();
+        assert_eq!(finish(c), 0);
+        assert!(read(&o).contains("got=hello prompt"), "stdout={:?}", read(&o));
+    }
+
+    #[test]
+    fn wr_prompt_02_stdin_large_prompt_no_deadlock() {
+        let d = case_dir("prompt02");
+        let cli = write(&d, "cli.ps1", "$s=[Console]::In.ReadToEnd()\nWrite-Output (\"len=\" + $s.Length)\n");
+        let big = "x".repeat(200_000);
+        let main = write(&d, "prompt.txt", &big);
+        let (o, e, r) = outputs(&d);
+        let s = script("run.prompt.ps1");
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&s)
+            .args([arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)]);
+        child_env(&mut cmd);
+        cmd.env("W_AI_AUTO_OP_INPUT_MODE", "stdin")
+            .env("W_AI_AUTO_OP_COMMAND", "powershell")
+            .env("W_AI_AUTO_OP_ARGS_TEMPLATE", format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", cli.display()));
+        let c = cmd.spawn().unwrap();
+        assert_eq!(finish(c), 0);
+        assert!(read(&o).contains("len=200000") || read(&o).contains("len=200001"), "stdout={:?}", read(&o));
+    }
+
+    #[test]
+    fn wr_prompt_03_incremental_while_running() {
+        let d = case_dir("prompt03");
+        let cli = write(&d, "cli.ps1", "param([string]$p)\nWrite-Output 'first'\nStart-Sleep -Milliseconds 4000\nWrite-Output 'second'\n");
+        let main = write(&d, "prompt.txt", "p");
+        let (o, e, r) = outputs(&d);
+        let s = script("run.prompt.ps1");
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&s)
+            .args([arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)]);
+        child_env(&mut cmd);
+        cmd.env("W_AI_AUTO_OP_INPUT_MODE", "arg")
+            .env("W_AI_AUTO_OP_COMMAND", "powershell")
+            .env("W_AI_AUTO_OP_ARGS_TEMPLATE", format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\" \"{{{{prompt}}}}\"", cli.display()));
+        let mut c = cmd.spawn().unwrap();
+        assert!(wait_contains(&o, "first", Duration::from_millis(5000)), "prompt ps 首行必须实时落盘");
+        assert!(c.try_wait().unwrap().is_none());
+        let _ = finish(c);
+        assert!(read(&o).contains("second"));
+    }
+
+    #[test]
+    fn wr_prompt_03_bash_incremental_while_running() {
+        let d = case_dir("prompt03b");
+        let cli = write(&d, "cli.sh", "echo 'first'\necho 'err-first' >&2\nsleep 4.0\necho 'second'\n");
+        let main = write(&d, "prompt.txt", "hello prompt");
+        let (o, e, r) = outputs(&d);
+        let s = script("run.prompt.bash").to_string_lossy().replace('\\', "/");
+        let cli_s = cli.to_string_lossy().replace('\\', "/");
+        let mut cmd = Command::new("bash");
+        cmd.arg(s).args([arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)]);
+        child_env(&mut cmd);
+        cmd.env("W_AI_AUTO_OP_INPUT_MODE", "arg")
+            .env("W_AI_AUTO_OP_COMMAND", "bash")
+            .env("W_AI_AUTO_OP_ARGS_TEMPLATE", format!("\"{}\" \"{{{{prompt}}}}\"", cli_s));
+        let mut c = cmd.spawn().unwrap();
+        assert!(wait_contains(&o, "first", Duration::from_millis(3000)), "prompt bash 首行必须实时落盘");
+        assert!(wait_contains(&e, "err-first", Duration::from_millis(1000)));
+        assert!(c.try_wait().unwrap().is_none());
+        let _ = finish(c);
+        assert!(read(&o).contains("second"), "stdout={:?}", read(&o));
+        assert_eq!(read(&r).trim(), "0");
+    }
+
+    #[test]
+    fn wr_concurrent_01_read_while_python_writes() {
+        let d = case_dir("conc01");
+        let main = write(&d, "main.py", "import time,sys\nfor i in range(20):\n print('row-%d' % i, flush=True)\n time.sleep(0.08)\n");
+        let (o, e, r) = outputs(&d);
+        let c = py("run.py", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        let mut ok = 0;
+        for _ in 0..40 {
+            if let Ok(mut f) = std::fs::File::open(&o) {
+                let mut s = String::new();
+                f.read_to_string(&mut s).unwrap();
+                ok += 1;
+            }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let _ = finish(c);
+        assert!(ok >= 8, "写入期间应可并发读，成功 {ok} 次");
+        assert!(read(&o).contains("row-19"));
+    }
+
+    #[test]
+    fn wr_concurrent_02_read_while_ps_writes() {
+        let d = case_dir("conc02");
+        let main = write_bom(&d, "main.ps1", "1..20 | ForEach-Object { Write-Output \"row-$_\" ; Start-Sleep -Milliseconds 80 }\n");
+        let (o, e, r) = outputs(&d);
+        let c = ps("run.ps1", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        let mut ok = 0;
+        for _ in 0..40 {
+            if let Ok(mut f) = std::fs::File::open(&o) { let mut s = String::new(); f.read_to_string(&mut s).unwrap(); ok += 1; }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let _ = finish(c);
+        assert!(ok >= 8, "PS 写入期间应可并发读，成功 {ok} 次");
+        assert!(read(&o).contains("row-20"));
+    }
+
+    #[test]
+    fn wr_concurrent_03_read_while_prompt_ps_writes() {
+        let d = case_dir("conc03");
+        let cli = write_bom(&d, "cli.ps1", "param([string]$p)\n1..20 | ForEach-Object { Write-Output \"prow-$_\"; Start-Sleep -Milliseconds 80 }\n");
+        let main = write(&d, "prompt.txt", "p");
+        let (o, e, r) = outputs(&d);
+        let s = script("run.prompt.ps1");
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&s)
+            .args([arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)]);
+        child_env(&mut cmd);
+        cmd.env("W_AI_AUTO_OP_INPUT_MODE", "arg")
+            .env("W_AI_AUTO_OP_COMMAND", "powershell")
+            .env("W_AI_AUTO_OP_ARGS_TEMPLATE", format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\" \"{{{{prompt}}}}\"", cli.display()));
+        let c = cmd.spawn().unwrap();
+        let mut ok = 0;
+        for _ in 0..40 {
+            if let Ok(mut f) = std::fs::File::open(&o) { let mut s = String::new(); f.read_to_string(&mut s).unwrap(); ok += 1; }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let _ = finish(c);
+        assert!(ok >= 8, "prompt PS 写入期间应可并发读，成功 {ok} 次");
+        assert!(read(&o).contains("prow-20"));
+    }
+
+    #[test]
+    fn wr_concurrent_04_read_while_bash_writes() {
+        let d = case_dir("conc04");
+        let main = write(&d, "main.sh", "for i in $(seq 1 20); do echo \"brow-$i\"; sleep 0.08; done\n");
+        let (o, e, r) = outputs(&d);
+        let c = bash("run.bash", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        let mut ok = 0;
+        for _ in 0..40 {
+            if let Ok(mut f) = std::fs::File::open(&o) { let mut s = String::new(); f.read_to_string(&mut s).unwrap(); ok += 1; }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let _ = finish(c);
+        assert!(ok >= 8, "bash 写入期间应可并发读，成功 {ok} 次");
+        assert!(read(&o).contains("brow-20"));
+    }
+
+    #[test]
+    fn wr_env_01_protocol_and_inner_cleaned() {
+        let d = case_dir("env01");
+        let main = write(&d, "main.ps1", "Write-Output $env:W_AI_AUTO_EXECUTION_ID\n");
+        let (o, e, r) = outputs(&d);
+        let c = ps("run.ps1", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert_eq!(finish(c), 0);
+        assert!(read(&o).contains("wr-test"), "用户脚本应能读取执行上下文环境变量");
+        assert!(!d.join("protocol-wr-test.txt").exists());
+        assert!(!d.join("inner-wr-test.ps1").exists());
+    }
+
+    #[test]
+    fn wr_env_02_python_env_inherited() {
+        let d = case_dir("env02");
+        let main = write(
+            &d,
+            "main.py",
+            "import os\nprint((os.environ.get('PYTHONUNBUFFERED') or '') + '|' + (os.environ.get('PYTHONIOENCODING') or ''))\n",
+        );
+        let (o, e, r) = outputs(&d);
+        let exe = if Path::new(r"C:\develop\Python312\python.exe").exists() { PathBuf::from(r"C:\develop\Python312\python.exe") } else { PathBuf::from("python") };
+        let mut cmd = Command::new(exe);
+        cmd.arg(script("run.py")).args([arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)])
+            .current_dir(&d).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        child_env(&mut cmd);
+        cmd.env("PYTHONUNBUFFERED", "1").env("PYTHONIOENCODING", "utf-8");
+        assert_eq!(finish(cmd.spawn().unwrap()), 0, "stderr={}", read(&e));
+        assert_eq!(read(&o).trim(), "1|utf-8");
+    }
+
+    #[test]
+    fn wr_trunc_01_existing_output_is_truncated_at_start() {
+        let d = case_dir("trunc01");
+        let main = write(&d, "main.py", "print('fresh')\n");
+        let (o, e, r) = outputs(&d);
+        std::fs::write(&o, "y".repeat(100_000)).unwrap();
+        std::fs::write(&e, "z".repeat(100_000)).unwrap();
+        let c = py("run.py", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert_eq!(finish(c), 0);
+        assert_eq!(read(&o).trim(), "fresh", "旧内容必须在启动时截断");
+        assert!(read(&e).is_empty());
+    }
+}

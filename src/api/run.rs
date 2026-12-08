@@ -1,10 +1,13 @@
 use super::utils::*;
 use super::Resp;
 use crate::engine;
+use crate::executor;
 use crate::io;
+use crate::live_output;
 use crate::repo;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -78,6 +81,150 @@ pub async fn run_step_records(State(app): State<std::sync::Arc<App>>, Path((id, 
 /// 无 cancel 检查点，瞬时终态不得与之竞争）。
 fn terminate_via_terminating(target_kind: &str, has_running_step: bool) -> bool {
     has_running_step || target_kind == "workflow"
+}
+
+#[derive(Debug, PartialEq)]
+struct OutputQuery {
+    activation: Option<i64>,
+    retry: Option<i64>,
+    stdout_offset: u64,
+    stderr_offset: u64,
+}
+
+struct StreamParts {
+    text: String,
+    next: u64,
+    more: bool,
+}
+
+impl From<live_output::StreamChunk> for StreamParts {
+    fn from(c: live_output::StreamChunk) -> Self {
+        Self { text: c.text, next: c.next_offset, more: c.has_more }
+    }
+}
+
+fn parse_output_query(q: &HashMap<String, String>) -> Result<OutputQuery, String> {
+    let parse_seq = |name: &str| -> Result<Option<i64>, String> {
+        match q.get(name) {
+            None => Ok(None),
+            Some(s) if s.trim().is_empty() => Ok(None),
+            Some(s) => s.parse::<i64>().ok().filter(|v| *v >= 1)
+                .map(Some).ok_or_else(|| format!("{} 必须为大于等于 1 的整数", name)),
+        }
+    };
+    let activation = parse_seq("activationSeq")?;
+    let retry = parse_seq("retrySeq")?;
+    if activation.is_some() != retry.is_some() {
+        return Err("activationSeq 与 retrySeq 必须同时提供".into());
+    }
+    let parse_offset = |name: &str| -> Result<u64, String> {
+        match q.get(name) {
+            None => Ok(0),
+            Some(s) if s.trim().is_empty() => Ok(0),
+            Some(s) => s.parse::<u64>().map_err(|_| format!("{} 必须为非负整数", name)),
+        }
+    };
+    Ok(OutputQuery {
+        activation,
+        retry,
+        stdout_offset: parse_offset("stdoutOffset")?,
+        stderr_offset: parse_offset("stderrOffset")?,
+    })
+}
+
+fn output_response(status: StatusCode, body: Value) -> Response {
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+
+fn output_err(status: StatusCode, code: &str, msg: impl Into<String>) -> Response {
+    output_response(status, json!({"error": {"code": code, "message": msg.into()}}))
+}
+
+/// GET /api/runs/{run_id}/steps/{step_id}/output
+/// 运行中读取临时结果目录；状态终态一律 404 OUTPUT_NOT_FOUND，由前端回退数据库。
+pub async fn run_step_output(
+    State(app): State<std::sync::Arc<App>>,
+    Path((run_id, step_id)): Path<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let params = match parse_output_query(&q) {
+        Ok(v) => v,
+        Err(e) => return output_err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
+    if let Err(e) = executor::validate_exec_ids(&executor::ExecIds {
+        run_id: &run_id, step_id: &step_id, activation: 1, retry: 1,
+    }) {
+        return output_err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e);
+    }
+
+    if !db(&app, |c| repo::run_exists(c, &run_id)) {
+        return output_err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在");
+    }
+    let rec = match db(&app, |c| repo::step_record_for_output(
+        c, &run_id, &step_id, params.activation, params.retry,
+    )) {
+        Some(v) => v,
+        None => return output_err(StatusCode::NOT_FOUND, "STEP_NOT_FOUND", "StepRecord 不存在"),
+    };
+    let status = rec["status"].as_str().unwrap_or("").to_string();
+    if !matches!(status.as_str(), "waiting" | "running") {
+        return output_err(StatusCode::NOT_FOUND, "OUTPUT_NOT_FOUND", "步骤已结束，输出以数据库为准");
+    }
+    let activation = rec["activationSeq"].as_i64().unwrap_or(1);
+    let retry = rec["retrySeq"].as_i64().unwrap_or(1);
+    let ids = executor::ExecIds { run_id: &run_id, step_id: &step_id, activation, retry };
+    let dir = match executor::result_dir(&ids) {
+        Ok(p) => p,
+        Err(e) => return output_err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
+    let stdout_path = dir.join("stdout");
+    let stderr_path = dir.join("stderr");
+
+    let mut out = match live_output::read_stream(&stdout_path, params.stdout_offset, live_output::READ_CAP).await {
+        Ok(v) => v,
+        Err(e) => return output_err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e.to_string()),
+    };
+    let mut err = match live_output::read_stream(&stderr_path, params.stderr_offset, live_output::READ_CAP).await {
+        Ok(v) => v,
+        Err(e) => return output_err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e.to_string()),
+    };
+    let reset = out.reset || err.reset;
+    if reset {
+        // reset 以两路为单位：任一路 offset 越界，两路都从 0 重读，避免只重置一路丢内容。
+        out = match live_output::read_stream(&stdout_path, 0, live_output::READ_CAP).await {
+            Ok(v) => v,
+            Err(e) => return output_err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e.to_string()),
+        };
+        err = match live_output::read_stream(&stderr_path, 0, live_output::READ_CAP).await {
+            Ok(v) => v,
+            Err(e) => return output_err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e.to_string()),
+        };
+    }
+
+    // 结束竞态：目录已被清理时重新查询状态；已终态则 404，仍运行则空增量等待下一轮。
+    if !dir.exists() {
+        let latest = db(&app, |c| repo::step_record_for_output(
+            c, &run_id, &step_id, Some(activation), Some(retry),
+        ));
+        if let Some(r) = latest {
+            if !matches!(r["status"].as_str().unwrap_or(""), "waiting" | "running") {
+                return output_err(StatusCode::NOT_FOUND, "OUTPUT_NOT_FOUND", "步骤已结束，输出以数据库为准");
+            }
+        }
+    }
+
+    let StreamParts { text: stdout_text, next: stdout_next, more: stdout_more } = StreamParts::from(out);
+    let StreamParts { text: stderr_text, next: stderr_next, more: stderr_more } = StreamParts::from(err);
+    let body = json!({
+        "stdout": stdout_text,
+        "stderr": stderr_text,
+        "stdoutOffset": stdout_next,
+        "stderrOffset": stderr_next,
+        "hasMore": stdout_more || stderr_more,
+        "reset": reset,
+        "status": status,
+    });
+    output_response(StatusCode::OK, body)
 }
 
 pub async fn run_terminate(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {

@@ -3,6 +3,9 @@
 # 固定入参: workspace main_file stdout_file stderr_file rc_file
 # 本进程工作目录由 Executor 设为 .automation/scripts；执行用户脚本前再 cd 到 workspace
 workspace="$1"; main_file="$2"; stdout_file="$3"; stderr_file="$4"; rc_file="$5"
+# 执行开始即 truncate；子进程继承 fd 后持续写入，包装层不缓存
+: > "$stdout_file"
+: > "$stderr_file"
 cd "$workspace" || { echo "ERR: workspace not found: $workspace" >&2; echo 2 > "$rc_file"; exit 2; }
 
 # --- 从 stdin 读取入参 (协议见 5.2/5.3): 每行 "INPUT_ARGS: key: base64Value" ---

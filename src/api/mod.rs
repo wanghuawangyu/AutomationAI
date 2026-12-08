@@ -69,6 +69,7 @@ pub fn build_router(app: std::sync::Arc<App>) -> axum::Router {
         .route("/api/runs/:id/status", get(run::run_status))
         .route("/api/runs/:id/steps", get(run::run_steps))
         .route("/api/runs/:id/steps/:step", get(run::run_step_records))
+        .route("/api/runs/:id/steps/:step/output", get(run::run_step_output))
         .route("/api/runs/:id/terminate", post(run::run_terminate))
         .route("/api/runs/:id/rerun", post(run::run_rerun))
         .route("/api/runs/:id/retry", post(run::run_retry))
