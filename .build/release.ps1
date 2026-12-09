@@ -89,6 +89,16 @@ if ($foreign) {
 }
 
 # ---- 3) release 编译 ----
+# ring（经 rustls-tls 引入）用 cc 编译 C，走 windows-gnu 的 gcc。
+# 系统 PATH 中 MSYS2 根目录的 bin / usr\bin 排在 mingw64\bin 之前时，gcc 会加载到 MSYS 版 DLL，
+# 表现为 `gcc.exe -E` 直接退出 1 且 stderr 为空，ring 构建脚本报 Compiler family detection failed。
+# 本机不改系统 PATH，只在脚本进程内前置 mingw64\bin 并剔除这两个目录。
+$MingwBin = 'C:\develop\MSYS64\mingw64\bin'
+if (Test-Path -LiteralPath (Join-Path $MingwBin 'gcc.exe')) {
+    $cleanPath = @($env:Path -split ';' | Where-Object { $_ -and ($_ -notmatch '(?i)\\MSYS64\\(bin|usr\\bin|mingw64\\bin)\\?$') })
+    $env:Path = (@($MingwBin) + $cleanPath) -join ';'
+    Write-Host "已归一化 PATH：$MingwBin 前置，剔除 MSYS64\bin 与 MSYS64\usr\bin"
+}
 Push-Location $Root
 try {
     cargo build --release
