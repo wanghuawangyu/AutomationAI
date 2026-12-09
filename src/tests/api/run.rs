@@ -74,6 +74,7 @@ fn make_env(step_id: &str, status: &str) -> Env {
         live: Mutex::new(HashMap::new()),
         force_inflight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         started_at: 0,
+        shutdown: tokio::sync::watch::channel(false).0,
     });
     Env { app, run_id, step_id: step_id.to_string(), dir }
 }

@@ -32,6 +32,7 @@ pub struct App {
     pub live: Mutex<HashMap<String, Arc<LiveRun>>>,
     pub force_inflight: tokio::sync::Mutex<HashSet<String>>,
     pub started_at: i64,
+    pub shutdown: tokio::sync::watch::Sender<bool>,
 }
 
 impl App {
@@ -575,7 +576,7 @@ pub async fn recover_stale_runs(app: &App) -> Result<(), String> {
 // ==================== Scheduler（tokio-cron-scheduler 驱动，固定 skip 语义） ====================
 /// 使用 `tokio-cron-scheduler` 解析 cron 并按本机时区触发。
 /// 后台每秒与数据库对账一次：新增/修改 cron/启停/失效 Job 会同步注册或移除。
-pub fn spawn_scheduler(app: Arc<App>) {
+pub fn spawn_scheduler(app: Arc<App>, mut shutdown: tokio::sync::watch::Receiver<bool>) {
     tokio::spawn(async move {
         let scheduler = match JobScheduler::new().await {
             Ok(s) => s,
@@ -658,7 +659,14 @@ pub fn spawn_scheduler(app: Arc<App>) {
                 }
             }
 
-            sleep(Duration::from_secs(1)).await;
+            tokio::select! {
+                _ = sleep(Duration::from_secs(1)) => {}
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
         }
     });
 }

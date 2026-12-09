@@ -33,6 +33,7 @@ fn test_app() -> App {
         live: Mutex::new(HashMap::new()),
         force_inflight: tokio::sync::Mutex::new(HashSet::new()),
         started_at: 1,
+        shutdown: tokio::sync::watch::channel(false).0,
     }
 }
 
