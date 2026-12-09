@@ -3,7 +3,7 @@ use crate::cli::commands::entity::wait_run;
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::http::ApiClient;
 use crate::cli::output::{self, Format};
-use crate::cli::resolve::{list_items, resolve_run};
+use crate::cli::resolve::{fetch_all_pages, resolve_run};
 use crate::cli::snapshot::{self, Kind};
 use crate::cli::{GlobalArgs, RunsCmd, RunsExportArgs, RunsGetArgs, RunsListArgs, RunsRerunArgs, RunsTerminateArgs};
 use crate::fsutil;
@@ -33,11 +33,6 @@ fn num(v: &Value, key: &str) -> i64 {
         .unwrap_or(0)
 }
 
-fn run_time(v: &Value) -> i64 {
-    let started = num(v, "startedAtMs");
-    if started > 0 { started } else { num(v, "createdAtMs") }
-}
-
 fn filters_json(a: &RunsListArgs) -> Value {
     let mut m = serde_json::Map::new();
     let mut put = |k: &str, v: &Option<String>| {
@@ -56,68 +51,24 @@ fn filters_json(a: &RunsListArgs) -> Value {
     Value::Object(m)
 }
 
-fn matches(v: &Value, a: &RunsListArgs) -> bool {
-    let eq = |key: &str, want: &Option<String>| match want.as_deref().filter(|s| !s.is_empty()) {
-        Some(w) => v[key].as_str() == Some(w),
-        None => true,
-    };
-    if !eq("status", &a.status) || !eq("triggeredBy", &a.triggered_by) || !eq("jobKind", &a.job_kind) || !eq("workspace", &a.workspace) {
-        return false;
-    }
-    if let Some(w) = a.target_kind.as_deref().filter(|s| !s.is_empty()) {
-        if v["target"]["kind"].as_str() != Some(w) {
-            return false;
-        }
-    }
-    if let Some(w) = a.version.as_deref().filter(|s| !s.is_empty()) {
-        match v["jobVersion"].as_i64() {
-            Some(n) if n.to_string() == w => {}
-            _ => return false,
-        }
-    }
-    if let Some(w) = a.time_range.as_deref().filter(|s| !s.is_empty()) {
-        let span = match w {
-            "last_1h" => 3_600_000i64,
-            "last_24h" => 86_400_000,
-            "last_2d" => 172_800_000,
-            "last_3d" => 259_200_000,
-            "last_5d" => 432_000_000,
-            "last_30d" => 2_592_000_000,
-            _ => return false,
-        };
-        let t = num(v, "startedAtMs");
-        if t <= 0 || crate::util::now_ms() - t > span {
-            return false;
-        }
-    }
-    if let Some(k) = a.keyword.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let k = k.to_lowercase();
-        let hay = [
-            v["name"].as_str().unwrap_or(""),
-            v["target"]["name"].as_str().unwrap_or(""),
-        ]
-        .join(" ")
-        .to_lowercase();
-        if !hay.contains(&k) {
-            return false;
-        }
-    }
-    true
-}
-
 async fn list(global: &GlobalArgs, a: RunsListArgs) -> CliResult<()> {
     let api = api(global)?;
     let dir = super::super::run_dir(global);
     let lock = snapshot::acquire(&dir, Kind::Runs)?;
-    let all_items = list_items(&api, "/api/runs").await?;
-    let mut filtered: Vec<Value> = all_items.into_iter().filter(|v| matches(v, &a)).collect();
-    filtered.sort_by(|a, b| run_time(b).cmp(&run_time(a)));
-    let total = filtered.len();
-    snapshot::save(&dir, Kind::Runs, api.base(), filters_json(&a), &filtered, "runId", "name")?;
-    let page_size = if a.all { total.max(1) as u32 } else { a.page_size };
+    let filters_vec: Vec<(String, String)> = filters_json(&a)
+        .as_object()
+        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect())
+        .unwrap_or_default();
+    let (filtered, total) = fetch_all_pages(&api, "/api/runs", &filters_vec).await?;
+    snapshot::save(&dir, Kind::Runs, api.base(), filters_json(&a), &filtered, total, "runId", "name")?;
+    let page_size = a.page_size;
     let page_no = if a.all { 1 } else { a.page };
-    let page_items = crate::cli::page_items(filtered.clone(), page_no, page_size);
-    let start = (page_no - 1) * page_size;
+    let page_items = if a.all {
+        filtered
+    } else {
+        crate::cli::page_items(filtered, page_no, page_size)
+    };
+    let start = if a.all { 0 } else { (page_no - 1) * page_size };
 
     let text = if let Some(fmt) = a.format {
         let mut out = Vec::with_capacity(page_items.len());
@@ -126,7 +77,7 @@ async fn list(global: &GlobalArgs, a: RunsListArgs) -> CliResult<()> {
             item["index"] = json!(start + i as u32 + 1);
             out.push(item);
         }
-        let page = json!({"kind": "runs", "total": total, "page": page_no, "page_size": page_size, "items": out});
+        let page = json!({"kind": "runs", "total": total, "page": page_no, "pageSize": page_size, "items": out});
         output::render_value(&page, Format::from(fmt))?
     } else {
         let rows = page_items
@@ -146,11 +97,14 @@ async fn list(global: &GlobalArgs, a: RunsListArgs) -> CliResult<()> {
                 ]
             })
             .collect::<Vec<_>>();
+        let head = if a.all {
+            format!("共 {} 项（全部）\n", total)
+        } else {
+            format!("共 {} 项，第 {} 页，每页 {} 项\n", total, page_no, page_size)
+        };
         format!(
-            "共 {} 项，第 {} 页，每页 {} 项\n{}",
-            total,
-            page_no,
-            page_size,
+            "{}{}",
+            head,
             output::render_table(
                 &["序号", "RunID", "名称", "目标类型", "状态", "触发方式", "开始时间", "耗时"],
                 &rows

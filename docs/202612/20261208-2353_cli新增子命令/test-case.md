@@ -47,7 +47,7 @@ New-Item -ItemType Directory -Force -Path $run | Out-Null
 - `Get-Snapshot`：读取 `<run>\.cli-temp\<kind>-list.json` 并 `ConvertFrom-Json`。
 - `Start-TestDaemon`：`Start-Process $exe -ArgumentList "start","-c",$run,"--port","17878"`，轮询 `status`。
 - `Stop-TestDaemon`：发送 Ctrl+C 或 `Stop-Process`，清理 `daemon.json`。
-- `New-TestServer`：axum 路由返回固定 `{items,total,page,page_size}` 或错误体。
+- `New-TestServer`：axum 路由返回固定 `{items,total,page,pageSize}` 或错误体。
 
 ### 2.3 判定原则
 
@@ -184,7 +184,7 @@ New-Item -ItemType Directory -Force -Path $run | Out-Null
 | 编号 | 前置 | 步骤 | 期望 |
 | --- | --- | --- | --- |
 | OUT-01 | 各列表有数据 | 五组 `list` | 列分别为：Client `#/名称/类型/描述`；OP `#/名称/版本/类型/描述`；Workflow `#/名称/版本/节点数/需更新/描述`；Job `#/名称/版本/类型/启用/目标/描述`；Runs `#/runId/名称/目标类型/状态/触发方式/开始时间/耗时` |
-| OUT-02 | `runs list --format json` | 检查 JSON | `items[].index` 与表格一致；`total`、`page`、`page_size` 存在 |
+| OUT-02 | `runs list --format json` | 检查 JSON | `items[].index` 与表格一致；`total`、`page`、`pageSize` 存在 |
 | OUT-03 | `client get 1 --format yaml` | 检查输出 | 合法 YAML；字段与 JSON 一致 |
 | OUT-04 | Run `startedAtMs=1796745000000`、`durationMs=12000` | `runs list` | 开始时间为本地 `YYYY-MM-DD HH:MM:SS`；耗时为 `12.0s` |
 

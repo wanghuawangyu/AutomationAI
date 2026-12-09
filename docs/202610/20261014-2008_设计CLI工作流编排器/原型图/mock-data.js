@@ -16,12 +16,12 @@
  * - 所有耗时字段统一 `durationMs`（毫秒）；时间字段统一毫秒时间戳。
  * - OP 的超时字段为 `timeoutSeconds`（**整数秒**，对齐 crud-02）；`timeoutMs`（毫秒）只出现在
  *   Run 的 **StepRecord** 内（记录当次执行实际使用的超时毫秒数），两者语义不同、不可混用。
- * - 列表接口响应统一为 `{ items, total, page, page_size }`（crud-01 3.1.1 / crud-02 / crud-03 / crud-04 / crud-05），
+ * - 列表接口响应统一为 `{ items, total, page, pageSize }`（crud-01 3.1.1 / crud-02 / crud-03 / crud-04 / crud-05），
  *   前端消费列表响应一律用 `listItems(res)` 取数组。
  * - `needsUpdate`（Job / Workflow）是**后端动态计算字段**（不落库），此处为 mock 快照，仅用于界面展示。
  */
 
-/** 列表响应 → 数组：兼容 `{items,total,page,page_size}` 包裹结构（各列表接口统一，见文件头注释） */
+/** 列表响应 → 数组：兼容 `{items,total,page,pageSize}` 包裹结构（各列表接口统一，见文件头注释） */
 function listItems(res) {
   return (res && res.items) || res || [];
 }
@@ -1724,8 +1724,8 @@ function mockFetch(path, options) {
           CLIENTS.push(nc); CLIENT_BY_ID[nc.clientId] = nc; CLIENT_BY_NAME[nc.name] = nc;
           return resolve(nc);
         }
-        // crud-01 3.1.1：列表响应统一为 { items, total, page, page_size }（mock 固定单页返回全部）
-        return resolve({ items: CLIENTS, total: CLIENTS.length, page: 1, page_size: 10 });
+        // crud-01 3.1.1：列表响应统一为 { items, total, page, pageSize }（mock 固定单页返回全部）
+        return resolve({ items: CLIENTS, total: CLIENTS.length, page: 1, pageSize: 10 });
       }
       if (path === '/api/ops') {
         if (method === 'POST') {
@@ -1737,8 +1737,8 @@ function mockFetch(path, options) {
           OPS.push(no); OP_BY_ID[no.opId] = no; OP_BY_NAME[no.name] = no;
           return resolve(no);
         }
-        // crud-02 3.2.1：列表响应 { items, total, page, page_size }
-        return resolve({ items: OPS, total: OPS.length, page: 1, page_size: 10 });
+        // crud-02 3.2.1：列表响应 { items, total, page, pageSize }
+        return resolve({ items: OPS, total: OPS.length, page: 1, pageSize: 10 });
       }
       if (path === '/api/workflows') {
         if (method === 'POST') {
@@ -1750,8 +1750,8 @@ function mockFetch(path, options) {
           WORKFLOWS.push(nw); WORKFLOW_BY_ID[nw.workflowId] = nw; WORKFLOW_BY_NAME[nw.name] = nw;
           return resolve(nw);
         }
-        // crud-03 3.3.1：列表响应 { items, total, page, page_size }
-        return resolve({ items: WORKFLOWS, total: WORKFLOWS.length, page: 1, page_size: 10 });
+        // crud-03 3.3.1：列表响应 { items, total, page, pageSize }
+        return resolve({ items: WORKFLOWS, total: WORKFLOWS.length, page: 1, pageSize: 10 });
       }
       if (path === '/api/jobs') {
         if (method === 'POST') {
@@ -1773,11 +1773,11 @@ function mockFetch(path, options) {
         // crud-04 3.4.1：列表项额外含 lastRun（**固定 5 字段摘要**：runId/status/startedAtMs/finishedAtMs/durationMs，可为 null）
         return resolve({
           items: JOBS.map(function (j) { return Object.assign({}, j, { lastRun: lastRunSummaryOf(j.jobId) }); }),
-          total: JOBS.length, page: 1, page_size: 10
+          total: JOBS.length, page: 1, pageSize: 10
         });
       }
-      // crud-05 3.5.1：列表响应 { items, total, page, page_size }
-      if (path === '/api/runs') return resolve({ items: RUNS, total: RUNS.length, page: 1, page_size: 10 });
+      // crud-05 3.5.1：列表响应 { items, total, page, pageSize }
+      if (path === '/api/runs') return resolve({ items: RUNS, total: RUNS.length, page: 1, pageSize: 10 });
 
       /* ---------- 导入（D7=A：mock 校验重名 409；实际创建默认对象；须先于 ops/workflows/jobs 子资源判断，避免被 {id} 分支拦截） ---------- */
       if (path === '/api/ops/import') {

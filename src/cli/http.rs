@@ -38,6 +38,32 @@ impl ApiClient {
         self.handle(resp).await
     }
 
+    /// GET + query 参数；空值不拼接。错误信息包含 path 与状态码。
+    pub async fn get_query(&self, path: &str, params: &[(&str, String)]) -> CliResult<Value> {
+        let mut url = reqwest::Url::parse(&self.url(path))
+            .map_err(|e| CliError::general(format!("URL 非法 {}: {}", path, e)))?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            for (k, v) in params {
+                if !v.trim().is_empty() {
+                    pairs.append_pair(k, v);
+                }
+            }
+        }
+        let resp = self
+            .http
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(conn_err)?;
+        let status = resp.status();
+        self.handle(resp).await.map_err(|mut e| {
+            e.message = format!("{} (path={}, status={})", e.message, path, status.as_u16());
+            e
+        })
+    }
+
     pub async fn post(&self, path: &str, body: Value) -> CliResult<Value> {
         let resp = self
             .http

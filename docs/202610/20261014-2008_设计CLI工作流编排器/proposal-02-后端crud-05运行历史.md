@@ -124,7 +124,7 @@
 > 以下为运行历史全部 API 的完整 HTTP 定义。通用约定：
 > - 基础路径 `/api`；路径参数中的 `runId` 为 32 位无连字符 UUID；**路径参数格式非法**（非 32 位无连字符 UUID）→ 400 `VALIDATION_ERROR`。
 > - 时间字段 JSON 中统一为 string（毫秒时间戳）。
-> - 列表分页 `page` / `page_size`（`page_size` ∈ 10 / 50 / 100 / 1000，默认 10）。
+> - 列表分页 `page` / `pageSize`（`pageSize` ∈ 1~1000，默认 10）。
 > - 错误响应统一格式 `{"error":{"code":"...","message":"..."}}`。
 
 **字段命名 ↔ 数据库列映射**（API 字段 camelCase ↔ `schema.sql` 列 snake_case）：
@@ -186,7 +186,7 @@
 | 参数 | 位置 | 类型 | 必填 | 默认 | 说明 |
 |-|-|-|-|-|-|
 | page | query | integer | 否 | 1 | 页码 |
-| page_size | query | integer | 否 | 10 | 每页条数，∈ {10,50,100,1000} |
+| pageSize | query | integer | 否 | 10 | 每页条数，∈ 1~1000 |
 | keyword | query | string | 否 | - | 模糊匹配 **name / target 名称**（文本字段 LIKE）；**状态与版本请用 `status` / `version` 参数**（精确等值，keyword 不参与） |
 | targetKind | query | string | 否 | - | 类型：`op` / `workflow` |
 | triggeredBy | query | string | 否 | - | 触发来源：manual/schedule/single_op/single_workflow/retry |
@@ -202,10 +202,10 @@
 **成功响应 `200 OK`**：
 
 ```json
-{ "items": [ JobRun, ... ], "total": 6, "page": 1, "page_size": 10 }
+{ "items": [ JobRun, ... ], "total": 6, "page": 1, "pageSize": 10 }
 ```
 
-**错误响应**：400 `VALIDATION_ERROR`（page_size/status/triggeredBy/timeRange/sort 取值非法）。
+**错误响应**：400 `VALIDATION_ERROR`（pageSize/status/triggeredBy/timeRange/sort 取值非法）。
 
 ---
 

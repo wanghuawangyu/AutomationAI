@@ -2,10 +2,10 @@
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::http::ApiClient;
 use crate::cli::output::{self, Format};
-use crate::cli::resolve::{list_items, resolve_entity};
+use crate::cli::resolve::{fetch_all_pages, resolve_entity};
 use crate::cli::snapshot::{self, Kind};
 use crate::cli::{
-    page_items, ClientCmd, EntityExportArgs, EntityGetArgs, EntityImportArgs,
+    ClientCmd, EntityExportArgs, EntityGetArgs, EntityImportArgs,
     GlobalArgs, IdArg, JobCmd, OpCmd, RunEntityArgs, WorkflowCmd,
 };
 use crate::fsutil;
@@ -130,20 +130,20 @@ async fn list(global: &GlobalArgs, def: &EntityDef, args: crate::cli::ListArgs) 
     let dir = run_dir(global);
     let kind = def.kind;
     let lock = snapshot::acquire(&dir, kind)?;
-    let items = list_items(&api, def.list_path).await?;
-    let filtered = crate::cli::filter_items(items, &args.keyword);
-    let total = filtered.len();
-    let paginate = args.page.is_some() || args.page_size.is_some();
+    let filters_vec: Vec<(String, String)> = args
+        .keyword
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| vec![("keyword".to_string(), s.to_string())])
+        .unwrap_or_default();
+    let (filtered, total) = fetch_all_pages(&api, def.list_path, &filters_vec).await?;
     let page = args.page.unwrap_or(1);
     let page_size = args.page_size.unwrap_or(10);
-    let rows_all = if paginate {
-        page_items(filtered.clone(), page, page_size)
-    } else {
-        filtered.clone()
-    };
-    let start = if paginate { (page - 1) * page_size } else { 0 };
+    let rows_all = crate::cli::page_items(filtered.clone(), page, page_size);
+    let start = (page - 1) * page_size;
     let filters = json!({"keyword": args.keyword});
-    snapshot::save(&dir, kind, api.base(), filters, &filtered, def.id_key, def.name_key)?;
+    snapshot::save(&dir, kind, api.base(), filters, &filtered, total, def.id_key, def.name_key)?;
 
     let text = if let Some(fmt) = args.format {
         let mut out = Vec::with_capacity(rows_all.len());
@@ -152,14 +152,10 @@ async fn list(global: &GlobalArgs, def: &EntityDef, args: crate::cli::ListArgs) 
             item["index"] = json!(start + i as u32 + 1);
             out.push(item);
         }
-        let page_json = json!({"kind": kind.as_str(), "total": total, "items": out});
+        let page_json = json!({"kind": kind.as_str(), "total": total, "page": page, "pageSize": page_size, "items": out});
         output::render_value(&page_json, Format::from(fmt))?
     } else {
-        let mut text = if paginate {
-            format!("共 {} 项，第 {} 页，每页 {} 项\n", total, page, page_size)
-        } else {
-            format!("共 {} 项\n", total)
-        };
+        let mut text = format!("共 {} 项，第 {} 页，每页 {} 项\n", total, page, page_size);
         let (headers, rows) = match kind {
             Kind::Client => (
                 vec!["序号", "名称", "类型", "描述"],

@@ -10,7 +10,8 @@
 
 | 方法 | 路径 | 请求 Body | 响应 | 说明 |
 |-|-|-|-|-|
-| GET | `/api/ops` | - | 分页列表 | 支持 keyword/type |
+| GET | `/api/ops` | - | 分页列表 | 支持 keyword/type；不含重字段 |
+| GET | `/api/ops/options` | - | 分页摘要 | OP 库/选择器；默认 1000 条/页 |
 | GET | `/api/ops/{opId}` | - | OP | 详情 |
 | POST | `/api/ops` | OP | OP | 创建, 默认 version=1 |
 | PUT | `/api/ops/{opId}` | `{op, bumpVersion:bool}` | OP | 更新, bumpVersion=true 时 version+1 |
@@ -66,7 +67,7 @@
 > 以下为 OP 管理全部 API 的完整 HTTP 定义。通用约定：
 > - 基础路径 `/api`；路径参数中的 `opId` 为 32 位无连字符 UUID；**路径参数格式非法**（非 32 位无连字符 UUID）→ 400 `VALIDATION_ERROR`。
 > - 时间字段 JSON 中统一为 string（毫秒时间戳）。
-> - 列表分页 `page` / `page_size`（`page_size` ∈ 10 / 50 / 100 / 1000，默认 10）。
+> - 列表分页 `page` / `pageSize`（`pageSize` ∈ 1~1000，默认 10）。
 > - 错误响应统一格式 `{"error":{"code":"...","message":"..."}}`。
 
 **字段命名 ↔ 数据库列映射**（API 字段 camelCase ↔ `schema.sql` 列 snake_case，按 `schema.sql` §2 ops 全列对齐）：
@@ -99,7 +100,7 @@
 | 参数 | 位置 | 类型 | 必填 | 默认 | 说明 |
 |-|-|-|-|-|-|
 | page | query | integer | 否 | 1 | 页码 |
-| page_size | query | integer | 否 | 10 | 每页条数，∈ {10,50,100,1000} |
+| pageSize | query | integer | 否 | 10 | 每页条数，∈ 1~1000 |
 | keyword | query | string | 否 | - | 模糊匹配 name / type / description |
 | type | query | string | 否 | - | 按类型过滤：prompt/bash/python/powershell |
 | sort | query | string | 否 | `-createdAtMs` | 排序字段：name/type/createdAtMs/updatedAtMs，`-` 前缀降序 |
@@ -109,10 +110,10 @@
 **成功响应 `200 OK`**：
 
 ```json
-{ "items": [ OP, ... ], "total": 23, "page": 1, "page_size": 10 }
+{ "items": [ OP, ... ], "total": 23, "page": 1, "pageSize": 10 }
 ```
 
-**错误响应**：400 `VALIDATION_ERROR`（page_size/type/sort 取值非法）。
+**错误响应**：400 `VALIDATION_ERROR`（pageSize/type/sort 取值非法）。
 
 ---
 
@@ -419,26 +420,25 @@ POST /api/ops/{opId}/execute {clientId, inputs, workspace}
 | `description` | string \| null | 描述 |
 | `version` | integer | 当前版本 |
 | `timeoutSeconds` | integer | 超时秒数 |
-| `inputs` | array | 入参定义（Workflow OP 库、节点绑定、Job 入参渲染所需，轻量元数据） |
-| `outputs` | array | 出参定义（Workflow 节点输出选择所需，轻量元数据） |
 | `updatedAtMs` | string | 毫秒时间戳 |
 
-**列表不返回**：`content`、`workspace`、`interactive`、`createdAtMs`。
+**列表不返回**：`content`、`workspace`、`interactive`、`createdAtMs`、`inputs`、`outputs`。
 
-> 实现校正（2026-12-07）：`inputs / outputs` 是 Workflow OP 库与 Job 入参渲染的必需元数据，体量小；若列表完全不返回，只能为每个 OP 逐个请求详情，违背“进入编辑器只加载一次 OP 库”的目标。因此保留这两个字段，仍不返回 OP 正文 `content`。
+> 实现校正（2026-12-09）：分页改造后列表只返回 `opId / name / type / description / version / timeoutSeconds / updatedAtMs`。OP 库与 Job 目标选择改走 `GET /api/ops/options`（默认 `pageSize=1000`，同样不含 `content / workspace / inputs / outputs`）；拖拽生成节点、打开节点、选择 OP 入参时按 `opId` 调 `GET /api/ops/{opId}` 拉详情。
 
 **成功响应**：
 
 ```json
-{ "items": [OP_SUMMARY, ...], "total": 23, "page": 1, "page_size": 10 }
+{ "items": [OP_SUMMARY, ...], "total": 23, "page": 1, "pageSize": 10 }
 ```
 
 **约束**：
 
-- Repository 必须使用独立轻型查询，不得先构造完整 OP 再删除字段。
-- 列表查询只投影 `inputs` / `outputs` 原文并解析为数组，不读取/解析 `content`、`workspace`。
+- Repository 必须使用独立分页查询，先按 `keyword/type` 过滤，再 `COUNT(*)`，最后 `LIMIT/OFFSET`；不得先构造完整 OP 再删除字段。
+- 列表查询不读取/解析 `content`、`workspace`、`inputs`、`outputs`。
+- `GET /api/ops/options` 返回下拉摘要，默认 1000 条/页；不得被 `/api/ops/:id` 路由捕获。
 - 详情接口仍返回完整 OP，供 `content`、入参、出参、工作区渲染。
-- 前端初始化只调用一次 `GET /api/ops`；展开/编辑/执行/复制再取详情。
+- 前端初始化只调用一次 `GET /api/ops/options`；展开/编辑/执行/复制/拖拽节点再取详情。
 
 **验收**：
 

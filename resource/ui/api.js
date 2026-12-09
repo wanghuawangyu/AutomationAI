@@ -10,7 +10,7 @@
  *     validateWorkflowOf / clientsForOpType / SETTING_LIMITS / READONLY_SETTING_KEYS / __uid32
  */
 
-/** 列表响应 → 数组：兼容 `{items,total,page,page_size}` 包裹结构 */
+/** 列表响应 → 数组：兼容 `{items,total,page,pageSize}` 包裹结构 */
 function listItems(res) {
   return (res && res.items) || res || [];
 }
@@ -129,13 +129,21 @@ function __removeById(arr, mapId, id, idKey) {
   __rebuildMaps();
 }
 
-/* 缓存刷新规则（按请求路径/方法） */
-var __listLoaded = { clients: false, ops: false, workflows: false, jobs: false, runs: false };
+/* 缓存刷新规则（按请求路径/方法）
+   - 列表页数据不再进全局缓存；这里只缓存 options（下拉/选择器）与详情
+   - CLIENTS / OPS / WORKFLOWS / JOBS = options 全量（最多 1000 条/页，超出自动翻页）
+   - RUNS 仅保存详情 upsert，不承接列表分页结果 */
+var __optionsLoaded = { clients: false, ops: false, workflows: false, jobs: false };
 var __settingsMetaLoaded = false;
+
+function __basePath(path) {
+  return String(path || '').split('?')[0];
+}
 
 function __refreshCache(path, method, data) {
   var m = (method || 'GET').toUpperCase();
-  var parts = String(path).split('/').filter(Boolean);   // ['api','clients',':id','export']
+  var base = __basePath(path);
+  var parts = base.split('/').filter(Boolean);   // ['api','clients',':id','export']
   var res = data;
   if (!res || typeof res !== 'object') { __rebuildMaps(); return; }
   // 变更类响应：把返回实体 upsert（删除走 ok:true 且 404 兜底由页面处理）
@@ -152,17 +160,18 @@ function __refreshCache(path, method, data) {
     __rebuildMaps();
     return;
   }
-  // GET
-  if (path === '/api/clients') { __refill(CLIENTS, listItems(res)); __listLoaded.clients = true; }
-  else if (path === '/api/ops') { __refill(OPS, listItems(res)); __listLoaded.ops = true; }
-  else if (path === '/api/workflows') { __refill(WORKFLOWS, listItems(res)); __listLoaded.workflows = true; }
-  else if (path === '/api/jobs') { __refill(JOBS, listItems(res)); __listLoaded.jobs = true; }
-  else if (path === '/api/runs') { __refill(RUNS, listItems(res)); __listLoaded.runs = true; }
+  // GET：options 列表（带 keyword 的 OP 库搜索不覆盖 options 缓存）
+  var isKeywordQuery = String(path).indexOf('keyword=') >= 0;
+  if (base === '/api/clients/options') { __refill(CLIENTS, listItems(res)); __optionsLoaded.clients = true; }
+  else if (base === '/api/ops/options' && !isKeywordQuery) { __refill(OPS, listItems(res)); __optionsLoaded.ops = true; }
+  else if (base === '/api/workflows/options') { __refill(WORKFLOWS, listItems(res)); __optionsLoaded.workflows = true; }
+  else if (base === '/api/jobs/options') { __refill(JOBS, listItems(res)); __optionsLoaded.jobs = true; }
+  else if (parts[1] === 'clients' && parts[2] && !parts[3] && res.clientId) { __upsert(CLIENTS, null, res, 'clientId'); }
   else if (parts[1] === 'workflows' && parts[2] && !parts[3] && res.workflowId) { __upsert(WORKFLOWS, null, res, 'workflowId'); }
   else if (parts[1] === 'jobs' && parts[2] && !parts[3] && res.jobId) { __upsert(JOBS, null, res, 'jobId'); }
   else if (parts[1] === 'ops' && parts[2] && !parts[3] && res.opId) { __upsert(OPS, null, res, 'opId'); }
   else if (parts[1] === 'runs' && parts[2] && !parts[3] && res.runId) { __upsert(RUNS, null, res, 'runId'); }
-  else if (path === '/api/settings') {
+  else if (base === '/api/settings') {
     // __meta 段（只读/上限/枚举元数据）单独填充全局，不进 SETTINGS 配置缓存
     __applySettingsMeta(res.__meta);
     __settingsMetaLoaded = true;
@@ -202,28 +211,45 @@ function __once(key, fn) {
   return p;
 }
 
-/** Client 列表（完整对象；只保证请求一次） */
+/** options 拉取：按 1000 条/页循环，直到取满 total（统一上限） */
+function __fetchAllOptions(path, arr, loadedKey) {
+  if (loadedKey && __optionsLoaded[loadedKey]) return Promise.resolve(arr);
+  return __once(path, function () {
+    var all = [];
+    function next(page) {
+      return mockFetch(path + '?page=' + page + '&pageSize=1000').then(function (res) {
+        if (!res || res.error) throw new Error(errorText(res) || '加载选项失败');
+        var items = listItems(res);
+        all = all.concat(items);
+        var total = Number(res.total || 0);
+        if (items.length && all.length < total) return next(page + 1);
+        __refill(arr, all);
+        if (loadedKey) __optionsLoaded[loadedKey] = true;
+        return arr;
+      });
+    }
+    return next(1);
+  });
+}
+
+/** Client options（下拉/选择器；不含列表分页） */
 function ensureClients() {
-  if (__listLoaded.clients) return Promise.resolve(CLIENTS);
-  return __once('clients', function () { return mockFetch('/api/clients'); });
+  return __fetchAllOptions('/api/clients/options', CLIENTS, 'clients');
 }
 
-/** OP 列表摘要（不含 content / workspace；保留 inputs / outputs 供引用） */
+/** OP options（仅 id/name/type/version 等摘要，不含 content / workspace / inputs / outputs） */
 function ensureOps() {
-  if (__listLoaded.ops) return Promise.resolve(OPS);
-  return __once('ops', function () { return mockFetch('/api/ops'); });
+  return __fetchAllOptions('/api/ops/options', OPS, 'ops');
 }
 
-/** Workflow 列表摘要（不含 nodes / edges / inputs / outputs） */
+/** Workflow options（不含 nodes / edges / inputs / outputs） */
 function ensureWorkflows() {
-  if (__listLoaded.workflows) return Promise.resolve(WORKFLOWS);
-  return __once('workflows', function () { return mockFetch('/api/workflows'); });
+  return __fetchAllOptions('/api/workflows/options', WORKFLOWS, 'workflows');
 }
 
-/** Job 列表摘要（不含 inputs） */
+/** Job options（不含 inputs） */
 function ensureJobs() {
-  if (__listLoaded.jobs) return Promise.resolve(JOBS);
-  return __once('jobs', function () { return mockFetch('/api/jobs'); });
+  return __fetchAllOptions('/api/jobs/options', JOBS, 'jobs');
 }
 
 /** 最近工作区列表（编辑器打开时加载） */
@@ -258,6 +284,18 @@ function ensureOpDetail(opId) {
   });
 }
 
+/** Client 详情：options 只含 clientId/name/type，编辑/复制前补齐 clientEnv 等字段 */
+function ensureClientDetail(clientId) {
+  var cur = CLIENT_BY_ID[clientId];
+  if (cur && cur.clientEnv !== undefined && cur.binaryPath !== undefined) return Promise.resolve(cur);
+  return __once('client:' + clientId, function () {
+    return mockFetch('/api/clients/' + encodeURIComponent(clientId)).then(function (res) {
+      if (res && res.clientId) __upsert(CLIENTS, null, res, 'clientId');
+      return res;
+    });
+  });
+}
+
 function ensureWorkflowDetail(workflowId) {
   var cur = WORKFLOW_BY_ID[workflowId];
   if (cur && Array.isArray(cur.nodes) && cur.inputs !== undefined) return Promise.resolve(cur);
@@ -289,24 +327,14 @@ function targetNameOf(job) {
   return wf ? wf.name : '(已删除)';
 }
 
-/** Job 最近一次执行（按 createdAtMs 倒序；waiting 无 startedAtMs 不能用 startedAtMs 排序） */
-function lastRunOfJob(jobId) {
-  var mine = RUNS.filter(function (r) { return r.jobId === jobId; });
-  if (!mine.length) return null;
-  mine.sort(function (a, b) { return Number(a.createdAtMs || 0) - Number(b.createdAtMs || 0); });
-  return mine[mine.length - 1];
+/** Job 最近一次执行摘要（列表响应已含 lastRun） */
+function lastRunOfJob(job) {
+  return (job && job.lastRun) || null;
 }
 
 /** Job 列表项 lastRun 摘要（固定 5 字段） */
-function lastRunSummaryOf(jobId) {
-  var lr = lastRunOfJob(jobId);
-  if (!lr) return null;
-  return {
-    runId: lr.runId, status: lr.status,
-    startedAtMs: lr.startedAtMs == null ? null : String(lr.startedAtMs),
-    finishedAtMs: lr.finishedAtMs == null ? null : String(lr.finishedAtMs),
-    durationMs: lr.durationMs == null ? null : lr.durationMs
-  };
+function lastRunSummaryOf(job) {
+  return lastRunOfJob(job);
 }
 
 /** Job.needsUpdate（与后端 needs-update 接口同口径；列表响应已含 needsUpdate 字段时优先） */
@@ -336,9 +364,11 @@ function outdatedNodesOf(wf) {
   return outs;
 }
 
-/** 「失败节点」列：仅非成功 Run 取最后一条 failed/timeout step（N14） */
+/** 「失败节点」列：列表摘要用后端 failedStep；详情用 steps 末条 failed/timeout（N14） */
 function failedStepOf(run) {
-  if (!run || !run.steps) return null;
+  if (!run) return null;
+  if (run.failedStep !== undefined) return run.failedStep;
+  if (!run.steps) return null;
   if (run.status === 'success') return null;
   var fails = run.steps.filter(function (s) { return s.status === 'failed' || s.status === 'timeout'; });
   return fails.length ? fails[fails.length - 1] : null;
@@ -377,10 +407,10 @@ var TERMINAL_STATUS = { success: 1, failed: 1, timeout: 1, cancelled: 1 };
 function targetExists(target) {
   if (!target) return false;
   if (target.kind === 'op') {
-    if (!__listLoaded.ops) return true;   // 运行历史页未加载 OP 列表时不做本地否定判定，交给后端 404 兜底
+    if (!__optionsLoaded.ops) return true;   // 运行历史页未加载 OP options 时不做本地否定判定，交给后端 404 兜底
     return !!OP_BY_ID[target.opId];
   }
-  if (!__listLoaded.workflows) return true;
+  if (!__optionsLoaded.workflows) return true;
   return !!WORKFLOW_BY_ID[target.workflowId];
 }
 
@@ -396,7 +426,7 @@ function canRetryOf(run) {
   if (!run) return { ok: false, reason: 'Run 不存在' };
   if (!TERMINAL_STATUS[run.status]) return { ok: false, reason: 'Run 未结束，无法重试。' };
   if (!(run.target && run.target.kind === 'workflow')) return { ok: false, reason: '仅 Workflow 支持重试。' };
-  if (!__listLoaded.workflows) return { ok: false, reason: '正在检查重试条件…' };
+  if (!__optionsLoaded.workflows) return { ok: false, reason: '正在检查重试条件…' };
   var wf = WORKFLOW_BY_ID[run.target.workflowId];
   if (!wf) return { ok: false, reason: '版本已更新，无法重试。请使用 [重跑]。' };
   if (wf.needsUpdate) return { ok: false, reason: 'Workflow 或 Job 需要更新，无法重试。' };
@@ -523,6 +553,7 @@ function validateWorkflowOf(wf) {
     var opDef = OP_BY_ID[n.opId];
     if (!opDef) { errors.push('节点 ' + lbl + ' 引用的 OP 不存在'); return; }
     var bindings = n.bindings || {};
+    if (!opDef.inputs) return;   // options 摘要未含 inputs：跳过本地入参校验，保存时由后端兜底
     (opDef.inputs || []).forEach(function (i) {
       if (i.required !== true) return;
       if (!bindings[i.name]) errors.push('节点 ' + lbl + ' 的 required 入参 ' + i.name + ' 没有来源');
@@ -538,7 +569,7 @@ function validateWorkflowOf(wf) {
   opNodes.forEach(function (n) {
     if ((inDeg[n.workflowNodeId] || 0) <= 1) return;
     var opDef = OP_BY_ID[n.opId];
-    if (!opDef) return;
+    if (!opDef || !opDef.inputs) return;
     (opDef.inputs || []).forEach(function (i) {
       if (i.required !== true) return;
       var b = (n.bindings || {})[i.name];

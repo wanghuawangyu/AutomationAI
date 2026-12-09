@@ -60,7 +60,7 @@
 - `engine::App` 字段为 `db / settings / run_dir / static_dir / live / force_inflight / started_at`；`spawn_scheduler` 是无限循环，只有 1 秒 `sleep`，没有退出分支。
 - `engine::recover_stale_runs` 已存在，启动时收敛遗留 `running/terminating`。
 - `process::probe_identity` 已存在：Windows 返回进程创建时间 identity；Unix 读 `/proc/<pid>/stat` 与 `cmdline`。
-- `api::build_router` 已提供本设计需要的全部路由；列表统一返回 `{items,total,page,page_size}`，错误统一 `{"error":{code,message}}`。
+- `api::build_router` 已提供本设计需要的全部路由；列表统一返回 `{items,total,page,pageSize}`，错误统一 `{"error":{code,message}}`。
 - `repo::list_clients / list_ops_summary / list_workflows_summary / list_jobs_summary / list_runs` 已提供列表所需字段；`run_json` 返回完整 Run，`step_json` 返回步骤字段。
 - `Cargo.toml` 已声明 `windows-service = "0.8"`，但初始代码未使用；实现后 `windows-sys` 启用了服务、文件锁、原子写、事件日志和注册表所需 features。
 - `src/tests/main.rs` 覆盖 `dirs_home` 的默认运行目录推导。
@@ -302,7 +302,7 @@ pub fn fmt_duration(ms: i64) -> String;
 - 时间：毫秒时间戳转本地 `YYYY-MM-DD HH:MM:SS`；`<=0` 输出 `-`。
 - 耗时：`<1000ms` 输出 `Nms`；`<60s` 输出 `X.Ys`；`<60m` 输出 `XmYs`；否则 `XhYm`；负数输出 `-`。
 - JSON 使用 `serde_json::to_string_pretty`；YAML 使用 `serde_yaml::to_string`。
-- 实体列表 JSON/YAML 通用结构为 `{ "kind": "...", "total": N, "items": [...] }`，每项含 `index`；`runs list` 额外包含 `page`、`page_size`。
+- 实体列表 JSON/YAML 通用结构为 `{ "kind": "...", "total": N, "items": [...] }`，每项含 `index`；`runs list` 额外包含 `page`、`pageSize`。
 
 ### 5.5 `src/cli/snapshot.rs`
 
@@ -470,7 +470,7 @@ pub async fn wait_run(client: &ApiClient, run_id: &str) -> CliResult<()>;
 2. 分页：`--page` 默认 1，必须 `>=1`；`--page-size` 默认 20，范围 `1..=1000`；`--all` 忽略分页；非法值 clap 退出 2。
 3. 表格列：`# / runId / 名称 / 目标类型 / 状态 / 触发方式 / 开始时间 / 耗时`。
 4. 排序：先沿用 `GET /api/runs` 的 `COALESCE(started_at_ms, created_at_ms) DESC`，CLI 再按开始时间（缺失时用创建时间）稳定倒序，保证接口顺序变化时仍满足“最新在前”。
-5. JSON/YAML 输出 `{kind:"runs", total, page, page_size, items}`；每项含 `index`。
+5. JSON/YAML 输出 `{kind:"runs", total, page, pageSize, items}`；每项含 `index`。
 
 筛选实现与后端 `runs_export` 一致：
 

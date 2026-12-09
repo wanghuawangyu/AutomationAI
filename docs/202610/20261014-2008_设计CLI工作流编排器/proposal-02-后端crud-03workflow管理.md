@@ -11,6 +11,7 @@
 | 方法 | 路径 | 请求 Body | 响应 | 说明 |
 |-|-|-|-|-|
 | GET | `/api/workflows` | - | 分页列表 | 含 nodeCount |
+| GET | `/api/workflows/options` | - | 分页摘要 | 下拉/选择器；默认 1000 条/页 |
 | GET | `/api/workflows/{workflowId}` | - | Workflow | 完整定义 (nodes+edges) |
 | POST | `/api/workflows` | Workflow | Workflow | 创建 |
 | PUT | `/api/workflows/{workflowId}` | `{workflow, bumpVersion}` | Workflow | 更新 |
@@ -117,7 +118,7 @@
 > 以下为 Workflow 管理全部 API 的完整 HTTP 定义。通用约定：
 > - 基础路径 `/api`；路径参数中的 `workflowId` 为 32 位无连字符 UUID；**路径参数格式非法**（非 32 位无连字符 UUID）→ 400 `VALIDATION_ERROR`。
 > - 时间字段 JSON 中统一为 string（毫秒时间戳）。
-> - 列表分页 `page` / `page_size`（`page_size` ∈ 10 / 50 / 100 / 1000，默认 10）。
+> - 列表分页 `page` / `pageSize`（`pageSize` ∈ 1~1000，默认 10）。
 > - 错误响应统一格式 `{"error":{"code":"...","message":"..."}}`。
 
 **字段命名 ↔ 数据库列映射**（API 字段 camelCase ↔ `schema.sql` 列 snake_case）：
@@ -157,7 +158,7 @@
 | 参数 | 位置 | 类型 | 必填 | 默认 | 说明 |
 |-|-|-|-|-|-|
 | page | query | integer | 否 | 1 | 页码 |
-| page_size | query | integer | 否 | 10 | 每页条数，∈ {10,50,100,1000} |
+| pageSize | query | integer | 否 | 10 | 每页条数，∈ 1~1000 |
 | keyword | query | string | 否 | - | 模糊匹配 name / description |
 | needsUpdate | query | boolean | 否 | - | 按状态过滤：true=需要更新 / false=已同步 |
 | sort | query | string | 否 | `-createdAtMs` | 排序字段：name/version/createdAtMs/updatedAtMs，`-` 前缀降序 |
@@ -173,13 +174,13 @@
   ],
   "total": 3,
   "page": 1,
-  "page_size": 10
+  "pageSize": 10
 }
 ```
 
 > 列表项额外含 `nodeCount`（OP 节点数，不含 Start/End），其余字段同 Workflow 对象。
 
-**错误响应**：400 `VALIDATION_ERROR`（page_size/needsUpdate/sort 取值非法）。
+**错误响应**：400 `VALIDATION_ERROR`（pageSize/needsUpdate/sort 取值非法）。
 
 ---
 
@@ -1372,7 +1373,7 @@ impl WorkerHandle {
 - Repository 使用独立轻型查询，不得先 `wf_by_id` 全量加载再裁剪。
 - 详情接口仍返回完整 Workflow（含 `nodes` / `edges` / `inputs` / `outputs`）。
 - `GET /api/workflows/{workflowId}/outdated-nodes` 与 `needs-update` 接口保持不变。
-- 前端初始化只调用一次 `GET /api/workflows`；列表使用 `nodeCount / inputCount / outputCount / needsUpdate`，不读取 `nodes` / `inputs`。
+- 前端初始化只调用一次 `GET /api/workflows/options`；列表使用 `nodeCount / inputCount / outputCount / needsUpdate`，不读取 `nodes` / `inputs`。
 
 **验收**：
 

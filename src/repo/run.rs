@@ -1,8 +1,282 @@
 // job_runs / step_records 表：运行实例与步骤记录的读写与状态推进
 use super::utils::{q_map, stx};
+use super::SqlFilter;
 use crate::util::{now_ms, uuid32};
-use rusqlite::{params, Connection, Row, Transaction, TransactionBehavior};
+use rusqlite::{params, params_from_iter, Connection, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+
+#[derive(Debug, Default, Clone)]
+pub struct RunFilter {
+    pub status: Option<String>,
+    pub target_kind: Option<String>,
+    pub job_kind: Option<String>,
+    pub triggered_by: Option<String>,
+    pub workspace: Option<String>,
+    pub version: Option<String>,
+    pub time_range: Option<String>,
+    pub keyword: Option<String>,
+}
+
+fn nonempty(v: Option<&String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn check_enum(name: &str, val: &Option<String>, allowed: &[&str]) -> Result<(), String> {
+    if let Some(v) = val {
+        if !allowed.contains(&v.as_str()) {
+            return Err(format!("{} 取值非法: {}", name, v));
+        }
+    }
+    Ok(())
+}
+
+const STATUSES: &[&str] = &["waiting", "running", "terminating", "success", "failed", "cancelled", "timeout"];
+const TRIGGERS: &[&str] = &["manual", "schedule", "single_op", "single_workflow", "retry"];
+const TARGET_KINDS: &[&str] = &["op", "workflow"];
+const JOB_KINDS: &[&str] = &["persistent", "virtual"];
+const TIME_RANGES: &[&str] = &["last_1h", "last_24h", "last_2d", "last_3d", "last_5d", "last_30d"];
+
+impl RunFilter {
+    pub fn from_query(q: &HashMap<String, String>) -> Result<Self, String> {
+        let f = Self {
+            status: nonempty(q.get("status")),
+            target_kind: nonempty(q.get("targetKind")),
+            job_kind: nonempty(q.get("jobKind")),
+            triggered_by: nonempty(q.get("triggeredBy")),
+            workspace: nonempty(q.get("workspace")),
+            version: nonempty(q.get("version")),
+            time_range: nonempty(q.get("timeRange")),
+            keyword: nonempty(q.get("keyword")),
+        };
+        f.validate()
+    }
+
+    pub fn from_json(v: &Value) -> Result<Self, String> {
+        let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty());
+        let f = Self {
+            status: s("status"),
+            target_kind: s("targetKind"),
+            job_kind: s("jobKind"),
+            triggered_by: s("triggeredBy"),
+            workspace: s("workspace"),
+            version: s("version"),
+            time_range: s("timeRange"),
+            keyword: s("keyword"),
+        };
+        f.validate()
+    }
+
+    fn validate(self) -> Result<Self, String> {
+        check_enum("status", &self.status, STATUSES)?;
+        check_enum("targetKind", &self.target_kind, TARGET_KINDS)?;
+        check_enum("jobKind", &self.job_kind, JOB_KINDS)?;
+        check_enum("triggeredBy", &self.triggered_by, TRIGGERS)?;
+        check_enum("timeRange", &self.time_range, TIME_RANGES)?;
+        if let Some(v) = &self.version {
+            if !v.chars().all(|c| c.is_ascii_digit()) {
+                return Err(format!("version 须为数字: {}", v));
+            }
+        }
+        Ok(self)
+    }
+
+    pub fn to_filter(&self, now: i64) -> SqlFilter {
+        let mut f = SqlFilter::new();
+        f.eq("status", self.status.as_deref());
+        f.eq("target_kind", self.target_kind.as_deref());
+        f.eq("job_kind", self.job_kind.as_deref());
+        f.eq("triggered_by", self.triggered_by.as_deref());
+        f.eq("workspace", self.workspace.as_deref());
+        if let Some(v) = &self.version {
+            f.raw(
+                "job_version IS NOT NULL AND CAST(job_version AS TEXT) = ?",
+                vec![rusqlite::types::Value::Text(v.clone())],
+            );
+        }
+        if let Some(v) = &self.time_range {
+            let span = match v.as_str() {
+                "last_1h" => 3_600_000i64,
+                "last_24h" => 86_400_000,
+                "last_2d" => 172_800_000,
+                "last_3d" => 259_200_000,
+                "last_5d" => 432_000_000,
+                "last_30d" => 2_592_000_000,
+                _ => 0,
+            };
+            f.raw(
+                "started_at_ms IS NOT NULL AND CAST(started_at_ms AS INTEGER) >= ?",
+                vec![rusqlite::types::Value::Integer(now - span)],
+            );
+        }
+        f.keyword(&["name", "target_name"], self.keyword.as_deref());
+        f
+    }
+}
+
+fn run_summary_json(row: &Row) -> Value {
+    let m = q_map(row, &["run_id", "job_id", "job_kind", "job_version", "job_name", "triggered_by", "target_kind", "target_id", "target_version", "target_name", "name", "workspace", "status", "terminated_by", "timeout_step_id", "timeout_op_name", "retry_from_run_id", "retry_from_step_id", "started_at_ms", "finished_at_ms", "duration_ms", "created_at_ms", "updated_at_ms"]);
+    let target = if m["target_kind"].as_str() == Some("op") {
+        json!({"kind":"op","opId":m["target_id"],"opVersion":m["target_version"],"workflowId":Value::Null,"workflowVersion":Value::Null,"name":m["target_name"]})
+    } else {
+        json!({"kind":"workflow","opId":Value::Null,"opVersion":Value::Null,"workflowId":m["target_id"],"workflowVersion":m["target_version"],"name":m["target_name"]})
+    };
+    json!({
+        "runId": m["run_id"], "name": m["name"], "jobId": m["job_id"], "jobKind": m["job_kind"], "jobVersion": m["job_version"], "jobName": m["job_name"],
+        "triggeredBy": m["triggered_by"], "target": target,
+        "workspace": m["workspace"], "status": m["status"], "terminatedBy": m["terminated_by"],
+        "timeoutStepId": m["timeout_step_id"], "timeoutOpName": m["timeout_op_name"],
+        "retryFromRunId": m["retry_from_run_id"], "retryFromStepId": m["retry_from_step_id"],
+        "startedAtMs": m["started_at_ms"], "finishedAtMs": m["finished_at_ms"], "durationMs": m["duration_ms"],
+        "createdAtMs": m["created_at_ms"], "updatedAtMs": m["updated_at_ms"],
+        "failedStep": Value::Null, "canRetry": false, "canRetryReason": Value::Null
+    })
+}
+
+fn run_order() -> &'static str {
+    "COALESCE(CAST(started_at_ms AS INTEGER), CAST(created_at_ms AS INTEGER)) DESC, CAST(created_at_ms AS INTEGER) DESC, run_id DESC"
+}
+
+/// 管理列表后端分页：COUNT 与当前页在同一读事务内完成，列表不返回 inputs/steps。
+pub fn list_runs_page(
+    conn: &Connection,
+    filter: &RunFilter,
+    page_size: i64,
+    offset: i64,
+) -> Result<(Vec<Value>, i64), String> {
+    let f = filter.to_filter(now_ms());
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)
+        .map_err(|e| e.to_string())?;
+    let count_sql = format!("SELECT COUNT(*) FROM job_runs WHERE {}", f.where_sql());
+    let total: i64 = tx
+        .query_row(&count_sql, params_from_iter(f.params.iter()), |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let sql = format!(
+        "SELECT run_id,job_id,job_kind,job_version,job_name,triggered_by,target_kind,target_id,target_version,target_name,name,workspace,status,terminated_by,timeout_step_id,timeout_op_name,retry_from_run_id,retry_from_step_id,started_at_ms,finished_at_ms,duration_ms,created_at_ms,updated_at_ms \
+         FROM job_runs WHERE {} ORDER BY {} LIMIT ? OFFSET ?",
+        f.where_sql(),
+        run_order()
+    );
+    let mut st = tx.prepare(&sql).map_err(|e| e.to_string())?;
+    let mut params: Vec<rusqlite::types::Value> = f.params.clone();
+    params.push(rusqlite::types::Value::Integer(page_size));
+    params.push(rusqlite::types::Value::Integer(offset));
+    let items: Vec<Value> = st
+        .query_map(params_from_iter(params.iter()), |r| Ok(run_summary_json(r)))
+        .map_err(|e| e.to_string())?
+        .filter_map(|x| x.ok())
+        .collect();
+    drop(st);
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((items, total))
+}
+
+/// 导出专用：复用 RunFilter，按同一排序取全量完整 Run（含 steps）。
+pub fn list_runs_filtered(conn: &Connection, filter: &RunFilter) -> Result<Vec<Value>, String> {
+    let f = filter.to_filter(now_ms());
+    let sql = format!(
+        "SELECT run_id FROM job_runs WHERE {} ORDER BY {}",
+        f.where_sql(),
+        run_order()
+    );
+    let mut st = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let ids: Vec<String> = st
+        .query_map(params_from_iter(f.params.iter()), |r| r.get(0))
+        .map_err(|e| e.to_string())?
+        .filter_map(|x| x.ok())
+        .collect();
+    drop(st);
+    Ok(ids.iter().filter_map(|id| run_by_id(conn, id)).collect())
+}
+
+/// 当前页 Run 的最后一条 failed/timeout step；窗口函数每 Run 取一条。
+pub fn failed_steps_by_run_ids(
+    conn: &Connection,
+    run_ids: &[String],
+) -> Result<HashMap<String, Value>, String> {
+    if run_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let placeholders = vec!["?"; run_ids.len()].join(",");
+    let sql = format!(
+        "SELECT run_id,step_id,op_name FROM (
+           SELECT run_id,step_id,op_name,
+                  ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY CAST(created_at_ms AS INTEGER) DESC, activation_seq DESC, retry_seq DESC) AS rn
+           FROM step_records WHERE run_id IN ({}) AND status IN ('failed','timeout')
+         ) t WHERE rn=1",
+        placeholders
+    );
+    let mut st = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = st.query_map(params_from_iter(run_ids.iter()), |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            json!({"stepId": r.get::<_, String>(1)?, "opName": r.get::<_, String>(2)?}),
+        ))
+    }).map_err(|e| e.to_string())?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (rid, v) = row.map_err(|e| e.to_string())?;
+        out.insert(rid, v);
+    }
+    Ok(out)
+}
+
+/// 当前页涉及的 Workflow / Job 上下文批量查询：不逐条查详情，只用轻量字段。
+pub fn retry_context_by_ids(
+    conn: &Connection,
+    wf_ids: &[String],
+    job_ids: &[String],
+) -> (HashMap<String, Value>, HashMap<String, Value>) {
+    let mut wfs = HashMap::new();
+    if !wf_ids.is_empty() {
+        let placeholders = vec!["?"; wf_ids.len()].join(",");
+        let sql = format!(
+            "SELECT w.workflow_id,w.version,EXISTS(\
+               SELECT 1 FROM workflow_nodes n LEFT JOIN ops o ON o.op_id=n.op_id \
+               WHERE n.workflow_id=w.workflow_id AND n.kind='op' AND (o.op_id IS NULL OR o.version<>n.op_version)\
+             ) AS needs_update FROM workflows w WHERE w.workflow_id IN ({})",
+            placeholders
+        );
+        if let Ok(mut st) = conn.prepare(&sql) {
+            if let Ok(rows) = st.query_map(params_from_iter(wf_ids.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    json!({"version": r.get::<_, i64>(1)?, "needsUpdate": r.get::<_, i64>(2)? != 0}),
+                ))
+            }) {
+                wfs = rows.filter_map(|x| x.ok()).collect();
+            }
+        }
+    }
+    let mut jobs = HashMap::new();
+    if !job_ids.is_empty() {
+        let placeholders = vec!["?"; job_ids.len()].join(",");
+        let sql = format!(
+            "SELECT j.job_id,j.version,\
+               CASE json_extract(j.target, '$.kind') \
+                 WHEN 'op' THEN COALESCE((SELECT version FROM ops WHERE op_id=json_extract(j.target,'$.opId')),-1) <> COALESCE(json_extract(j.target,'$.opVersion'),-1)\
+                 WHEN 'workflow' THEN (\
+                   COALESCE((SELECT version FROM workflows WHERE workflow_id=json_extract(j.target,'$.workflowId')),-1) <> COALESCE(json_extract(j.target,'$.workflowVersion'),-1) \
+                   OR EXISTS(SELECT 1 FROM workflow_nodes n LEFT JOIN ops o ON o.op_id=n.op_id \
+                             WHERE n.workflow_id=json_extract(j.target,'$.workflowId') AND n.kind='op' AND (o.op_id IS NULL OR o.version<>n.op_version))\
+                 ) ELSE 1 END AS needs_update \
+             FROM jobs j WHERE j.job_id IN ({})",
+            placeholders
+        );
+        if let Ok(mut st) = conn.prepare(&sql) {
+            if let Ok(rows) = st.query_map(params_from_iter(job_ids.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    json!({"version": r.get::<_, i64>(1)?, "needsUpdate": r.get::<_, i64>(2)? != 0}),
+                ))
+            }) {
+                jobs = rows.filter_map(|x| x.ok()).collect();
+            }
+        }
+    }
+    (wfs, jobs)
+}
+
 
 
 pub fn step_json(row: &Row) -> Value {

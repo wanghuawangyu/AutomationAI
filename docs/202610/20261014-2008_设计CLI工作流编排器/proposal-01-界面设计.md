@@ -2704,8 +2704,8 @@ A ──🟢──→ B（OP 节点）──🟢──→ End   （有终结 OP�
 前端将搜索关键词和筛选条件作为 query 参数传给后端，后端返回过滤+分页后的结果：
 
 ```
-GET /api/clients?keyword=claude&type=prompt&page=1&page_size=10
-GET /api/runs?keyword=deploy&status=failed&triggeredBy=schedule&timeRange=last_2d&page=1&page_size=10
+GET /api/clients?keyword=claude&type=prompt&page=1&pageSize=10
+GET /api/runs?keyword=deploy&status=failed&triggeredBy=schedule&timeRange=last_2d&page=1&pageSize=10
 ```
 
 > 原型阶段使用前端 mock 过滤模拟；真实后端实现时替换为后端查询。

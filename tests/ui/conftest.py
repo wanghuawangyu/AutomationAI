@@ -336,22 +336,22 @@ def create_job(ctx, name, target, trigger, inputs=None, concurrency='skip', work
 
 
 def client_id_of(ctx, name):
-    st, r = ctx.api('/api/clients')
+    st, r = ctx.api('/api/clients?pageSize=1000')
     return [c for c in r['items'] if c['name'] == name][0]['clientId']
 
 
 def op_id_of(ctx, name):
-    st, r = ctx.api('/api/ops')
+    st, r = ctx.api('/api/ops?pageSize=1000')
     return [o for o in r['items'] if o['name'] == name][0]['opId']
 
 
 def wf_id_of(ctx, name):
-    st, r = ctx.api('/api/workflows')
+    st, r = ctx.api('/api/workflows?pageSize=1000')
     return [w for w in r['items'] if w['name'] == name][0]['workflowId']
 
 
 def job_id_of(ctx, name):
-    st, r = ctx.api('/api/jobs')
+    st, r = ctx.api('/api/jobs?pageSize=1000')
     return [j for j in r['items'] if j['name'] == name][0]['jobId']
 
 

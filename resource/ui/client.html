@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Client 管理 · AI 自动化</title>
 <script src="api.js"></script>
+<script src="list-page.js"></script>
 <link rel="stylesheet" href="sidebar.css" />
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
@@ -453,57 +454,45 @@
   var isNewClient = false;
   var editingClientId = null;   // 当前编辑的 Client（新建时为 null；供保存与测试接口使用）
 
-  // ---------- 分页状态 ----------
-  var allClients = [];
-  var currentPage = 1;
-  var pageSize = 10;
+  // ---------- 分页状态（ListPage 后端分页控制器） ----------
+  var clientList = null;
+  var clientSearchTimer = null;
 
   function changePageSize() {
-    pageSize = parseInt(document.getElementById('pageSize').value);
-    currentPage = 1;
-    renderClientList();
+    clientList.setPageSize(parseInt(document.getElementById('pageSize').value, 10) || 10);
   }
 
-  var fetchedClients = [];   // 最近一次接口返回的全量列表（前端 mock 过滤的数据源）
   var clientChipType = '';   // G12：类型 chip（全部 / prompt / bash / python / powershell）
 
-  /* G12：搜索框 + 类型 chip 生效（proposal-01 §18.1.1：Client 搜索匹配 名称 / 类型 / 二进制路径；§18.1.2：类型 chip）
-     §18.1.3 注：原型阶段以前端 mock 过滤模拟 */
+  /* G12：搜索框 + 类型 chip 生效（后端按 keyword/type 过滤） */
   function applyClientFilters() {
-    var kw = (document.getElementById('clientSearch').value || '').trim().toLowerCase();
-    allClients = fetchedClients.filter(function (c) {
-      if (clientChipType && c.type !== clientChipType) return false;
-      if (kw) {
-        var hay = [c.name, c.type, c.binaryPath || ''].join(' ').toLowerCase();
-        if (hay.indexOf(kw) < 0) return false;
-      }
-      return true;
-    });
-    currentPage = 1;
-    renderClientList();
+    if (clientSearchTimer) clearTimeout(clientSearchTimer);
+    clientSearchTimer = setTimeout(function () {
+      clientSearchTimer = null;
+      clientList.filterChanged();
+    }, 300);
   }
   function selectClientChip(el) {
     document.querySelectorAll('#clientChips .chip').forEach(function (c) { c.classList.remove('active'); });
     el.classList.add('active');
     clientChipType = el.dataset.type || '';
-    applyClientFilters();
+    clientList.filterChanged();
   }
 
   function changePage(delta) {
-    currentPage += delta;
-    renderClientList();
+    clientList.setPage(clientList.getState().page + delta);
   }
 
   // ---------- 渲染 Client 列表 ----------
-  function renderClientList(clients) {
-    if (clients) { allClients = clients; }
+  function renderClientList(items, meta) {
     var container = document.getElementById('clientList');
-    var total = allClients.length;
+    var total = meta.total;
+    var currentPage = meta.page;
+    var pageSize = meta.pageSize;
     var totalPages = Math.max(1, Math.ceil(total / pageSize));
-    if (currentPage > totalPages) currentPage = totalPages;
-    var start = (currentPage - 1) * pageSize;
-    var end = Math.min(start + pageSize, total);
-    var pageData = allClients.slice(start, end);
+    var pageData = items;
+    // 当前页数据进入详情缓存：options 只有摘要，列表行需可编辑/复制
+    pageData.forEach(function (c) { __upsert(CLIENTS, null, c, 'clientId'); });
 
     // 表头
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
@@ -605,11 +594,23 @@
     '</div>';
     container.insertAdjacentHTML('afterend', paginationHtml);
   }
-  // 调用接口获取数据（crud-01 3.1.1：列表响应 { items, total, page, page_size }，用 listItems 取数组）
+  // 调用接口获取当前页（控制器负责页码/每页条数/筛选/空页回退）
   function refreshClientList() {
-    mockFetch('/api/clients').then(function (res) { fetchedClients = listItems(res); applyClientFilters(); });
+    return clientList.refreshCurrent();
   }
-  refreshClientList();
+
+  clientList = ListPage.create({
+    endpoint: '/api/clients',
+    defaultPageSize: 10,
+    buildParams: function () {
+      return {
+        keyword: (document.getElementById('clientSearch').value || '').trim(),
+        type: clientChipType
+      };
+    },
+    render: renderClientList
+  });
+  clientList.reload({ resetPage: true });
 
   /* R6-S1：列表行一律用 data-* 传参 + 事件委托（name 允许任意 UTF-8 字符，不得拼进 onclick） */
   document.getElementById('clientList').addEventListener('click', function (e) {
@@ -750,6 +751,14 @@
     // 入参为列表传来的 clientId（兼容传 name 的旧调用）；编辑界面直接回填该 Client 的真实字段（crud-01 3.1）
     var c = CLIENT_BY_ID[clientIdOrName] || CLIENT_BY_NAME[clientIdOrName];
     if (!c) { alert('未找到 Client：' + clientIdOrName); return; }
+    // options 缓存只有摘要：先补详情，避免编辑界面丢 clientEnv / binaryPath
+    if (c.clientEnv === undefined || c.binaryPath === undefined) {
+      ensureClientDetail(c.clientId).then(function (full) {
+        if (!full || full.error) { alert(errorText(full) || '加载 Client 详情失败'); return; }
+        editClient(full.clientId, full.type);
+      }, function () { alert('加载 Client 详情失败'); });
+      return;
+    }
     isNewClient = false;
     editingClientId = c.clientId;
     listView.classList.remove('active');
@@ -845,18 +854,19 @@
 
   /* 复制 Client：深拷贝为新 Client（name 加 _copy 后缀），POST /api/clients */
   function dupClient(clientId) {
-    var src = CLIENT_BY_ID[clientId];
-    if (!src) return;
-    var copy = Object.assign({}, src, {
-      clientId: __uid32(), name: src.name + '_copy',
-      clientEnv: JSON.parse(JSON.stringify(src.clientEnv || [])),   // 深拷贝，避免与原数组共享引用
-      createdAtMs: String(Date.now()), updatedAtMs: String(Date.now())
-    });
-    mockFetch('/api/clients', { method: 'POST', body: JSON.stringify(copy) }).then(function (res) {
-      if (res && res.error) { alert(errorText(res)); return; }
-      refreshClientList();
-      if (res && res.name) editClient(res.name, res.type);   // TC-C1a：复制后自动进入编辑界面（字段回显校验用）
-    });
+    ensureClientDetail(clientId).then(function (src) {
+      if (!src || src.error) { alert(errorText(src) || '加载 Client 详情失败'); return; }
+      var copy = Object.assign({}, src, {
+        clientId: __uid32(), name: src.name + '_copy',
+        clientEnv: JSON.parse(JSON.stringify(src.clientEnv || [])),   // 深拷贝，避免与原数组共享引用
+        createdAtMs: String(Date.now()), updatedAtMs: String(Date.now())
+      });
+      mockFetch('/api/clients', { method: 'POST', body: JSON.stringify(copy) }).then(function (res) {
+        if (res && res.error) { alert(errorText(res)); return; }
+        refreshClientList();
+        if (res && res.name) editClient(res.clientId, res.type);   // TC-C1a：复制后自动进入编辑界面（字段回显校验用）
+      });
+    }, function () { alert('加载 Client 详情失败'); });
   }
 
   /* 删除 Client：确认后 DELETE /api/clients/{clientId} */

@@ -1,8 +1,9 @@
-// API 层入口：模块声明与路由表（列表统一 {items,total,page,page_size}；错误统一 {"error":{code,message}}）
+// API 层入口：模块声明与路由表（列表统一 {items,total,page,pageSize}；错误统一 {"error":{code,message}}）
 pub mod client;
 pub mod history;
 pub mod job;
 pub mod op;
+pub mod paging;
 pub mod run;
 pub mod settings_api;
 pub mod static_file;
@@ -29,18 +30,21 @@ pub fn build_router(app: std::sync::Arc<App>) -> axum::Router {
         .route("/api/workspaces", get(settings_api::workspaces))
         // Client
         .route("/api/clients", get(client::clients_list).post(client::clients_create))
+        .route("/api/clients/options", get(client::clients_options))
         .route("/api/clients/import", post(client::client_import))
         .route("/api/clients/:id", get(client::client_get).put(client::client_put).delete(client::client_delete))
         .route("/api/clients/:id/test", post(client::client_test))
         .route("/api/clients/:id/export", post(client::client_export))
         // OP
         .route("/api/ops", get(op::ops_list).post(op::ops_create))
+        .route("/api/ops/options", get(op::ops_options))
         .route("/api/ops/import", post(op::op_import))
         .route("/api/ops/:id", get(op::op_get).put(op::op_put).delete(op::op_delete))
         .route("/api/ops/:id/execute", post(op::op_execute))
         .route("/api/ops/:id/export", post(op::op_export))
         // Workflow
         .route("/api/workflows", get(workflow::workflows_list).post(workflow::workflows_create))
+        .route("/api/workflows/options", get(workflow::workflows_options))
         .route("/api/workflows/import", post(workflow::workflow_import))
         .route("/api/workflows/:id", get(workflow::workflow_get).put(workflow::workflow_put).delete(workflow::workflow_delete))
         .route("/api/workflows/:id/validate", post(workflow::workflow_validate))
@@ -50,6 +54,7 @@ pub fn build_router(app: std::sync::Arc<App>) -> axum::Router {
         .route("/api/workflows/:id/export", post(workflow::workflow_export))
         // Job
         .route("/api/jobs", get(job::jobs_list).post(job::jobs_create))
+        .route("/api/jobs/options", get(job::jobs_options))
         .route("/api/jobs/import", post(job::job_import))
         .route("/api/jobs/:id", get(job::job_get).put(job::job_put).delete(job::job_delete))
         .route("/api/jobs/:id/run", post(job::job_run))

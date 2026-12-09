@@ -63,7 +63,7 @@ fn ut_005_b64_decode_invalid_returns_none() {
     assert_eq!(b64_decode("  YWJj  ").unwrap(), b"abc", "首尾空白被 trim");
 }
 
-// ---------- err_json / list_json ----------
+// ---------- err_json ----------
 
 /// 错误响应体为 `{"error":{"code","message"}}`，正常路径
 #[test]
@@ -71,18 +71,6 @@ fn ut_006_err_json_structure() {
     let v = err_json("VALIDATION_ERROR", "workspace 缺失/空");
     assert_eq!(v["error"]["code"], json!("VALIDATION_ERROR"));
     assert_eq!(v["error"]["message"], json!("workspace 缺失/空"));
-}
-
-/// 列表响应体包含 `items/total/page/page_size` 且计数一致，正常路径
-#[test]
-fn ut_007_list_json_structure() {
-    let v = list_json(vec![json!(1), json!(2)]);
-    assert_eq!(v["total"], json!(2));
-    assert_eq!(v["page"], json!(1));
-    assert_eq!(v["page_size"], json!(10));
-    assert_eq!(v["items"].as_array().unwrap().len(), 2);
-    let empty = list_json(vec![]);
-    assert_eq!(empty["total"], json!(0));
 }
 
 // ---------- bad_file_name：文件名安全校验（D5 定稿，008~009） ----------

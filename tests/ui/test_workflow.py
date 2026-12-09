@@ -40,7 +40,7 @@ def test_tc_w3_workflow_list(page, server, ctx):
     def search(kw):
         page.fill('#wfSearch', kw)
         page.dispatch_event('#wfSearch', 'input')
-        page.wait_for_timeout(300)
+        page.wait_for_timeout(800)
         return len(rows_text(page))
 
     assert search('deploy') == 2
@@ -56,7 +56,7 @@ def test_tc_w3_workflow_list(page, server, ctx):
     chips = page.locator('#wfChips')
     def chip_count(label):
         chips.locator('button.chip', has_text=label).first.click()
-        page.wait_for_timeout(300)
+        page.wait_for_timeout(800)
         return len(rows_text(page))
     assert chip_count('需要更新') == 3
     assert chip_count('已同步') == 8
@@ -65,22 +65,24 @@ def test_tc_w3_workflow_list(page, server, ctx):
     chip_count('需要更新')
     page.fill('#wfSearch', 'deploy')
     page.dispatch_event('#wfSearch', 'input')
-    page.wait_for_timeout(120)
+    page.wait_for_timeout(800)
     assert len(rows_text(page)) == 1
     page.fill('#wfSearch', '')
     page.dispatch_event('#wfSearch', 'input')
     chip_count('全部')
 
     # 8. 分页 10+1
-    assert page.locator('#pageInfo').first.inner_text().strip() == '1 / 2'
+    wait_for(lambda: page.locator('#pageInfo').first.inner_text().strip() == '1 / 2', desc='wf reset page')
     assert len(rows_text(page)) == 10
     page.locator('#nextPage').first.click()
+    wait_for(lambda: page.locator('#pageInfo').first.inner_text().strip() == '2 / 2', desc='wf page 2')
     assert len(rows_text(page)) == 1
     page.locator('#prevPage').first.click()
+    wait_for(lambda: page.locator('#pageInfo').first.inner_text().strip() == '1 / 2', desc='wf back page 1')
 
     # 9. 每页 50 → 全量 11 条
     page.locator('#pageSize').first.select_option('50')
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(800)
     assert len(rows_text(page)) == 11
 
     # 10. 最后更新时间列
@@ -119,7 +121,7 @@ def test_tc_w4_workflow_canvas_op_title_and_dynamic_size(page, server, ctx):
 
     page.goto(server.url('workflow.html'))
     page.locator('#pageSize').first.select_option('50')
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(800)
     page.locator('tbody tr', has_text='wf_canvas_dynamic').first.locator('td').first.click()
     wait_for(lambda: page.locator('.detail-row:visible .dag-node').count() == 3, desc='dynamic canvas nodes')
 
@@ -157,7 +159,7 @@ def test_tc_w4b_workflow_detail_canvas_horizontal_scroll(page, server, ctx):
 
     page.goto(server.url('workflow.html'))
     page.locator('#pageSize').first.select_option('50')
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(800)
     page.locator('tbody tr', has_text='wf_canvas_hscroll').first.locator('td').first.click()
     wait_for(lambda: page.locator('.detail-row:visible .dag-node').count() == 3, desc='hscroll canvas nodes')
 
@@ -194,7 +196,7 @@ def test_tc_w4c_workflow_detail_node_shows_client(page, server, ctx):
 
     page.goto(server.url('workflow.html'))
     page.locator('#pageSize').first.select_option('50')
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(800)
     page.locator('tbody tr', has_text='wf_detail_client').first.locator('td').first.click()
     wait_for(lambda: page.locator('.detail-row:visible .dag-node').count() == 3,
              desc='detail canvas for client')
@@ -224,7 +226,7 @@ def test_tc_w1b_workflow_editor_canvas_adaptive(page, server, ctx):
 
     page.goto(server.url('workflow.html'))
     page.locator('#pageSize').first.select_option('50')
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(800)
     page.locator('tbody tr', has_text='wf_editor_adaptive').first.locator('button:has-text("编辑")').click()
     wait_for(lambda: page.locator('#dagCanvas .dag-node').count() == 3, desc='editor adaptive nodes')
 
@@ -234,7 +236,7 @@ def test_tc_w1b_workflow_editor_canvas_adaptive(page, server, ctx):
 
     # 宽屏：容器不动，画布预设为容器 1.5 倍宽、2 倍高；双滚动条始终可见
     page.set_viewport_size({'width': 1920, 'height': 950})
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(800)
     sw = scroller.evaluate('el => el.clientWidth')
     assert page.locator('#dagCard').evaluate('el => el.offsetHeight') == 600
     assert canvas.evaluate('el => el.offsetWidth') >= round(sw * 1.5)
@@ -278,7 +280,7 @@ def test_tc_w2_workflow_lifecycle(page, server, ctx):
     page.goto(server.url('workflow.html'))
     page.on('dialog', lambda d: d.accept())
     page.locator('#pageSize').first.select_option('50')
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(800)
     wait_for(lambda: any('wf_deploy_prod' in t for t in rows_text(page)))
 
     B_name = src['name']
@@ -351,7 +353,7 @@ def test_tc_w1_workflow_editor(page, server, ctx):
               p.style.width = '240px'; p.style.flexBasis = '240px'; }
     """)
     page.evaluate("window.scrollTo(0, 0)")
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(800)
     wait_for(lambda: page.locator('#dagCanvas .dag-node').count() == 2)   # Start + End
     assert page.locator('#nodePanelBody').inner_text().find('请在画布中选择一个节点') >= 0
 
@@ -359,7 +361,7 @@ def test_tc_w1_workflow_editor(page, server, ctx):
     def lib_count(kw):
         page.fill('#opLibSearch', kw)
         page.dispatch_event('#opLibSearch', 'input')
-        page.wait_for_timeout(120)
+        page.wait_for_timeout(800)
         return page.locator('#opLibList .op-lib-item').count()
     assert lib_count('review') == 1
     assert lib_count('') == 11
@@ -367,7 +369,7 @@ def test_tc_w1_workflow_editor(page, server, ctx):
     assert lib_count('zzz') == 0
     page.fill('#opLibSearch', 'review')
     page.dispatch_event('#opLibSearch', 'input')
-    page.wait_for_timeout(120)
+    page.wait_for_timeout(800)
 
     # 2.1 拖拽 OP 到画布（HTML5 DnD 派发）
     item = page.locator('#opLibList .op-lib-item', has_text='op_prompt_review').first
@@ -454,7 +456,7 @@ def test_tc_w1_workflow_editor(page, server, ctx):
     # 取消语义：改后取消 → 还原
     page.locator('#nodePanelBody .binding-item input[type=text]').first.fill('changed')
     page.click('#nodePanelFoot button:has-text("取消")')
-    page.wait_for_timeout(120)
+    page.wait_for_timeout(800)
 
     # 7. 添加重试 / 删除重试
     page.click('#nodePanelBody button:has-text("＋ 添加重试")')
@@ -464,10 +466,10 @@ def test_tc_w1_workflow_editor(page, server, ctx):
     page.locator('#nodePanelBody .rg-row select').nth(1).select_option('exponential')
     page.locator('#nodePanelBody .rg-row input[type=number]').nth(1).fill('200')
     page.click('#nodePanelFoot button:has-text("保存")')
-    page.wait_for_timeout(120)
+    page.wait_for_timeout(800)
     page.click('#nodePanelBody button:has-text("删除重试")')
     page.click('#nodePanelFoot button:has-text("保存")')
-    page.wait_for_timeout(120)
+    page.wait_for_timeout(800)
 
     # 8.1 保存（默认「不更新版本」）→ 回列表核对名称/版本/节点数
     page.click('button:has-text("保存")')

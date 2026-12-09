@@ -1,9 +1,74 @@
 // jobs 表：Job 定义（执行载体）的 CRUD 与行结构
 use super::utils::{q_map, stx, txt};
 use super::workflow::wf_needs_update_light;
-use crate::util::{now_ms, uuid32};
-use rusqlite::{params, Connection, Row};
+use super::{parse_bool_param, SqlFilter};
+use rusqlite::{params, params_from_iter, Connection, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+
+#[derive(Debug, Default, Clone)]
+pub struct JobFilter {
+    pub keyword: Option<String>,
+    pub needs_update: Option<bool>,
+    pub last_failed: Option<bool>,
+    pub enabled: Option<bool>,
+}
+
+impl JobFilter {
+    pub fn from_query(
+        q: &std::collections::HashMap<String, String>,
+        with_enabled: bool,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            keyword: q.get("keyword").cloned(),
+            needs_update: parse_bool_param(q.get("needsUpdate"), "needsUpdate")?,
+            last_failed: parse_bool_param(q.get("lastFailed"), "lastFailed")?,
+            enabled: if with_enabled {
+                parse_bool_param(q.get("enabled"), "enabled")?
+            } else {
+                None
+            },
+        })
+    }
+
+    fn sql_filter(&self) -> SqlFilter {
+        let mut f = SqlFilter::new();
+        f.keyword(&["name", "target_name", "description"], self.keyword.as_deref());
+        if let Some(v) = self.needs_update {
+            f.raw("needs_update = ?", vec![rusqlite::types::Value::Integer(v as i64)]);
+        }
+        if self.last_failed == Some(true) {
+            f.raw(
+                "last_status IN ('failed','timeout','cancelled')",
+                Vec::new(),
+            );
+        }
+        if let Some(v) = self.enabled {
+            f.raw("enabled = ?", vec![rusqlite::types::Value::Integer(v as i64)]);
+        }
+        f
+    }
+}
+
+const JOB_CTE: &str = "WITH job_rows AS (
+    SELECT j.*,
+      CASE json_extract(j.target, '$.kind')
+        WHEN 'op' THEN (SELECT name FROM ops WHERE op_id = json_extract(j.target, '$.opId'))
+        WHEN 'workflow' THEN (SELECT name FROM workflows WHERE workflow_id = json_extract(j.target, '$.workflowId'))
+      END AS target_name,
+      CASE json_extract(j.target, '$.kind')
+        WHEN 'op' THEN COALESCE((SELECT version FROM ops WHERE op_id = json_extract(j.target, '$.opId')), -1) <> COALESCE(json_extract(j.target, '$.opVersion'), -1)
+        WHEN 'workflow' THEN (
+          COALESCE((SELECT version FROM workflows WHERE workflow_id = json_extract(j.target, '$.workflowId')), -1) <> COALESCE(json_extract(j.target, '$.workflowVersion'), -1)
+          OR EXISTS(SELECT 1 FROM workflow_nodes n LEFT JOIN ops o ON o.op_id=n.op_id
+                    WHERE n.workflow_id=json_extract(j.target, '$.workflowId') AND n.kind='op'
+                      AND (o.op_id IS NULL OR o.version<>n.op_version))
+        )
+        ELSE 1
+      END AS needs_update,
+      (SELECT r.status FROM job_runs r WHERE r.job_id=j.job_id
+       ORDER BY CAST(r.created_at_ms AS INTEGER) DESC, r.run_id DESC LIMIT 1) AS last_status
+    FROM jobs j)";
 
 
 fn job_base_json(conn: &Connection, row: &Row, with_inputs: bool) -> Value {
@@ -82,8 +147,153 @@ pub fn list_jobs(conn: &Connection) -> Vec<Value> {
 pub fn list_jobs_summary(conn: &Connection) -> Vec<Value> {
     let mut st = conn.prepare(
         "SELECT job_id,name,description,kind,version,target,workspace,trigger,concurrency,enabled,created_at_ms,updated_at_ms \
-         FROM jobs ORDER BY created_at_ms DESC").unwrap();
+         FROM jobs ORDER BY created_at_ms DESC, job_id DESC").unwrap();
     st.query_map([], |r| Ok(job_summary_json(conn, r))).unwrap().filter_map(|x| x.ok()).collect()
+}
+
+fn job_page_json(row: &Row) -> Value {
+    let m = q_map(row, &["job_id", "name", "description", "kind", "version", "target", "workspace", "trigger", "concurrency", "enabled", "created_at_ms", "updated_at_ms", "target_name", "needs_update", "last_run_id"]);
+    let target = m["target"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null);
+    json!({
+        "jobId": m["job_id"], "name": m["name"], "description": m["description"], "kind": m["kind"], "version": m["version"],
+        "target": target,
+        "targetName": m["target_name"].as_str().unwrap_or("(已删除)"),
+        "workspace": m["workspace"],
+        "trigger": m["trigger"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null),
+        "concurrency": m["concurrency"], "enabled": m["enabled"].as_i64().unwrap_or(0) == 1,
+        "needsUpdate": m["needs_update"].as_i64().unwrap_or(1) != 0,
+        "lastRun": Value::Null,
+        "_lastRunId": m["last_run_id"],
+        "createdAtMs": m["created_at_ms"], "updatedAtMs": m["updated_at_ms"]
+    })
+}
+
+/// 当前页 Run ID → 最近运行摘要，一次 IN 查询完成，禁止逐 Job 查询。
+pub fn last_runs_by_ids(conn: &Connection, run_ids: &[String]) -> HashMap<String, Value> {
+    if run_ids.is_empty() {
+        return HashMap::new();
+    }
+    let placeholders = vec!["?"; run_ids.len()].join(",");
+    let sql = format!(
+        "SELECT run_id,status,started_at_ms,finished_at_ms,duration_ms FROM job_runs WHERE run_id IN ({})",
+        placeholders
+    );
+    let mut st = match conn.prepare(&sql) {
+        Ok(s) => s,
+        Err(_) => return HashMap::new(),
+    };
+    let rows = st.query_map(params_from_iter(run_ids.iter()), |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            json!({
+                "runId": r.get::<_, String>(0)?,
+                "status": r.get::<_, String>(1)?,
+                "startedAtMs": r.get::<_, Option<String>>(2)?,
+                "finishedAtMs": r.get::<_, Option<String>>(3)?,
+                "durationMs": r.get::<_, Option<i64>>(4)?,
+            }),
+        ))
+    });
+    rows.map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+}
+
+fn collect_last_run_id(items: &[Value]) -> Vec<String> {
+    let mut ids: Vec<String> = items
+        .iter()
+        .filter_map(|v| v["_lastRunId"].as_str().map(|s| s.to_string()))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+fn attach_last_runs(conn: &Connection, items: &mut [Value]) {
+    let ids = collect_last_run_id(items);
+    let map = last_runs_by_ids(conn, &ids);
+    for it in items.iter_mut() {
+        let last_run_id = it["_lastRunId"].as_str().map(|s| s.to_string());
+        it["lastRun"] = last_run_id
+            .and_then(|id| map.get(&id).cloned())
+            .unwrap_or(Value::Null);
+        if let Some(o) = it.as_object_mut() {
+            o.remove("_lastRunId");
+        }
+    }
+}
+
+pub fn list_jobs_page(
+    conn: &Connection,
+    filter: &JobFilter,
+    page_size: i64,
+    offset: i64,
+) -> Result<(Vec<Value>, i64), String> {
+    let f = filter.sql_filter();
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)
+        .map_err(|e| e.to_string())?;
+    let count_sql = format!("{} SELECT COUNT(*) FROM job_rows WHERE {}", JOB_CTE, f.where_sql());
+    let total: i64 = tx
+        .query_row(&count_sql, params_from_iter(f.params.iter()), |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let sql = format!(
+        "{} , page_rows AS (SELECT * FROM job_rows WHERE {} ORDER BY created_at_ms DESC, job_id DESC LIMIT ? OFFSET ?) \
+         SELECT p.*, (SELECT r.run_id FROM job_runs r WHERE r.job_id=p.job_id \
+                      ORDER BY CAST(r.created_at_ms AS INTEGER) DESC, r.run_id DESC LIMIT 1) AS last_run_id \
+         FROM page_rows p ORDER BY p.created_at_ms DESC, p.job_id DESC",
+        JOB_CTE,
+        f.where_sql()
+    );
+    let mut st = tx.prepare(&sql).map_err(|e| e.to_string())?;
+    let mut params: Vec<rusqlite::types::Value> = f.params.clone();
+    params.push(rusqlite::types::Value::Integer(page_size));
+    params.push(rusqlite::types::Value::Integer(offset));
+    let mut items: Vec<Value> = st
+        .query_map(params_from_iter(params.iter()), |r| Ok(job_page_json(r)))
+        .map_err(|e| e.to_string())?
+        .filter_map(|x| x.ok())
+        .collect();
+    drop(st);
+    attach_last_runs(&tx, &mut items);
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((items, total))
+}
+
+pub fn list_jobs_options(
+    conn: &Connection,
+    filter: &JobFilter,
+    page_size: i64,
+    offset: i64,
+) -> Result<(Vec<Value>, i64), String> {
+    let f = filter.sql_filter();
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)
+        .map_err(|e| e.to_string())?;
+    let count_sql = format!("{} SELECT COUNT(*) FROM job_rows WHERE {}", JOB_CTE, f.where_sql());
+    let total: i64 = tx
+        .query_row(&count_sql, params_from_iter(f.params.iter()), |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let sql = format!(
+        "{} SELECT job_id,name,version,enabled,json_extract(target,'$.kind') AS target_kind \
+         FROM job_rows WHERE {} ORDER BY created_at_ms DESC, job_id DESC LIMIT ? OFFSET ?",
+        JOB_CTE,
+        f.where_sql()
+    );
+    let mut st = tx.prepare(&sql).map_err(|e| e.to_string())?;
+    let mut params: Vec<rusqlite::types::Value> = f.params.clone();
+    params.push(rusqlite::types::Value::Integer(page_size));
+    params.push(rusqlite::types::Value::Integer(offset));
+    let items: Vec<Value> = st
+        .query_map(params_from_iter(params.iter()), |r| {
+            let m = q_map(r, &["job_id", "name", "version", "enabled", "target_kind"]);
+            Ok(json!({
+                "jobId": m["job_id"], "name": m["name"], "version": m["version"],
+                "enabled": m["enabled"].as_i64().unwrap_or(0) == 1, "targetKind": m["target_kind"]
+            }))
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(|x| x.ok())
+        .collect();
+    drop(st);
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((items, total))
 }
 pub fn insert_job(conn: &Connection, j: &Value, id: &str, version: i64, now: &str) {
     conn.execute(

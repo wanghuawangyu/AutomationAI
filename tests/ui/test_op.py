@@ -177,7 +177,7 @@ def test_tc_o2_op_list(page, server, ctx):
     def search(kw):
         page.fill('#opSearch', kw)
         page.dispatch_event('#opSearch', 'input')
-        page.wait_for_timeout(120)
+        page.wait_for_timeout(800)
         return len(rows_text(page))
 
     assert search('gemini') == 1
@@ -192,14 +192,15 @@ def test_tc_o2_op_list(page, server, ctx):
     page.dispatch_event('#opSearch', 'input')
 
     # 6. 分页 10+1
-    assert page.locator('#pageInfo').first.inner_text().strip() == '1 / 2'
+    wait_for(lambda: page.locator('#pageInfo').first.inner_text().strip() == '1 / 2', desc='op reset page')
     assert len(rows_text(page)) == 10
     page.locator('#nextPage').first.click()
+    wait_for(lambda: page.locator('#pageInfo').first.inner_text().strip() == '2 / 2', desc='op page 2')
     assert len(rows_text(page)) == 1
 
     # 7. 每页 50
     page.locator('#pageSize').first.select_option('50')
-    page.wait_for_timeout(150)
+    page.wait_for_timeout(800)
     assert len(rows_text(page)) == 11
 
     # 8. 最后更新时间列

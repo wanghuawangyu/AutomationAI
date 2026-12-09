@@ -231,7 +231,7 @@ end
 
 无新增、无修改。使用现有：
 
-- `GET /api/runs`：列表数据源，响应 `{ items, total, page, page_size }`。
+- `GET /api/runs`：列表数据源，响应 `{ items, total, page, pageSize }`。
 - `GET /api/runs/{runId}`：详情与状态刷新数据源。
 - `GET /api/runs/{runId}/steps/{stepId}/output`：OP 实时输出，语义不变。
 

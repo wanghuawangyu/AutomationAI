@@ -1,43 +1,56 @@
+use super::paging::{page_json, parse_options_query, parse_page_query};
 use super::utils::*;
 use super::Resp;
 use crate::engine;
 use crate::io;
 use crate::repo;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-pub async fn jobs_list(State(app): State<std::sync::Arc<App>>) -> Resp {
-    let mut items = db(&app, |c| repo::list_jobs_summary(c));
-    for it in items.iter_mut() {
-        it["lastRun"] = db(&app, |c| last_run_summary(c, it["jobId"].as_str().unwrap_or("")));
+pub async fn jobs_list(
+    State(app): State<std::sync::Arc<App>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Resp {
+    let pq = match parse_page_query(&q, 10) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
+    let offset = pq.offset().unwrap_or(0);
+    let filter = match repo::JobFilter::from_query(&q, false) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
+    match db(&app, |c| repo::list_jobs_page(c, &filter, pq.page_size, offset)) {
+        Ok((items, total)) => ok(page_json(items, total, pq)),
+        Err(e) => {
+            log::error!("jobs_list 失败: {}", e);
+            err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Job 列表查询失败")
+        }
     }
-    ok(list_json(items))
 }
 
-fn last_run_summary(c: &rusqlite::Connection, job_id: &str) -> Value {
-    let run_id: Option<String> = c.query_row(
-        "SELECT run_id FROM job_runs WHERE job_id=?1 ORDER BY CAST(created_at_ms AS INTEGER) DESC LIMIT 1",
-        params![job_id], |r| r.get(0)).ok();
-    match run_id {
-        None => Value::Null,
-        Some(rid) => {
-            let _ = c;
-            let conn_unsafe: Option<&rusqlite::Connection> = None;
-            let _ = conn_unsafe;
-            // 直接内联查询 5 字段摘要
-            let row = c.query_row("SELECT run_id,status,started_at_ms,finished_at_ms,duration_ms FROM job_runs WHERE run_id=?1",
-                params![rid], |r| Ok(json!({
-                    "runId": r.get::<_, String>(0).unwrap_or_default(),
-                    "status": r.get::<_, String>(1).unwrap_or_default(),
-                    "startedAtMs": r.get::<_, Option<String>>(2).unwrap_or(None),
-                    "finishedAtMs": r.get::<_, Option<String>>(3).unwrap_or(None),
-                    "durationMs": r.get::<_, Option<i64>>(4).unwrap_or(None),
-                })));
-            row.unwrap_or(Value::Null)
+pub async fn jobs_options(
+    State(app): State<std::sync::Arc<App>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Resp {
+    let pq = match parse_options_query(&q) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
+    let offset = pq.offset().unwrap_or(0);
+    let filter = match repo::JobFilter::from_query(&q, true) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
+    match db(&app, |c| repo::list_jobs_options(c, &filter, pq.page_size, offset)) {
+        Ok((items, total)) => ok(page_json(items, total, pq)),
+        Err(e) => {
+            log::error!("jobs_options 失败: {}", e);
+            err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Job options 查询失败")
         }
     }
 }

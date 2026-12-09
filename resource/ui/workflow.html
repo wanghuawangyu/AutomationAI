@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Workflow 管理 · AI 自动化</title>
 <script src="api.js"></script>
+<script src="list-page.js"></script>
 <link rel="stylesheet" href="sidebar.css" />
 <script src="history-tabs.js"></script>
 <link rel="stylesheet" href="workflow-canvas.css" />
@@ -588,8 +589,9 @@
   var NODE_W = 130, NODE_H = 46;
 
   /* ==================== OP 库数据 ==================== */
-  /* OP 库数据：直接复用 api.js 的 OPS（API 结构：opId / name / type / version / timeoutSeconds / inputs[] / outputs[]） */
-  var OP_LIB = OPS;
+  /* OP 库按服务端 keyword 查询，最多 1000 条/页；OPS 仅作 name → 摘要映射 */
+  var OP_LIB = [];
+  var opLibTimer = null;
 
   var TYPE_ICON = { prompt: '💬', bash: '🐚', python: '🐍', powershell: '⚡' };
 
@@ -732,57 +734,43 @@
   }
 
   /* ==================== 渲染 Workflow 列表 ==================== */
-  /* ---------- 分页状态 ---------- */
-  var allWorkflows = [];
-  var fetchedWorkflows = [];   // 最近一次接口返回的全量列表（前端 mock 过滤的数据源）
-  var currentPage = 1;
-  var pageSize = 10;
+  /* ---------- 分页状态（ListPage 后端分页控制器） ---------- */
+  var workflowList = null;
   var wfChipFilter = 'all';    // G12：状态 chip（全部 / 需要更新 / 已同步）
+  var wfSearchTimer = null;
 
-  /* G12：搜索框 + chip 生效（proposal-01 §18.1.1：Workflow 搜索匹配 名称 / 描述；§18.1.2：状态 chip）
-     §18.1.3 注：原型阶段以前端 mock 过滤模拟，真实后端传 keyword / needsUpdate 参数 */
+  /* G12：搜索框 + chip 生效（后端按 keyword / needsUpdate 过滤） */
   function applyWorkflowFilters() {
-    var kw = (document.getElementById('wfSearch').value || '').trim().toLowerCase();
-    allWorkflows = fetchedWorkflows.filter(function (w) {
-      if (wfChipFilter === 'needs_update' && !w.needsUpdate) return false;
-      if (wfChipFilter === 'synced' && w.needsUpdate) return false;
-      if (kw) {
-        var hay = [w.name, w.description || ''].join(' ').toLowerCase();
-        if (hay.indexOf(kw) < 0) return false;
-      }
-      return true;
-    });
-    currentPage = 1;
-    renderWorkflowList();
+    if (wfSearchTimer) clearTimeout(wfSearchTimer);
+    wfSearchTimer = setTimeout(function () {
+      wfSearchTimer = null;
+      workflowList.filterChanged();
+    }, 300);
   }
   function selectWfChip(el) {
     document.querySelectorAll('#wfChips .chip').forEach(function (c) { c.classList.remove('active'); });
     el.classList.add('active');
     wfChipFilter = el.dataset.filter || 'all';
-    applyWorkflowFilters();
+    workflowList.filterChanged();
   }
 
   function changePageSize() {
-    pageSize = parseInt(document.getElementById('pageSize').value);
-    currentPage = 1;
-    renderWorkflowList();
+    workflowList.setPageSize(parseInt(document.getElementById('pageSize').value, 10) || 10);
   }
 
   function changePage(delta) {
-    currentPage += delta;
-    renderWorkflowList();
+    workflowList.setPage(workflowList.getState().page + delta);
   }
 
-  function renderWorkflowList(workflows) {
-    if (workflows) { allWorkflows = workflows; }
+  function renderWorkflowList(items, meta) {
     var container = document.getElementById('workflowList');
 
-    var total = allWorkflows.length;
+    var total = meta.total;
+    var currentPage = meta.page;
+    var pageSize = meta.pageSize;
     var totalPages = Math.max(1, Math.ceil(total / pageSize));
-    if (currentPage > totalPages) currentPage = totalPages;
-    var start = (currentPage - 1) * pageSize;
-    var end = Math.min(start + pageSize, total);
-    var pageData = allWorkflows.slice(start, end);
+    var pageData = items;
+    pageData.forEach(function (w) { __upsert(WORKFLOWS, null, w, 'workflowId'); });
 
     // 表头
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
@@ -835,14 +823,22 @@
     document.getElementById('prevPage').disabled = currentPage <= 1;
     document.getElementById('nextPage').disabled = currentPage >= totalPages;
   }
-  // 调用接口获取数据（crud-03 3.3.1：列表响应 { items, total, page, page_size }，用 listItems 取数组）
+  // 调用接口获取当前页（控制器负责页码/每页条数/筛选/空页回退）
   function refreshWorkflowList() {
-    mockFetch('/api/workflows').then(function (res) { fetchedWorkflows = listItems(res); applyWorkflowFilters(); });
+    return workflowList.refreshCurrent();
   }
-  function initWorkflowList() {
-    ensureWorkflows().then(function (res) { fetchedWorkflows = listItems(res || WORKFLOWS); applyWorkflowFilters(); });
-  }
-  initWorkflowList();
+  workflowList = ListPage.create({
+    endpoint: '/api/workflows',
+    defaultPageSize: 10,
+    buildParams: function () {
+      var p = { keyword: (document.getElementById('wfSearch').value || '').trim() };
+      if (wfChipFilter === 'needs_update') p.needsUpdate = 'true';
+      if (wfChipFilter === 'synced') p.needsUpdate = 'false';
+      return p;
+    },
+    render: renderWorkflowList
+  });
+  workflowList.reload({ resetPage: true });
 
   /* R6-S1：列表行一律用 data-* 传参 + 事件委托（name 允许任意 UTF-8 字符，不得拼进 onclick） */
   document.getElementById('workflowList').addEventListener('click', function (e) {
@@ -1218,6 +1214,7 @@
     var isNew = !name;
     var wf = isNew ? null : (WORKFLOW_BY_NAME[name] || null);   // S2：以 WORKFLOW_BY_NAME（接口数据）为准
     if (!isNew && !wf) { alert('未找到 Workflow：' + name); return; }
+    renderOpLib();   // OP 库按需加载：只在进入编辑器时请求，列表首屏不拉取
     var isLog = !!(wf && wf.needsUpdate);
 
     if (isNew) {
@@ -1374,14 +1371,26 @@
 
   /* ==================== OP 库渲染 ==================== */
   function renderOpLib() {
-    var keyword = (document.getElementById('opLibSearch').value || '').trim().toLowerCase();
+    if (opLibTimer) clearTimeout(opLibTimer);
+    opLibTimer = setTimeout(function () { opLibTimer = null; loadOpLib(); }, 300);
+  }
+
+  function loadOpLib() {
+    var keyword = (document.getElementById('opLibSearch').value || '').trim();
+    var q = '/api/ops/options?page=1&pageSize=1000';
+    if (keyword) q += '&keyword=' + encodeURIComponent(keyword);
+    mockFetch(q).then(function (res) {
+      if (!res || res.error) return;
+      OP_LIB = listItems(res);
+      renderOpLibItems();
+    });
+  }
+
+  function renderOpLibItems() {
     var list = document.getElementById('opLibList');
     list.innerHTML = '';
 
-    var matched = OP_LIB.filter(function (op) {
-      return !keyword || op.name.toLowerCase().indexOf(keyword) !== -1;
-    });
-
+    var matched = OP_LIB;
     if (!matched.length) {
       list.innerHTML = '<div class="op-lib-empty">无匹配的 OP</div>';
       return;
@@ -1540,6 +1549,14 @@
   })();
 
   function createNode(op, x, y) {
+    // OP 库只含摘要，拖入节点时按 opId 拉完整定义（inputs）再建节点
+    ensureOpDetail(op.opId).then(function (full) {
+      if (!full || full.error) { alert(errorText(full) || '加载 OP 详情失败'); return; }
+      createNodeWithDef(full, x, y);
+    }, function () { alert('加载 OP 详情失败'); });
+  }
+
+  function createNodeWithDef(op, x, y) {
     var id = genNodeId();
     /* bindings：结构化对象（API 结构）——按 OP 入参名建空槽 */
     var bindings = {};
@@ -2373,7 +2390,7 @@
   }
 
   /* ==================== 初始化 ==================== */
-  renderOpLib();
+  // OP 库在进入编辑器时按需加载，列表页首屏只请求 Workflow 列表
   // 编辑数据（WORKFLOW_DATA）由列表数据异步填充后才有 currentWf 的 nodes —— 无数据时跳过画布初始渲染
   if (WORKFLOW_DATA[currentWf]) {
     renderCanvas();

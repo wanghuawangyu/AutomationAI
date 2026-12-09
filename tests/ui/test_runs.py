@@ -24,7 +24,7 @@ def seeded(page, server):
 
 def _select(page, sel, value):
     page.select_option(sel, value)
-    page.wait_for_timeout(120)
+    page.wait_for_timeout(600)
 
 
 def test_tc_r1a_only_name_clickable(page, seeded):
@@ -72,15 +72,17 @@ def test_tc_r1_runs_filters(page, seeded):
     def search(kw):
         page.fill('#searchInput', kw)
         page.dispatch_event('#searchInput', 'input')
-        page.wait_for_timeout(120)
+        page.wait_for_timeout(800)
         return n()
 
     # 0. 默认分页：11 条 → 1/2 页，首页 10 行，次页 1 行
     assert page.locator('#pageInfo').inner_text().strip() == '1 / 2'
     assert n() == 10
     page.locator('#nextPage').click()
+    wait_for(lambda: page.locator('#pageInfo').inner_text().strip() == '2 / 2', desc='runs page 2')
     assert n() == 1
     page.locator('#prevPage').click()
+    wait_for(lambda: page.locator('#pageInfo').inner_text().strip() == '1 / 2', desc='runs page 1')
     page.locator('#pageSize').first.select_option('50')
 
     # 1. keyword 仅 name / target 名称
@@ -205,6 +207,7 @@ def test_tc_r2b_export_filtered(page, seeded):
     _select(page, '#statusFilter', '')
     page.fill('#searchInput', 'deploy')
     page.dispatch_event('#searchInput', 'input')
+    wait_for(lambda: len(rows_text(page)) == 2, desc='runs keyword deploy')
     assert len(rows_text(page)) == 2
     out_dir2 = os.path.join(seeded.run_dir, 'export_out3')
     os.makedirs(out_dir2, exist_ok=True)

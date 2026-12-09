@@ -173,7 +173,7 @@
 | 涉及文件 | `src/cli/commands/runs.rs` |
 | 产出物 | `runs list` 与 `RunsListArgs` |
 | 设计条目 | 5.8、6.6、6.8.2、7.3 |
-| 完成判据 | 实现 8 个筛选字段；集成/手工覆盖枚举非法值退出 2、分页不改变快照序号、`--all`、默认 20 条、`--page>=1`、`--page-size 1..=1000`、JSON/YAML 含 `page/page_size`；筛选字段组合已覆盖（`test_cli.py::test_cli_runs_all_filters`） |
+| 完成判据 | 实现 8 个筛选字段；集成/手工覆盖枚举非法值退出 2、分页不改变快照序号、`--all`、默认 20 条、`--page>=1`、`--page-size 1..=1000`、JSON/YAML 含 `page/pageSize`；筛选字段组合已覆盖（`test_cli.py::test_cli_runs_all_filters`） |
 | 回退 | 只回退 Runs 查询分支；快照基础不变 |
 
 #### T4.2 `runs get` 与 Node 详情

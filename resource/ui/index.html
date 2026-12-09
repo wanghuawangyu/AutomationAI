@@ -6,6 +6,7 @@
 <title>运行历史 · AI 自动化</title>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="api.js"></script>
+<script src="list-page.js"></script>
 <link rel="stylesheet" href="sidebar.css" />
 <script>
  /* M3：「全部导出」依赖 CDN 的 SheetJS。轻量检测：CDN 不可达时在按钮旁给出可见提示（不引入新依赖、不阻断页面）。
@@ -701,13 +702,12 @@
   function exportAll() {
     var now = new Date();
     function pad(n, w) { return String(n).padStart(w || 2, '0'); }
-    // D2/R6：导出条数 = 当前筛选结果（allRuns），非全部 RUNS；文件名默认 job_result-{ts}-{count}.xlsx（D7：允许自定义）
-    var count = allRuns.length;
-    var detailCount = allRuns.reduce(function (s, r) { return s + (r.steps ? r.steps.length : 0); }, 0);
+    // D2/R6：导出条数 = 当前筛选结果总数（列表 total），明细条数由后端导出时统计
+    var count = runsList ? runsList.getState().total : 0;
     var fileName = 'job_result-' + now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds()) + pad(now.getMilliseconds(), 3) + '-' + count + '.xlsx';
     defaultExportName = fileName;
     document.getElementById('exportFileName').value = fileName;
-    document.getElementById('exportCount').textContent = count + ' 条运行历史（含 ' + detailCount + ' 条运行明细）';
+    document.getElementById('exportCount').textContent = count + ' 条运行历史（导出明细数由后端统计）';
     document.getElementById('exportDir').value = '';
     exportDirHandle = null;
     document.getElementById('confirmExportBtn').disabled = true;
@@ -806,64 +806,29 @@
     return bytes;
   }
 
-  /* ==================== 分页状态 ==================== */
-  var allRuns = [];
-  var currentPage = 1;
-  var pageSize = 10;
-
-  /* 筛选 / 搜索（与 crud-05 3.5.1 参数对齐：status / targetKind / jobKind / triggeredBy / workspace / version / timeRange / keyword） */
-  var fetchedRuns = RUNS.slice();   // 最近一次接口返回的全部 Run（初始化 = mock 数据）
-  var RANGE_MS = { last_1h: 3600000, last_24h: 86400000, last_2d: 172800000, last_3d: 259200000, last_5d: 432000000, last_30d: 2592000000 };
+  /* ==================== 分页状态（ListPage 后端分页控制器） ==================== */
+  var runsList = null;
   var lastListStructure = null;
-  function runListStructureKey() {
-    return allRuns.map(function (r) { return r.runId; }).join('|');
+  function runListStructureKey(items) {
+    return (items || []).map(function (r) { return r.runId; }).join('|');
   }
-  function currentPageData() {
-    var start = (currentPage - 1) * pageSize;
-    return allRuns.slice(start, start + pageSize);
+  /* 当前筛选 → 查询参数（控制器追加 page/pageSize） */
+  function runFilterParams() {
+    var p = {};
+    function add(key, val) { if (val) p[key] = val; }
+    add('keyword', (document.getElementById('searchInput').value || '').trim());
+    add('status', document.getElementById('statusFilter').value);
+    add('targetKind', document.getElementById('typeFilter').value);
+    add('jobKind', document.getElementById('sourceFilter').value);
+    add('triggeredBy', document.getElementById('triggerFilter').value);
+    add('workspace', document.getElementById('workspaceFilter').value);
+    add('version', document.getElementById('versionFilter').value);
+    add('timeRange', document.getElementById('timeFilter').value);
+    return p;
   }
   function applyFilters(resetPage) {
-    var kw = (document.getElementById('searchInput').value || '').trim().toLowerCase();
-    var st = document.getElementById('statusFilter').value;
-    var ty = document.getElementById('typeFilter').value;
-    var so = document.getElementById('sourceFilter').value;
-    var tr = document.getElementById('triggerFilter').value;
-    var ws = document.getElementById('workspaceFilter').value;
-    var vr = document.getElementById('versionFilter').value;
-    var tm = document.getElementById('timeFilter').value;
-    var now = Date.now();
-    allRuns = fetchedRuns.filter(function (r) {
-      if (st && r.status !== st) return false;
-      if (ty && (!r.target || r.target.kind !== ty)) return false;
-      if (so && r.jobKind !== so) return false;
-      if (tr && r.triggeredBy !== tr) return false;
-      if (ws && r.workspace !== ws) return false;
-      // version 按 job_version 精确等值；virtual Run 的 jobVersion 为 null，不参与匹配
-      if (vr && String(r.jobVersion) !== vr) return false;
-      if (tm) {
-        var t = r.startedAtMs ? Number(r.startedAtMs) : 0;   // waiting（startedAtMs 为空）不匹配任何 timeRange 档（crud-05 3.5.1）
-        if (!t) return false;
-        if ((now - t) > RANGE_MS[tm]) return false;
-      }
-      if (kw) {
-        // keyword 仅匹配 name / target 名称（状态、版本走 status / version 参数）
-        var hay = [r.name, (r.target && r.target.name) || ''].join(' ').toLowerCase();
-        if (hay.indexOf(kw) < 0) return false;
-      }
-      return true;
-    });
-    if (resetPage !== false) {
-      currentPage = 1;
-      lastListStructure = null;
-    }
-    var totalPages = Math.max(1, Math.ceil(allRuns.length / pageSize));
-    if (currentPage > totalPages) currentPage = totalPages;
-    var key = runListStructureKey();
-    if (lastListStructure !== null && key === lastListStructure) {
-      if (!patchRunRows(currentPageData())) renderRunList();
-    } else {
-      renderRunList();
-    }
+    if (resetPage === false) return runsList.refreshCurrent();
+    return runsList.filterChanged();
   }
   function loadWorkspaces() {
     mockFetch('/api/workspaces').then(function (res) {
@@ -875,32 +840,19 @@
     });
   }
   loadWorkspaces();
-  /* 刷新数据源（手动刷新 / 自动刷新共用）：重新拉取后按当前筛选重渲染
-     crud-05 3.5.1：列表响应为 { items, total, page, page_size }，用 listItems 取数组 */
-  var listRefreshInFlight = null;
+  /* 刷新数据源（手动刷新 / 自动刷新共用）：控制器保持当前筛选与页码/每页条数 */
   function refreshRuns() {
-    if (listRefreshInFlight) return listRefreshInFlight;
-    var p = mockFetch('/api/runs').then(function (res) {
-      if (!res || res.error) return;
-      fetchedRuns = listItems(res);
-      applyFilters(false);
-    }).catch(function () { /* 失败保持当前列表 */ });
-    listRefreshInFlight = p.then(function () { listRefreshInFlight = null; },
-      function () { listRefreshInFlight = null; });
-    return listRefreshInFlight;
+    return runsList.refreshCurrent();
   }
 
   function changePageSize() {
-    pageSize = parseInt(document.getElementById('pageSize').value, 10) || 10;
-    currentPage = 1;
     lastListStructure = null;
-    renderRunList();
+    runsList.setPageSize(parseInt(document.getElementById('pageSize').value, 10) || 10);
   }
 
   function changePage(delta) {
-    var totalPages = Math.max(1, Math.ceil(allRuns.length / pageSize));
-    currentPage = Math.max(1, Math.min(totalPages, currentPage + delta));
-    renderRunList();
+    lastListStructure = null;
+    runsList.setPage(runsList.getState().page + delta);
   }
 
   function runBadgeOf(r) {
@@ -1012,7 +964,8 @@
       if (rows[i].dataset.runId !== runId) continue;
       var r = (typeof RUN_BY_ID !== 'undefined' && RUN_BY_ID[runId]) || null;
       if (!r) {
-        for (var j = 0; j < allRuns.length; j++) if (allRuns[j].runId === runId) { r = allRuns[j]; break; }
+        var pageItems = runsList ? runsList.getState().items : [];
+        for (var j = 0; j < pageItems.length; j++) if (pageItems[j].runId === runId) { r = pageItems[j]; break; }
       }
       if (!r) return false;
       if (force || rows[i].dataset.status !== r.status) updateRunRowDom(rows[i], r);
@@ -1022,8 +975,13 @@
   }
 
   /* ==================== 渲染运行历史列表 ==================== */
-  function renderRunList(runs) {
-    if (runs) { allRuns = runs; }
+  function renderRuns(items, meta) {
+    var key = runListStructureKey(items);
+    if (lastListStructure !== null && key === lastListStructure && patchRunRows(items)) return;
+    renderRunList(items, meta);
+  }
+
+  function renderRunList(items, meta) {
     var card = document.querySelector('#view-list .card');
     card.querySelectorAll('table').forEach(function (t) { t.remove(); });
     var oldPaginationEl = card.querySelector('.pagination');
@@ -1031,10 +989,11 @@
     var articles = card.querySelectorAll('.run-card');
     articles.forEach(function(a) { a.remove(); });
 
-    var total = allRuns.length;
+    var total = meta.total;
+    var currentPage = meta.page;
+    var pageSize = meta.pageSize;
     var totalPages = Math.max(1, Math.ceil(total / pageSize));
-    if (currentPage > totalPages) currentPage = totalPages;
-    var pageData = currentPageData();
+    var pageData = items;
 
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
       '<thead>' +
@@ -1074,8 +1033,16 @@
       '</div>' +
     '</div>';
     card.insertAdjacentHTML('beforeend', paginationHtml);
-    lastListStructure = runListStructureKey();
+    lastListStructure = runListStructureKey(items);
   }
+
+  runsList = ListPage.create({
+    endpoint: '/api/runs',
+    defaultPageSize: 10,
+    emptyPagePolicy: 'last',
+    buildParams: runFilterParams,
+    render: renderRuns
+  });
 
   /* R6-S1：运行历史名称改为原生 <a href>，直接由浏览器导航；不再走 data-action 事件委托 */
 

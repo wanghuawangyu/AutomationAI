@@ -8,8 +8,8 @@
 | 模块路径 | `crate::util` |
 | 测试文件 | `src/tests/util.rs` |
 | 锚点 | `#[cfg(test)] #[path = "tests/util.rs"] mod tests;` |
-| 用例数 | 9 |
-| 覆盖项 | `uuid32`、`now_ms`、`b64_encode` / `b64_decode`、`err_json`、`list_json`、`bad_file_name` |
+| 用例数 | 8 |
+| 覆盖项 | `uuid32`、`now_ms`、`b64_encode` / `b64_decode`、`err_json`、`bad_file_name` |
 | 未覆盖项 | `err_resp` / `ok_json`（薄封装，见 §7） |
 
 ## 2. 被测范围
@@ -30,8 +30,7 @@ util 的纯工具函数：ID 生成、毫秒时间戳、base64 编解码、统�
 | I-2 | `now_ms` | `fn() -> i64` | `pub` | `ut_003` |
 | I-3 | `b64_encode` / `b64_decode` | `fn(&[u8]) -> String` / `fn(&str) -> Option<Vec<u8>>` | `pub` | `ut_004` ~ `ut_005` |
 | I-4 | `err_json` | `fn(code: &str, message: impl Into<String>) -> Value` | `pub` | `ut_006` |
-| I-5 | `list_json` | `fn(items: Vec<Value>) -> Value` | `pub` | `ut_007` |
-| I-6 | `bad_file_name` | `fn(name: &str) -> bool` | `pub` | `ut_008` ~ `ut_009` |
+| I-5 | `bad_file_name` | `fn(name: &str) -> bool` | `pub` | `ut_007` ~ `ut_008` |
 
 ## 5. 用例明细
 
@@ -89,17 +88,7 @@ util 的纯工具函数：ID 生成、毫秒时间戳、base64 编解码、统�
     1. 调用 `err_json("VALIDATION_ERROR", "workspace 缺失/空")`
         - 期望：`error.code == "VALIDATION_ERROR"`、`error.message == "workspace 缺失/空"`
 
-### ut_007_list_json_structure
-
-- 测试目标：列表响应体包含 `items/total/page/page_size` 且计数一致，正常路径
-- 前置：无
-- 步骤：
-    1. 调用 `list_json(vec![json!(1), json!(2)])`
-        - 期望：`total == 2`、`page == 1`、`page_size == 10`、`items` 长度 2
-    2. 调用 `list_json(vec![])`
-        - 期望：`total == 0`
-
-### ut_008_bad_file_name_rejects_traversals
+### ut_007_bad_file_name_rejects_traversals
 
 - 测试目标：拒绝空名、路径分隔符、`..` 及其组合，异常
 - 前置：样本 `["", "a/b", "a\\b", "..", "a..b", "../x", "..\\x"]`
@@ -107,7 +96,7 @@ util 的纯工具函数：ID 生成、毫秒时间戳、base64 编解码、统�
     1. 对每个样本调用 `bad_file_name`
         - 期望：全部返回 `true`
 
-### ut_009_bad_file_name_accepts_normal_names
+### ut_008_bad_file_name_accepts_normal_names
 
 - 测试目标：中文、空格、多点等普通文件名通过校验，边界
 - 前置：样本 `["report.xlsx", "导出 文件 v1.2.yaml", "a.b.c", "结果-2026.csv"]`
@@ -122,8 +111,8 @@ util 的纯工具函数：ID 生成、毫秒时间戳、base64 编解码、统�
 | `uuid32` | 格式/唯一 | `ut_001` ~ `ut_002` | 已覆盖 |
 | `now_ms` | 单调/当前 | `ut_003` | 已覆盖 |
 | base64 | 往返/坏输入/trim | `ut_004` ~ `ut_005` | 已覆盖 |
-| 响应体 | `err_json` / `list_json` 结构 | `ut_006` ~ `ut_007` | 已覆盖 |
-| `bad_file_name` | 拒绝/放行 | `ut_008` ~ `ut_009` | 已覆盖 |
+| 响应体 | `err_json` 结构 | `ut_006` | 已覆盖 |
+| `bad_file_name` | 拒绝/放行 | `ut_007` ~ `ut_008` | 已覆盖 |
 
 ## 7. 未覆盖项与风险
 

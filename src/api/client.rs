@@ -1,15 +1,51 @@
+use super::paging::{page_json, parse_options_query, parse_page_query};
 use super::utils::*;
 use super::Resp;
 use crate::io;
 use crate::repo;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use rusqlite::params;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
-pub async fn clients_list(State(app): State<std::sync::Arc<App>>) -> Resp {
-    ok(list_json(db(&app, |c| repo::list_clients(c))))
+pub async fn clients_list(
+    State(app): State<std::sync::Arc<App>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Resp {
+    let pq = match parse_page_query(&q, 10) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
+    let offset = pq.offset().unwrap_or(0);
+    let filter = repo::ClientFilter::from_query(&q);
+    match db(&app, |c| repo::list_clients_page(c, &filter, pq.page_size, offset)) {
+        Ok((items, total)) => ok(page_json(items, total, pq)),
+        Err(e) => {
+            log::error!("clients_list 失败: {}", e);
+            err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Client 列表查询失败")
+        }
+    }
+}
+
+pub async fn clients_options(
+    State(app): State<std::sync::Arc<App>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Resp {
+    let pq = match parse_options_query(&q) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
+    let offset = pq.offset().unwrap_or(0);
+    let filter = repo::ClientFilter::from_query(&q);
+    match db(&app, |c| repo::list_clients_options(c, &filter, pq.page_size, offset)) {
+        Ok((items, total)) => ok(page_json(items, total, pq)),
+        Err(e) => {
+            log::error!("clients_options 失败: {}", e);
+            err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Client options 查询失败")
+        }
+    }
 }
 
 fn validate_client_body(b: &Value) -> Result<(), String> {

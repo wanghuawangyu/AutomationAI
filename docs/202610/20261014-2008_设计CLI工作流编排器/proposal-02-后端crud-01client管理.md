@@ -10,7 +10,8 @@
 
 | 方法   | 路径                     | 请求 Body | 响应                                       | 说明                         |
 | ------ | ------------------------ | --------- | ------------------------------------------ | ---------------------------- |
-| GET    | `/api/clients`           | -         | `{items:[Client], total, page, page_size}` | 列表, 支持 keyword/type 筛选 |
+| GET    | `/api/clients`           | -         | `{items:[Client], total, page, pageSize}` | 分页列表, 支持 keyword/type 筛选 |
+| GET    | `/api/clients/options`   | -         | `{items:[Client], total, page, pageSize}` | 选择器；默认 1000 条/页 |
 | GET    | `/api/clients/{clientId}`      | -         | Client                                     | 详情                         |
 | POST   | `/api/clients`           | Client    | Client                                     | 创建, id 由后端生成          |
 | PUT    | `/api/clients/{clientId}`      | Client    | Client                                     | 更新                         |
@@ -71,7 +72,7 @@
 > - 基础路径 `/api`。
 > - 路径参数中的 `clientId` 均为 32 位无连字符 UUID，格式非法返回 400。
 > - 时间字段在 JSON 中统一为 string（毫秒时间戳）。
-> - 列表分页参数 `page` / `page_size`（`page_size` ∈ 10 / 50 / 100 / 1000，默认 10）。
+> - 列表分页参数 `page` / `pageSize`（`pageSize` ∈ 1~1000，默认 10）。
 > - 错误响应统一格式 `{"error":{"code":"...","message":"..."}}`。
 
 **字段命名 ↔ 数据库列映射**（API 字段 camelCase ↔ `schema.sql` 列 snake_case，按 `schema.sql` §1 clients 全列对齐）：
@@ -97,7 +98,7 @@
 
 ### 3.1.1 GET /api/clients —— Client 列表
 
-**功能说明**：本接口支撑 Client 列表页（proposal-01 第 8.5 节）的完整展示与过滤。界面上的三个过滤/分页控件与查询参数一一对应：**搜索框内容 → `keyword`、类型筛选 chip → `type`、分页控件 → `page`/`page_size`**。其中搜索框与类型筛选为 **AND 关系**（先同时过滤，再分页返回），均由后端执行（前端不做全量加载与客户端过滤）。
+**功能说明**：本接口支撑 Client 列表页（proposal-01 第 8.5 节）的完整展示与过滤。界面上的三个过滤/分页控件与查询参数一一对应：**搜索框内容 → `keyword`、类型筛选 chip → `type`、分页控件 → `page`/`pageSize`**。其中搜索框与类型筛选为 **AND 关系**（先同时过滤，再分页返回），均由后端执行（前端不做全量加载与客户端过滤）。
 
 **路径参数**：无
 
@@ -106,7 +107,7 @@
 | 参数      | 位置  | 类型    | 必填 | 默认           | 说明                                                                        | 对应界面控件                                                    |
 | --------- | ----- | ------- | ---- | -------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | page      | query | integer | 否   | 1              | 页码，从 1 开始                                                             | 分页控件「页码 / 上一页 / 下一页」                              |
-| page_size | query | integer | 否   | 10             | 每页条数，∈ {10, 50, 100, 1000}，非法值返回 400                             | 分页控件「每页条数」下拉                                        |
+| pageSize | query | integer | 否   | 10             | 每页条数，∈ 1~1000，非法值返回 400                             | 分页控件「每页条数」下拉                                        |
 | keyword   | query | string  | 否   | -              | 模糊匹配 name / type / binaryPath（LIKE，与 type 为 AND 关系）              | 搜索框「🔍 搜索...」                                             |
 | type      | query | string  | 否   | -              | 按类型过滤：`prompt` / `bash` / `python` / `powershell`                     | 类型筛选 chip「全部类型 / prompt / bash / python / powershell」 |
 | sort      | query | string  | 否   | `-createdAtMs` | 排序字段：`name` / `type` / `createdAtMs` / `updatedAtMs`，`-` 前缀表示降序 | 后端预留（界面暂未暴露排序控件）                                |
@@ -136,7 +137,7 @@
   ],
   "total": 23,
   "page": 1,
-  "page_size": 10
+  "pageSize": 10
 }
 ```
 
@@ -145,13 +146,13 @@
 | items     | Client[] | 当前页 Client 列表   |
 | total     | integer  | 符合筛选条件的总条数 |
 | page      | integer  | 当前页码             |
-| page_size | integer  | 每页条数             |
+| pageSize | integer  | 每页条数             |
 
 **错误响应**：
 
 | 状态码 | code               | 场景                                             |
 | ------ | ------------------ | ------------------------------------------------ |
-| 400    | `VALIDATION_ERROR` | `page_size` 不在合法集合、`type`/`sort` 取值非法 |
+| 400    | `VALIDATION_ERROR` | `pageSize` 不在合法集合、`type`/`sort` 取值非法 |
 
 ---
 

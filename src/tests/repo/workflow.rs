@@ -75,3 +75,35 @@ fn ut_003_delete_workflow_allows_unreferenced_and_cascades_nodes() {
     let nodes: i64 = conn.query_row("SELECT COUNT(*) FROM workflow_nodes WHERE workflow_id='wid'", [], |r| r.get(0)).unwrap();
     assert_eq!(nodes, 0, "workflow_nodes 应随 Workflow 级联删除");
 }
+
+/// UT-WF-004：分页列表返回 nodeCount/needsUpdate，且不含 nodes/edges/inputs/outputs
+#[test]
+fn ut_004_list_workflows_page_omits_definition() {
+    let conn = mem_schema();
+    insert_workflow(
+        &conn,
+        &json!({"name": "wf-a", "workspace": "/ws", "inputs": [{"name": "x"}], "outputs": [], "edges": [{"from": "s", "to": "n1"}],
+                "nodes": [
+                    {"workflowNodeId": "n1", "label": "op-a", "kind": "op", "opId": "oid", "opVersion": 1},
+                    {"workflowNodeId": "n2", "label": "op-b", "kind": "op", "opId": "oid2", "opVersion": 1}
+                ]}),
+        "wid", 1, "1000",
+    );
+    let (items, total) = list_workflows_page(&conn, &WorkflowFilter::default(), 10, 0).unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(items[0]["nodeCount"], json!(2));
+    assert_eq!(items[0]["needsUpdate"], json!(true), "OP 不存在时应标记需更新");
+    for key in ["nodes", "edges", "inputs", "outputs", "workspace"] {
+        assert!(items[0].get(key).is_none(), "列表不应返回 {key}");
+    }
+}
+
+/// UT-WF-005：options 只返回 workflowId/name/version
+#[test]
+fn ut_005_list_workflows_options_projects_minimal_fields() {
+    let conn = mem_schema();
+    seed_wf(&conn);
+    let (items, total) = list_workflows_options(&conn, &WorkflowFilter::default(), 1000, 0).unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(items[0], json!({"workflowId": "wid", "name": "wf-a", "version": 1, "needsUpdate": false}));
+}

@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS clients (
     updated_at_ms   TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_clients_type ON clients(type);
+CREATE INDEX IF NOT EXISTS idx_clients_created ON clients(created_at_ms DESC, client_id DESC);
 
 CREATE TABLE IF NOT EXISTS ops (
     op_id           TEXT PRIMARY KEY,
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS ops (
 );
 CREATE INDEX IF NOT EXISTS idx_ops_type ON ops(type);
 CREATE INDEX IF NOT EXISTS idx_ops_name ON ops(name);
+CREATE INDEX IF NOT EXISTS idx_ops_created ON ops(created_at_ms DESC, op_id DESC);
 
 CREATE TABLE IF NOT EXISTS workflows (
     workflow_id     TEXT PRIMARY KEY,
@@ -54,6 +56,7 @@ CREATE TABLE IF NOT EXISTS workflows (
     updated_at_ms   TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_workflows_name ON workflows(name);
+CREATE INDEX IF NOT EXISTS idx_workflows_created ON workflows(created_at_ms DESC, workflow_id DESC);
 
 CREATE TABLE IF NOT EXISTS workflow_nodes (
     workflow_node_id TEXT PRIMARY KEY,
@@ -88,6 +91,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_enabled ON jobs(enabled);
 CREATE INDEX IF NOT EXISTS idx_jobs_name ON jobs(name);
+CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at_ms DESC, job_id DESC);
 
 CREATE TABLE IF NOT EXISTS job_runs (
     run_id          TEXT PRIMARY KEY,
@@ -123,6 +127,12 @@ CREATE INDEX IF NOT EXISTS idx_runs_target ON job_runs(target_kind, target_id, s
 CREATE INDEX IF NOT EXISTS idx_runs_job_started ON job_runs(job_id, started_at_ms);
 CREATE INDEX IF NOT EXISTS idx_runs_triggered ON job_runs(triggered_by);
 CREATE INDEX IF NOT EXISTS idx_runs_updated ON job_runs(updated_at_ms);
+CREATE INDEX IF NOT EXISTS idx_runs_job_created ON job_runs(job_id, CAST(created_at_ms AS INTEGER) DESC, run_id DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_list_order ON job_runs(
+  COALESCE(CAST(started_at_ms AS INTEGER), CAST(created_at_ms AS INTEGER)) DESC,
+  CAST(created_at_ms AS INTEGER) DESC,
+  run_id DESC
+);
 
 CREATE TABLE IF NOT EXISTS step_records (
     record_id       TEXT PRIMARY KEY,
@@ -158,6 +168,7 @@ CREATE TABLE IF NOT EXISTS step_records (
 CREATE INDEX IF NOT EXISTS idx_steps_run ON step_records(run_id);
 CREATE INDEX IF NOT EXISTS idx_steps_op ON step_records(op_id);
 CREATE INDEX IF NOT EXISTS idx_steps_status ON step_records(status);
+CREATE INDEX IF NOT EXISTS idx_steps_run_status ON step_records(run_id, status);
 CREATE INDEX IF NOT EXISTS idx_steps_waiting ON step_records(status, created_at_ms) WHERE status = 'waiting';
 CREATE UNIQUE INDEX IF NOT EXISTS uq_steps_execution ON step_records(run_id, step_id, activation_seq, retry_seq);
 

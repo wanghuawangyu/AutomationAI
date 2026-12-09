@@ -19,9 +19,9 @@ def setup_source(ctx, variant, slow=False):
     from conftest import BASH_PATH
     st, bash = ctx.api('/api/clients', 'POST', {'name': 'bash-x5', 'type': 'bash', 'binaryPath': BASH_PATH, 'exitCodeSuccess': [0]})
     if st != 200:
-        bash = [c for c in ctx.api('/api/clients')[1]['items'] if c['name'] == 'bash-x5'][0]
+        bash = [c for c in ctx.api('/api/clients?pageSize=1000')[1]['items'] if c['name'] == 'bash-x5'][0]
     bash_id = bash['clientId']
-    st, ops = ctx.api('/api/ops')
+    st, ops = ctx.api('/api/ops?pageSize=1000')
     opmap = {o['name']: o for o in ops['items']}
 
     if variant == 'op':                      # a1/c1/d1/e1: 单 OP（virtual）
@@ -235,7 +235,7 @@ def test_tc_x5e_retry(page, server, ctx, variant, op_updated):
     from conftest import BASH_PATH
     st, bx = ctx.api('/api/clients', 'POST', {'name': 'bash-e2', 'type': 'bash', 'binaryPath': BASH_PATH, 'exitCodeSuccess': [0]})
     if st != 200:
-        bx = [c for c in ctx.api('/api/clients')[1]['items'] if c['name'] == 'bash-e2'][0]
+        bx = [c for c in ctx.api('/api/clients?pageSize=1000')[1]['items'] if c['name'] == 'bash-e2'][0]
     bash_id = bx['clientId']
     fail_op_id = op_id_of(ctx, 'op_always_fail')
 

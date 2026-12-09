@@ -93,21 +93,21 @@ def test_light_list_and_full_detail(page, server, ctx):
                                   'clientId': cid}, {'kind': 'manual'},
                inputs={'x': '1'}, workspace='/light-job')
 
-    st, ops = ctx.api('/api/ops')
+    st, ops = ctx.api('/api/ops?pageSize=1000')
     op = [o for o in ops['items'] if o['name'] == 'light_op'][0]
     assert 'content' not in op and 'workspace' not in op
-    assert 'inputs' in op and 'outputs' in op
+    assert 'inputs' not in op and 'outputs' not in op
     st, op_detail = ctx.api('/api/ops/' + op['opId'])
     assert op_detail['content'] == 'echo hi' and op_detail['workspace'] == '/light-ws'
 
-    st, wfs = ctx.api('/api/workflows')
+    st, wfs = ctx.api('/api/workflows?pageSize=1000')
     wf = [w for w in wfs['items'] if w['name'] == 'light_wf'][0]
     assert 'nodes' not in wf and 'edges' not in wf and 'workspace' not in wf
     assert wf['nodeCount'] == 0 and 'inputCount' in wf and 'outputCount' in wf
     st, wf_detail = ctx.api('/api/workflows/' + wf['workflowId'])
     assert 'nodes' in wf_detail and wf_detail['workspace'] == '/light-wf'
 
-    st, jobs = ctx.api('/api/jobs')
+    st, jobs = ctx.api('/api/jobs?pageSize=1000')
     job = [j for j in jobs['items'] if j['name'] == 'light_job'][0]
     assert 'inputs' not in job and job['targetName'] == 'light_op'
     st, job_detail = ctx.api('/api/jobs/' + job['jobId'])

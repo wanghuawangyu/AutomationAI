@@ -2,10 +2,42 @@
 use super::job::jobs_referencing;
 use super::op::op_by_id;
 use super::utils::{q_map, stx, txt};
-use super::DeleteError;
-use crate::util::{now_ms, uuid32};
-use rusqlite::{params, Connection, Row};
+use super::{parse_bool_param, DeleteError, SqlFilter};
+use crate::util::uuid32;
+use rusqlite::{params, params_from_iter, Connection, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
+
+#[derive(Debug, Default, Clone)]
+pub struct WorkflowFilter {
+    pub keyword: Option<String>,
+    pub needs_update: Option<bool>,
+}
+
+impl WorkflowFilter {
+    pub fn from_query(q: &std::collections::HashMap<String, String>) -> Result<Self, String> {
+        Ok(Self {
+            keyword: q.get("keyword").cloned(),
+            needs_update: parse_bool_param(q.get("needsUpdate"), "needsUpdate")?,
+        })
+    }
+
+    fn sql_filter(&self) -> SqlFilter {
+        let mut f = SqlFilter::new();
+        f.keyword(&["name", "description"], self.keyword.as_deref());
+        if let Some(v) = self.needs_update {
+            f.raw("needs_update = ?", vec![rusqlite::types::Value::Integer(v as i64)]);
+        }
+        f
+    }
+}
+
+const WF_CTE: &str = "WITH wf_rows AS (\
+    SELECT w.workflow_id,w.name,w.description,w.version,w.inputs,w.outputs,w.created_at_ms,w.updated_at_ms,\
+           (SELECT COUNT(*) FROM workflow_nodes n WHERE n.workflow_id=w.workflow_id AND n.kind='op') AS node_count,\
+           EXISTS(SELECT 1 FROM workflow_nodes n LEFT JOIN ops o ON o.op_id=n.op_id \
+                  WHERE n.workflow_id=w.workflow_id AND n.kind='op' \
+                    AND (o.op_id IS NULL OR o.version<>n.op_version)) AS needs_update \
+    FROM workflows w)";
 
 
 pub fn node_json(row: &Row) -> Value {
@@ -82,8 +114,83 @@ pub fn list_workflows_summary(conn: &Connection) -> Vec<Value> {
                 EXISTS(SELECT 1 FROM workflow_nodes n LEFT JOIN ops o ON o.op_id=n.op_id \
                        WHERE n.workflow_id=w.workflow_id AND n.kind='op' \
                          AND (o.op_id IS NULL OR o.version<>n.op_version)) AS needs_update \
-         FROM workflows w ORDER BY w.created_at_ms DESC").unwrap();
+         FROM workflows w ORDER BY w.created_at_ms DESC, w.workflow_id DESC").unwrap();
     st.query_map([], |r| Ok(workflow_summary_json(r))).unwrap().filter_map(|x| x.ok()).collect()
+}
+
+fn page_workflow_rows(
+    conn: &Connection,
+    filter: &SqlFilter,
+    page_size: i64,
+    offset: i64,
+) -> rusqlite::Result<Vec<Value>> {
+    let sql = format!(
+        "{} SELECT * FROM wf_rows WHERE {} ORDER BY created_at_ms DESC, workflow_id DESC LIMIT ? OFFSET ?",
+        WF_CTE,
+        filter.where_sql()
+    );
+    let mut st = conn.prepare(&sql)?;
+    let mut params: Vec<rusqlite::types::Value> = filter.params.clone();
+    params.push(rusqlite::types::Value::Integer(page_size));
+    params.push(rusqlite::types::Value::Integer(offset));
+    let rows = st.query_map(params_from_iter(params.iter()), |r| Ok(workflow_summary_json(r)))?;
+    Ok(rows.filter_map(|x| x.ok()).collect())
+}
+
+pub fn list_workflows_page(
+    conn: &Connection,
+    filter: &WorkflowFilter,
+    page_size: i64,
+    offset: i64,
+) -> Result<(Vec<Value>, i64), String> {
+    let f = filter.sql_filter();
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)
+        .map_err(|e| e.to_string())?;
+    let count_sql = format!("{} SELECT COUNT(*) FROM wf_rows WHERE {}", WF_CTE, f.where_sql());
+    let total: i64 = tx
+        .query_row(&count_sql, params_from_iter(f.params.iter()), |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let items = page_workflow_rows(&tx, &f, page_size, offset).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((items, total))
+}
+
+pub fn list_workflows_options(
+    conn: &Connection,
+    filter: &WorkflowFilter,
+    page_size: i64,
+    offset: i64,
+) -> Result<(Vec<Value>, i64), String> {
+    let f = filter.sql_filter();
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)
+        .map_err(|e| e.to_string())?;
+    let count_sql = format!("{} SELECT COUNT(*) FROM wf_rows WHERE {}", WF_CTE, f.where_sql());
+    let total: i64 = tx
+        .query_row(&count_sql, params_from_iter(f.params.iter()), |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let sql = format!(
+        "{} SELECT workflow_id,name,version,needs_update FROM wf_rows WHERE {} ORDER BY created_at_ms DESC, workflow_id DESC LIMIT ? OFFSET ?",
+        WF_CTE,
+        f.where_sql()
+    );
+    let mut st = tx.prepare(&sql).map_err(|e| e.to_string())?;
+    let mut params: Vec<rusqlite::types::Value> = f.params.clone();
+    params.push(rusqlite::types::Value::Integer(page_size));
+    params.push(rusqlite::types::Value::Integer(offset));
+    let items: Vec<Value> = st
+        .query_map(params_from_iter(params.iter()), |r| {
+            let m = q_map(r, &["workflow_id", "name", "version", "needs_update"]);
+            Ok(json!({
+                "workflowId": m["workflow_id"], "name": m["name"], "version": m["version"],
+                "needsUpdate": m["needs_update"].as_i64().unwrap_or(0) != 0
+            }))
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(|x| x.ok())
+        .collect();
+    drop(st);
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((items, total))
 }
 
 /// 轻量 needsUpdate：只查 workflow_nodes 与 ops 的版本/存在性，不构造完整节点

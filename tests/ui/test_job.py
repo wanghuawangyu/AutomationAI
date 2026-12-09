@@ -176,7 +176,7 @@ def test_tc_j2_job_list(page, server, ctx):
 
     # 每页 50 → 全量 11 条（供展开 / 搜索 / chip 断言）
     page.locator('#pageSize').first.select_option('50')
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(800)
     assert len(rows_text(page)) == 11
 
     # 1~2 展开互斥
@@ -191,7 +191,7 @@ def test_tc_j2_job_list(page, server, ctx):
     def search(kw):
         page.fill('#jobSearch', kw)
         page.dispatch_event('#jobSearch', 'input')
-        page.wait_for_timeout(300)
+        page.wait_for_timeout(800)
         return len(rows_text(page))
     assert search('deploy') == 4
     assert search('部署') == 2
@@ -206,7 +206,7 @@ def test_tc_j2_job_list(page, server, ctx):
     chips = page.locator('#jobChips')
     def chip_count(label):
         chips.locator('button.chip', has_text=label).first.click()
-        page.wait_for_timeout(300)
+        page.wait_for_timeout(800)
         return len(rows_text(page))
     assert chip_count('需要更新') == 3
     assert chip_count('已同步') == 8
@@ -215,7 +215,7 @@ def test_tc_j2_job_list(page, server, ctx):
     chip_count('需要更新')
     page.fill('#jobSearch', 'deploy')
     page.dispatch_event('#jobSearch', 'input')
-    page.wait_for_timeout(120)
+    page.wait_for_timeout(800)
     assert len(rows_text(page)) == 1
     page.fill('#jobSearch', '')
     page.dispatch_event('#jobSearch', 'input')

@@ -833,7 +833,7 @@
     document.getElementById('prevPage').disabled = currentPage <= 1;
     document.getElementById('nextPage').disabled = currentPage >= totalPages;
   }
-  // 调用接口获取数据（crud-03 3.3.1：列表响应 { items, total, page, page_size }，用 listItems 取数组）
+  // 调用接口获取数据（crud-03 3.3.1：列表响应 { items, total, page, pageSize }，用 listItems 取数组）
   function refreshWorkflowList() {
     mockFetch('/api/workflows').then(function (res) { fetchedWorkflows = listItems(res); applyWorkflowFilters(); });
   }

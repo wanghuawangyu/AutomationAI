@@ -190,7 +190,7 @@ def test_tc_c2_client_list(page, server, ctx):
     def search_and_count(kw):
         page.fill('#clientSearch', kw)
         page.dispatch_event('#clientSearch', 'input')
-        page.wait_for_timeout(300)
+        page.wait_for_timeout(800)
         return len(rows_text(page))
 
     assert search_and_count('claude') == 2
@@ -209,7 +209,7 @@ def test_tc_c2_client_list(page, server, ctx):
     chips = page.locator('#clientChips')
     def click_chip(label):
         chips.locator('button.chip', has_text=label).first.click()
-        page.wait_for_timeout(300)
+        page.wait_for_timeout(800)
         return len(rows_text(page))
     assert click_chip('prompt') == 4
     assert click_chip('bash') == 3
@@ -221,7 +221,7 @@ def test_tc_c2_client_list(page, server, ctx):
     click_chip('bash')
     page.fill('#clientSearch', 'deploy')
     page.dispatch_event('#clientSearch', 'input')
-    page.wait_for_timeout(120)
+    page.wait_for_timeout(800)
     assert len(rows_text(page)) == 1
     page.fill('#clientSearch', '')
     page.dispatch_event('#clientSearch', 'input')
@@ -234,6 +234,7 @@ def test_tc_c2_client_list(page, server, ctx):
     assert len(rows_text(page)) == 10
     assert page.locator('#prevPage').first.is_disabled()
     page.locator('#nextPage').first.click()
+    wait_for(lambda: page.locator('#pageInfo').first.inner_text().strip() == '2 / 2', desc='client page 2')
     assert len(rows_text(page)) == 1
     assert page.locator('#nextPage').first.is_disabled()
 
@@ -246,7 +247,7 @@ def test_tc_c2_client_list(page, server, ctx):
 
     # 7.5 切换每页 50 → 全量 11 条（供时间列与展开步骤使用）
     page.locator('#pageSize').first.select_option('50')
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(800)
     assert len(rows_text(page)) == 11
 
     # 8. 最后更新时间列（每页 50 下全量展示）

@@ -45,7 +45,7 @@ T1 项目骨架
 | T1.5 | 运行目录初始化（`{run}/ai-automation.json`、`data/`、`logs/`、`logs/runs/`、`workspaces/`、`scripts/`） | crud-06 〇 | 首次启动自动建目录；`-c` 生效 |
 | T1.6 | axum HTTP 骨架：`/api` 前缀、统一 JSON、CORS、健康探测；**静态资源路由**（`/` → 释放出的 `.automation/ui/`） | proposal-02 §3/§10 | `curl /api/system/version` 返回 `{version}`；浏览器可打开首页 |
 | T1.7 | 统一错误响应与错误码基座（`{error:{code,message}}`） | proposal-02 §10 | 400/404/409/500 结构一致 |
-| T1.8 | 统一分页/筛选/排序基座（`page/page_size/keyword/sort`） | proposal-02 §11 | 所有列表接口复用 |
+| T1.8 | 统一分页/筛选/排序基座（`page/pageSize/keyword/sort`） | proposal-02 §11 | 所有列表接口复用 |
 | T1.9 | 全局单例骨架：`store / Executor / WORKER_POOL / ENGINE / RUNNER / SCHEDULER`（`OnceLock<Arc>`） + `init()` 顺序 | proposal-02 §1.2 | 启动按序初始化、`recover()` 挂点预留 |
 | T1.10 | UUID(32 位无连字符) / 毫秒时间戳工具 | proposal-01 §2/§3 | 工具函数 + 单测 |
 

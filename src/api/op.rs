@@ -1,16 +1,52 @@
+use super::paging::{page_json, parse_options_query, parse_page_query};
 use super::utils::*;
 use super::Resp;
 use crate::engine;
 use crate::io;
 use crate::repo;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use rusqlite::params;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
-pub async fn ops_list(State(app): State<std::sync::Arc<App>>) -> Resp {
-    ok(list_json(db(&app, |c| repo::list_ops_summary(c))))
+pub async fn ops_list(
+    State(app): State<std::sync::Arc<App>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Resp {
+    let pq = match parse_page_query(&q, 10) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
+    let offset = pq.offset().unwrap_or(0);
+    let filter = repo::OpFilter::from_query(&q);
+    match db(&app, |c| repo::list_ops_page(c, &filter, pq.page_size, offset)) {
+        Ok((items, total)) => ok(page_json(items, total, pq)),
+        Err(e) => {
+            log::error!("ops_list 失败: {}", e);
+            err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "OP 列表查询失败")
+        }
+    }
+}
+
+pub async fn ops_options(
+    State(app): State<std::sync::Arc<App>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Resp {
+    let pq = match parse_options_query(&q) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
+    let offset = pq.offset().unwrap_or(0);
+    let filter = repo::OpFilter::from_query(&q);
+    match db(&app, |c| repo::list_ops_options(c, &filter, pq.page_size, offset)) {
+        Ok((items, total)) => ok(page_json(items, total, pq)),
+        Err(e) => {
+            log::error!("ops_options 失败: {}", e);
+            err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "OP options 查询失败")
+        }
+    }
 }
 
 fn validate_op_body(b: &Value) -> Result<(), String> {

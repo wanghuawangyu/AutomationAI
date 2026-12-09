@@ -83,7 +83,7 @@ def test_tc_x2_execute_op(page, server, ctx, ctype):
                                                       'binaryPath': binmap[ctype], 'exitCodeSuccess': [0]})
         assert st == 200
         op_name = {'bash': 'op_bash_clean', 'python': 'op_python_report', 'powershell': 'op_ps_restart'}[ctype]
-    st, r = ctx.api('/api/ops')
+    st, r = ctx.api('/api/ops?pageSize=1000')
     op = [o for o in r['items'] if o['name'] == op_name][0]
     st, op_detail = ctx.api('/api/ops/' + op['opId'])
     other_type = 'bash' if ctype != 'bash' else 'prompt'
@@ -95,9 +95,9 @@ def test_tc_x2_execute_op(page, server, ctx, ctype):
     page.locator('tbody tr', has_text=op_name).first.locator('button:has-text("执行")').click()
     wait_for(lambda: page.locator('#execClientSelect').count() > 0)
     labels = page.evaluate("[...document.getElementById('execClientSelect').options].map(o=>o.text)")
-    exp_names = [c['name'] for c in ctx.api('/api/clients')[1]['items'] if c['type'] == ctype]
+    exp_names = [c['name'] for c in ctx.api('/api/clients?pageSize=1000')[1]['items'] if c['type'] == ctype]
     for l in labels:
-        got = [c for c in ctx.api('/api/clients')[1]['items'] if c['name'] == l][0]
+        got = [c for c in ctx.api('/api/clients?pageSize=1000')[1]['items'] if c['name'] == l][0]
         assert got['type'] == ctype, (l, got['type'])
     # 填 required 入参 + 工作区
     if ctype == 'prompt':
@@ -147,7 +147,7 @@ def test_tc_x2_execute_op(page, server, ctx, ctype):
     # 出参（按 OP.outputs 解析）
     st, detail = ctx.api('/api/runs/%s' % run['runId'])
     step = detail['steps'][-1]
-    exp_out_keys = {o['name'] for o in op['outputs']}
+    exp_out_keys = {o['name'] for o in op_detail['outputs']}
     assert exp_out_keys <= set((step['outputs'] or {}).keys()), (step['outputs'], exp_out_keys)
 
 
@@ -202,7 +202,7 @@ def test_tc_x3_execute_workflow(page, server, ctx):
                for s in body['steps'] if s['stepId'] == q['stepId'])
 
     # 5. needsUpdate → 409
-    st, opid = None, [o for o in ctx.api('/api/ops')[1]['items'] if o['name'] == 'op_prompt_review'][0]
+    st, opid = None, [o for o in ctx.api('/api/ops?pageSize=1000')[1]['items'] if o['name'] == 'op_prompt_review'][0]
     st, op_def = ctx.api('/api/ops/' + opid['opId'])
     ctx.api('/api/ops/%s' % opid['opId'], 'PUT',
             {'op': {k: op_def[k] for k in ('name', 'type', 'description', 'content', 'timeoutSeconds', 'inputs', 'outputs')},

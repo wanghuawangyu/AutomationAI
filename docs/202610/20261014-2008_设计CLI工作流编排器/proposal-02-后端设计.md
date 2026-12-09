@@ -116,7 +116,7 @@
 
 > 基础路径 `/api`，全部 JSON 请求/响应。
 > **`/api` 之外**：`/`（首页）与静态资源路由返回内嵌并在启动时释放到 `<exe_dir>/.automation/ui/` 的前端文件（见 §2 模块 13 / §9.3），不参与 JSON 接口约定。
-> 列表接口统一支持 `?page=1&page_size=10&keyword=&sort=` 等查询参数。
+> 列表接口统一支持 `?page=1&pageSize=10&keyword=&sort=` 等查询参数。
 > 时间字段 JSON 中为 string（毫秒时间戳）。
 
 ### 3.1 Client 管理
@@ -368,7 +368,7 @@ ai-automation version
 所有列表接口统一：
 
 ```
-GET /api/xxx?page=1&page_size=10&keyword=xxx&...
+GET /api/xxx?page=1&pageSize=10&keyword=xxx&...
 ```
 
 响应：
@@ -377,11 +377,11 @@ GET /api/xxx?page=1&page_size=10&keyword=xxx&...
   "items": [...],
   "total": 100,
   "page": 1,
-  "page_size": 10
+  "pageSize": 10
 }
 ```
 
-page_size 可选值：10 / 50 / 100 / 1000。
+pageSize 取 1~1000 的整数，默认 10；options 默认 1000。
 
 ---
 
@@ -426,20 +426,26 @@ page_size 可选值：10 / 50 / 100 / 1000。
 > 本节只定义总原则；各接口字段以 `proposal-02-后端crud-02/03/04` 的补充节为准。原文保留。
 
 - 管理页列表接口与单对象详情接口职责分离：
-  - **轻型列表查询**：只返回列表展示、筛选、排序所需字段；不返回正文、节点、绑定等重字段。OP 的 `inputs / outputs` 作为轻量元数据保留，供 OP 库、节点绑定与 Job 入参渲染引用。
-  - **单对象全量详情查询**：按 id 返回完整对象，用于展开详情、编辑、执行、复制。
-- 既有详情路径不变，不新增接口：
+  - **分页列表查询**：后端先过滤、再 `COUNT(*)`、再 `LIMIT/OFFSET`，只返回当前页；只包含列表展示、筛选、排序所需字段。
+  - **options 轻量查询**：仅返回下拉/选择器需要的 `id / name / type / version` 等摘要字段，默认 `pageSize=1000`，供 OP 库、节点绑定、Job 目标选择使用。
+  - **单对象全量详情查询**：按 id 返回完整对象，用于展开详情、编辑、执行、复制；拖拽 OP、打开节点、选择 OP 后再拉详情。
+- 既有详情路径不变：
   - `GET /api/ops/{opId}`
   - `GET /api/workflows/{workflowId}`
   - `GET /api/jobs/{jobId}`
-- 受影响列表：
+- 列表与 options 接口：
 
 | 接口 | 本次调整 |
 |-|-|
-| `GET /api/ops` | 只返回列表字段，不含 `content / workspace`；保留 `inputs / outputs` |
-| `GET /api/workflows` | 只返回列表字段与计数字段，不含 `nodes / edges / inputs / outputs / workspace` |
-| `GET /api/jobs` | 只返回列表字段，不含 `inputs`；补 `targetName` |
-| `GET /api/clients` | 不拆分，保持完整对象；只修正前端加载次数 |
+| `GET /api/ops` | 分页列表；不含 `content / workspace / inputs / outputs` |
+| `GET /api/ops/options` | OP 库/选择器摘要；不含 `content / workspace / inputs / outputs` |
+| `GET /api/workflows` | 分页列表；只返回列表字段与计数字段，不含 `nodes / edges / inputs / outputs / workspace` |
+| `GET /api/workflows/options` | Workflow 选择器摘要；不含 `nodes / edges / inputs / outputs` |
+| `GET /api/jobs` | 分页列表；不含 `inputs`；服务端补 `targetName / needsUpdate / lastRun` |
+| `GET /api/jobs/options` | Job 选择器摘要；不含 `inputs` |
+| `GET /api/clients` | 分页列表，返回 Client 完整对象 |
+| `GET /api/clients/options` | Client 选择器摘要 |
+| `GET /api/runs` | 分页列表；不含 `inputs / steps`；服务端补 `failedStep / canRetry` |
 
 - `needsUpdate` 必须在轻型查询内计算，不得为了计算它加载完整 Workflow 节点对象：
   - Job：只查目标版本 + Workflow 节点 OP 版本/存在性。

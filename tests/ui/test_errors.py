@@ -18,7 +18,7 @@ def _bash_client(ctx):
     seed_ops(ctx, {'tc_o2_06.yaml'})
     st, cl = ctx.api('/api/clients', 'POST', {'name': 'bash-e', 'type': 'bash', 'binaryPath': 'C:/x', 'exitCodeSuccess': [0]})
     if st != 200:
-        cl = [c for c in ctx.api('/api/clients')[1]['items'] if c['name'] == 'bash-e'][0]
+        cl = [c for c in ctx.api('/api/clients?pageSize=1000')[1]['items'] if c['name'] == 'bash-e'][0]
     # 用真实 bash
     from conftest import BASH_PATH
     ctx.api('/api/clients/%s' % cl['clientId'], 'PUT',
@@ -40,7 +40,7 @@ def create_op(ctx, name, ctype, content, timeout_seconds=30, inputs=None, output
 
 def _loop_wf(ctx, op_fail, op_ok, retry_cfg, name='wf_loop'):
     """§15.3 拓扑：Start→A；A🟢→End；A🔴→C；C🔵→A（回跳）"""
-    st, cl = ctx.api('/api/clients')
+    st, cl = ctx.api('/api/clients?pageSize=1000')
     bash_id = [c for c in cl['items'] if c['type'] == 'bash'][0]['clientId']
     a_op = create_op(ctx, name + '_a', 'bash', 'exit 1', 30)
     c_op = create_op(ctx, name + '_c', 'bash', 'echo c_ok', 30)
@@ -269,7 +269,7 @@ def test_tc_e2c_loop_success_cap(ctx, page, server):
     _bash_client(ctx)
     retry = {'on': 'success', 'max': 3, 'backoff': 'constant', 'interval': 50}
     # A 恒成功：🟢→C(🔵→A 回跳) → 仅由回跳驱动；End 经 🔴(永不) → 由上限终止
-    st, cl = ctx.api('/api/clients')
+    st, cl = ctx.api('/api/clients?pageSize=1000')
     bash_id = [c for c in cl['items'] if c['type'] == 'bash'][0]['clientId']
     a_op = create_op(ctx, 'wf_e2c_a', 'bash', 'echo a_ok', 30)
     c_op = create_op(ctx, 'wf_e2c_c', 'bash', 'echo c_ok', 30)

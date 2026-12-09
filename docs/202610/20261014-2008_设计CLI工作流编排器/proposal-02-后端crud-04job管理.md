@@ -10,7 +10,8 @@
 
 | 方法   | 路径                             | 请求 Body            | 响应                 | 说明           |
 | ------ | -------------------------------- | -------------------- | -------------------- | -------------- |
-| GET    | `/api/jobs`                      | -                    | 分页列表             | 含最近运行结果 |
+| GET    | `/api/jobs`                      | -                    | 分页列表             | 含 targetName/needsUpdate/lastRun |
+| GET    | `/api/jobs/options`              | -                    | 分页摘要             | 选择器；默认 1000 条/页 |
 | GET    | `/api/jobs/{jobId}`              | -                    | Job                  | 详情           |
 | POST   | `/api/jobs`                      | Job                  | Job                  | 创建           |
 | PUT    | `/api/jobs/{jobId}`              | `{job, bumpVersion}` | Job                  | 更新           |
@@ -83,7 +84,7 @@
 > 以下为 Job 管理全部 API 的完整 HTTP 定义。通用约定：
 > - 基础路径 `/api`；路径参数中的 `jobId` 为 32 位无连字符 UUID；**路径参数格式非法**（非 32 位无连字符 UUID）→ 400 `VALIDATION_ERROR`。
 > - 时间字段 JSON 中统一为 string（毫秒时间戳）。
-> - 列表分页 `page` / `page_size`（`page_size` ∈ 10 / 50 / 100 / 1000，默认 10）。
+> - 列表分页 `page` / `pageSize`（`pageSize` ∈ 1~1000，默认 10）。
 > - 错误响应统一格式 `{"error":{"code":"...","message":"..."}}`。
 
 **字段命名 ↔ 数据库列映射**（API 字段 camelCase ↔ `schema.sql` 列 snake_case）：
@@ -137,7 +138,7 @@
 | 参数 | 位置 | 类型 | 必填 | 默认 | 说明 |
 |-|-|-|-|-|-|
 | page | query | integer | 否 | 1 | 页码 |
-| page_size | query | integer | 否 | 10 | 每页条数，∈ {10,50,100,1000} |
+| pageSize | query | integer | 否 | 10 | 每页条数，∈ 1~1000 |
 | keyword | query | string | 否 | - | 模糊匹配 name / target 名称 / description |
 | needsUpdate | query | boolean | 否 | - | 按需更新状态过滤 |
 | enabled | query | boolean | 否 | - | 按启用状态过滤 |
@@ -153,7 +154,7 @@
   "items": [ { "...": "Job 字段", "lastRun": {"runId":"a1b2...","status":"success","startedAtMs":"1728000000000","finishedAtMs":"1728003200000","durationMs":3200} } ],
   "total": 4,
   "page": 1,
-  "page_size": 10
+  "pageSize": 10
 }
 ```
 
@@ -169,7 +170,7 @@
 
 > **非终态 lastRun 仅展示状态、不提供操作**（不给「终止」按钮；**D4=B 定稿**：Job 列表的 lastRun 是加载结果顺带展示，不直接控制运行历史——对在途 Run 的终止/重跑/重试一律只能在**运行历史界面**操作，以收窄入口，见 crud-05 3.5.6 / 3.5.7 / 3.5.8）。
 
-**错误响应**：400 `VALIDATION_ERROR`（page_size/needsUpdate/enabled/failed/sort 取值非法）。
+**错误响应**：400 `VALIDATION_ERROR`（pageSize/needsUpdate/enabled/failed/sort 取值非法）。
 
 ---
 

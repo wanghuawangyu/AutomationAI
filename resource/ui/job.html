@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Job 管理 · AI 自动化</title>
 <script src="api.js"></script>
+<script src="list-page.js"></script>
 <link rel="stylesheet" href="sidebar.css" />
 <script src="history-tabs.js"></script>
 <style>
@@ -489,38 +490,24 @@
     showView('list');
   }
 
-  /* ==================== 分页状态 ==================== */
-  var allJobs = [];
-  var fetchedJobs = [];   // 最近一次接口返回的全量列表（前端 mock 过滤的数据源）
-  var currentPage = 1;
-  var pageSize = 10;
+  /* ==================== 分页状态（ListPage 后端分页控制器） ==================== */
+  var jobList = null;
   var jobChipFilter = 'all';   // G12：Job 状态 chip（全部 / 需要更新 / 已同步 / 最近执行失败）
+  var jobSearchTimer = null;
 
-  /* G12：搜索框 + chip 生效（proposal-01 §18.1.1：Job 搜索匹配 名称 / Target 名称 / 描述；§18.1.2：状态 chip）
-     §18.1.3 注：原型阶段以前端 mock 过滤模拟；needsUpdate / 最近执行失败维度与 crud-04 3.4.1 查询参数同义 */
+  /* G12：搜索框 + chip 生效（后端按 keyword / needsUpdate / lastFailed 过滤） */
   function applyJobFilters() {
-    var kw = (document.getElementById('jobSearch').value || '').trim().toLowerCase();
-    allJobs = fetchedJobs.filter(function (j) {
-      if (jobChipFilter === 'needs_update' && !j.needsUpdate) return false;
-      if (jobChipFilter === 'synced' && j.needsUpdate) return false;
-      if (jobChipFilter === 'last_failed') {
-        var lr = j.lastRun;
-        if (!lr || !(lr.status === 'failed' || lr.status === 'timeout' || lr.status === 'cancelled')) return false;   // crud-04 failed=true 口径
-      }
-      if (kw) {
-        var hay = [j.name, targetNameOf(j), j.description || ''].join(' ').toLowerCase();
-        if (hay.indexOf(kw) < 0) return false;
-      }
-      return true;
-    });
-    currentPage = 1;
-    renderJobList();
+    if (jobSearchTimer) clearTimeout(jobSearchTimer);
+    jobSearchTimer = setTimeout(function () {
+      jobSearchTimer = null;
+      jobList.filterChanged();
+    }, 300);
   }
   function selectJobChip(el) {
     document.querySelectorAll('#jobChips .chip').forEach(function (c) { c.classList.remove('active'); });
     el.classList.add('active');
     jobChipFilter = el.dataset.filter || 'all';
-    applyJobFilters();
+    jobList.filterChanged();
   }
 
   /* M8：工作区选择器 = 手工输入 + [最近使用▾]（GET /api/workspaces 回填；proposal-01 §19.6） */
@@ -540,27 +527,23 @@
   }
 
   function changePageSize() {
-    pageSize = parseInt(document.getElementById('pageSize').value);
-    currentPage = 1;
-    renderJobList();
+    jobList.setPageSize(parseInt(document.getElementById('pageSize').value, 10) || 10);
   }
 
   function changePage(delta) {
-    currentPage += delta;
-    renderJobList();
+    jobList.setPage(jobList.getState().page + delta);
   }
 
   /* ==================== 渲染 Job 列表 ==================== */
-  function renderJobList(jobs) {
-    if (jobs) { allJobs = jobs; }
+  function renderJobList(items, meta) {
     var container = document.getElementById('jobList');
 
-    var total = allJobs.length;
+    var total = meta.total;
+    var currentPage = meta.page;
+    var pageSize = meta.pageSize;
     var totalPages = Math.max(1, Math.ceil(total / pageSize));
-    if (currentPage > totalPages) currentPage = totalPages;
-    var start = (currentPage - 1) * pageSize;
-    var end = Math.min(start + pageSize, total);
-    var pageData = allJobs.slice(start, end);
+    var pageData = items;
+    pageData.forEach(function (j) { __upsert(JOBS, null, j, 'jobId'); });
 
     // 表头
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
@@ -646,14 +629,23 @@
     document.getElementById('prevPage').disabled = currentPage <= 1;
     document.getElementById('nextPage').disabled = currentPage >= totalPages;
   }
-  // 调用接口获取数据（crud-04 3.4.1：列表响应 { items, total, page, page_size }，用 listItems 取数组）
+  // 调用接口获取当前页（控制器负责页码/每页条数/筛选/空页回退）
   function refreshJobList() {
-    mockFetch('/api/jobs').then(function (res) { fetchedJobs = listItems(res); applyJobFilters(); });
+    return jobList.refreshCurrent();
   }
-  function initJobList() {
-    ensureJobs().then(function (res) { fetchedJobs = listItems(res || JOBS); applyJobFilters(); });
-  }
-  initJobList();
+  jobList = ListPage.create({
+    endpoint: '/api/jobs',
+    defaultPageSize: 10,
+    buildParams: function () {
+      var p = { keyword: (document.getElementById('jobSearch').value || '').trim() };
+      if (jobChipFilter === 'needs_update') p.needsUpdate = 'true';
+      if (jobChipFilter === 'synced') p.needsUpdate = 'false';
+      if (jobChipFilter === 'last_failed') p.lastFailed = 'true';
+      return p;
+    },
+    render: renderJobList
+  });
+  jobList.reload({ resetPage: true });
 
   /* R6-S1：列表行一律用 data-* 传参 + 事件委托（name 允许任意 UTF-8 字符，不得拼进 onclick） */
   document.getElementById('jobList').addEventListener('click', function (e) {
@@ -935,7 +927,10 @@
   function onOpSelected() {
     var op = OP_BY_ID[document.getElementById('opSelect').value];
     if (!op) { renderInitialInputs([]); return; }
-    renderInitialInputs((op.inputs || []).map(function (i) { return i.name; }));
+    ensureOpDetail(op.opId).then(function (full) {
+      if (!full || full.error) { renderInitialInputs([]); return; }
+      renderInitialInputs((full.inputs || []).map(function (i) { return i.name; }));
+    }, function () { renderInitialInputs([]); });
   }
 
   /* 选择 Workflow 后带出参数（wfSelect.value = workflowId；参数名取自 Workflow 详情） */

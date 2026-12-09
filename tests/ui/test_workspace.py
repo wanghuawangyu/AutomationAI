@@ -29,7 +29,7 @@ def test_ws1_op_workflow_crud_workspace_field(ctx):
     st, op = ctx.api('/api/ops', 'POST', {'name': 'ws_op_a', 'type': 'bash', 'content': OP_CONTENT,
                                           'timeoutSeconds': 30, 'inputs': [], 'outputs': []})
     assert st == 200 and op['workspace'] == '', (st, op)
-    st, lst = ctx.api('/api/ops')
+    st, lst = ctx.api('/api/ops?pageSize=1000')
     assert st == 200 and all('content' not in o for o in lst['items']), lst
     st, got0 = ctx.api('/api/ops/%s' % op['opId'])
     assert got0['workspace'] == ''
@@ -49,7 +49,7 @@ def test_ws1_op_workflow_crud_workspace_field(ctx):
     st, wf2 = ctx.api('/api/workflows', 'POST', {'name': 'ws_wf_b', 'description': '', 'workspace': '',
                                                  'inputs': [], 'outputs': [], 'nodes': ns, 'edges': edges})
     assert st == 200 and wf2['workspace'] == '', (st, wf2)
-    st, lst = ctx.api('/api/workflows')
+    st, lst = ctx.api('/api/workflows?pageSize=1000')
     assert all('nodeCount' in w and 'nodes' not in w for w in lst['items'])
     for w in lst['items']:
         st, detail = ctx.api('/api/workflows/' + w['workflowId'])

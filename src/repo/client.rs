@@ -1,8 +1,102 @@
 // clients 表：Client 定义（如何调用 CLI）的 CRUD 与行结构
 use super::utils::{q_map, stx, txt};
-use crate::util::{now_ms, uuid32};
-use rusqlite::{params, Connection, Row};
+use super::SqlFilter;
+use rusqlite::{params, params_from_iter, Connection, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
+
+#[derive(Debug, Default, Clone)]
+pub struct ClientFilter {
+    pub keyword: Option<String>,
+    pub client_type: Option<String>,
+}
+
+impl ClientFilter {
+    pub fn from_query(q: &std::collections::HashMap<String, String>) -> Self {
+        Self {
+            keyword: q.get("keyword").cloned(),
+            client_type: q.get("type").cloned(),
+        }
+    }
+
+    fn sql_filter(&self) -> SqlFilter {
+        let mut f = SqlFilter::new();
+        f.keyword(&["name", "type", "binary_path"], self.keyword.as_deref());
+        f.eq("type", self.client_type.as_deref());
+        f
+    }
+}
+
+fn page_client_rows(
+    conn: &Connection,
+    filter: &SqlFilter,
+    page_size: i64,
+    offset: i64,
+) -> rusqlite::Result<Vec<Value>> {
+    let sql = format!(
+        "SELECT * FROM clients WHERE {} ORDER BY created_at_ms DESC, client_id DESC LIMIT ? OFFSET ?",
+        filter.where_sql()
+    );
+    let mut st = conn.prepare(&sql)?;
+    let mut params: Vec<rusqlite::types::Value> = filter.params.clone();
+    params.push(rusqlite::types::Value::Integer(page_size));
+    params.push(rusqlite::types::Value::Integer(offset));
+    let rows = st.query_map(params_from_iter(params.iter()), |r| Ok(client_json(r)))?;
+    Ok(rows.filter_map(|x| x.ok()).collect())
+}
+
+/// 管理列表后端分页：同一读事务内 COUNT + 当前页。
+pub fn list_clients_page(
+    conn: &Connection,
+    filter: &ClientFilter,
+    page_size: i64,
+    offset: i64,
+) -> Result<(Vec<Value>, i64), String> {
+    let f = filter.sql_filter();
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)
+        .map_err(|e| e.to_string())?;
+    let count_sql = format!("SELECT COUNT(*) FROM clients WHERE {}", f.where_sql());
+    let total: i64 = tx
+        .query_row(&count_sql, params_from_iter(f.params.iter()), |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let items = page_client_rows(&tx, &f, page_size, offset).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((items, total))
+}
+
+/// options 只返回选择所需字段，不读取大文本列。
+pub fn list_clients_options(
+    conn: &Connection,
+    filter: &ClientFilter,
+    page_size: i64,
+    offset: i64,
+) -> Result<(Vec<Value>, i64), String> {
+    let f = filter.sql_filter();
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)
+        .map_err(|e| e.to_string())?;
+    let count_sql = format!("SELECT COUNT(*) FROM clients WHERE {}", f.where_sql());
+    let total: i64 = tx
+        .query_row(&count_sql, params_from_iter(f.params.iter()), |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let sql = format!(
+        "SELECT client_id,name,type FROM clients WHERE {} ORDER BY created_at_ms DESC, client_id DESC LIMIT ? OFFSET ?",
+        f.where_sql()
+    );
+    let mut st = tx.prepare(&sql).map_err(|e| e.to_string())?;
+    let mut params: Vec<rusqlite::types::Value> = f.params.clone();
+    params.push(rusqlite::types::Value::Integer(page_size));
+    params.push(rusqlite::types::Value::Integer(offset));
+    let items: Vec<Value> = st
+        .query_map(params_from_iter(params.iter()), |r| {
+            let m = q_map(r, &["client_id", "name", "type"]);
+            Ok(json!({"clientId": m["client_id"], "name": m["name"], "type": m["type"]}))
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(|x| x.ok())
+        .collect();
+    drop(st);
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((items, total))
+}
 
 
 pub fn client_json(row: &Row) -> Value {

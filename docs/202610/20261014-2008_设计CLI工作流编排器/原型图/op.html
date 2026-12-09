@@ -589,7 +589,7 @@
     '</div>';
     card.insertAdjacentHTML('beforeend', paginationHtml);
   }
-  // 调用接口获取数据（crud-02 3.2.1：列表响应 { items, total, page, page_size }，用 listItems 取数组）
+  // 调用接口获取数据（crud-02 3.2.1：列表响应 { items, total, page, pageSize }，用 listItems 取数组）
   function refreshOpList() {
     mockFetch('/api/ops').then(function (res) { fetchedOps = listItems(res); applyOpFilters(); });
   }

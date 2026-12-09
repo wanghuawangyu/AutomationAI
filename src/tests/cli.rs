@@ -59,7 +59,7 @@ fn ut_cli_snapshot_filter_page_and_corruption() {
     let items: Vec<_> = (1..=25)
         .map(|i| json!({"runId": format!("{:032x}", i), "name": format!("run-{}", i)}))
         .collect();
-    snapshot::save(&dir, Kind::Runs, "http://127.0.0.1:1", json!({"status":"failed"}), &items, "runId", "name").unwrap();
+    snapshot::save(&dir, Kind::Runs, "http://127.0.0.1:1", json!({"status":"failed"}), &items, 25, "runId", "name").unwrap();
     assert_eq!(snapshot::resolve_index(&dir, Kind::Runs, "http://127.0.0.1:1", 21).unwrap().name, "run-21");
     assert_eq!(snapshot::resolve_index(&dir, Kind::Runs, "http://127.0.0.1:1", 0).unwrap_err().code, 7);
     assert_eq!(snapshot::resolve_index(&dir, Kind::Runs, "http://127.0.0.1:1", 26).unwrap_err().code, 7);
@@ -75,7 +75,7 @@ async fn ut_cli_resolve_run_index_id_and_name_rejected() {
     let dir = std::env::temp_dir().join(format!("aa-run-res-{}", crate::util::uuid32()));
     std::fs::create_dir_all(&dir).unwrap();
     let id = "0123456789abcdef0123456789abcdef";
-    snapshot::save(&dir, Kind::Runs, "http://127.0.0.1:1", json!({}), &[json!({"runId":id,"name":"deploy"})], "runId", "name").unwrap();
+    snapshot::save(&dir, Kind::Runs, "http://127.0.0.1:1", json!({}), &[json!({"runId":id,"name":"deploy"})], 1, "runId", "name").unwrap();
     let api = super::http::ApiClient::new("http://127.0.0.1:1").unwrap();
     assert_eq!(super::resolve::resolve_run(&api, &dir, "1").await.unwrap(), id);
     assert_eq!(super::resolve::resolve_run(&api, &dir, id).await.unwrap(), id);
@@ -118,7 +118,7 @@ fn ut_cli_snapshot_roundtrip_and_base_mismatch() {
         json!({"clientId":"a","name":"A"}),
         json!({"clientId":"b","name":"B"}),
     ];
-    snapshot::save(&dir, Kind::Client, "http://127.0.0.1:1", json!({"keyword":"x"}), &items, "clientId", "name").unwrap();
+    snapshot::save(&dir, Kind::Client, "http://127.0.0.1:1", json!({"keyword":"x"}), &items, 2, "clientId", "name").unwrap();
     let item = snapshot::resolve_index(&dir, Kind::Client, "http://127.0.0.1:1", 2).unwrap();
     assert_eq!(item.id, "b");
     let err = snapshot::resolve_index(&dir, Kind::Client, "http://127.0.0.1:2", 1).unwrap_err();
@@ -215,6 +215,7 @@ async fn ut_cli_resolve_index_and_id() {
         "http://127.0.0.1:1",
         json!({}),
         &[json!({"clientId":"a","name":"A"})],
+        1,
         "clientId",
         "name",
     )

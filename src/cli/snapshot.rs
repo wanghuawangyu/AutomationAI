@@ -167,6 +167,7 @@ pub fn save(
     base_url: &str,
     filters: Value,
     items: &[Value],
+    total: i64,
     id_key: &str,
     name_key: &str,
 ) -> CliResult<Snapshot> {
@@ -185,7 +186,7 @@ pub fn save(
         base_url: base_url.to_string(),
         created_at_ms: crate::util::now_ms(),
         filters,
-        total: items.len() as i64,
+        total,
         items: snap_items,
     };
     let bytes = serde_json::to_vec_pretty(&snap).map_err(|e| CliError::general(e.to_string()))?;

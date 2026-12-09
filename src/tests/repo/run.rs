@@ -221,3 +221,97 @@ fn ut_ft_cancel_run_01_cancels_steps_and_run() {
     assert_eq!((s2.as_str(), e2), ("cancelled", None));
     assert!(!cancel_run_immediately(&conn, "r1", "强制终止").unwrap());
 }
+
+
+const SCHEMA: &str = include_str!("../../../resource/schema.sql");
+
+fn list_db() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for (id, status, created) in [("r1", "failed", "1000"), ("r2", "success", "2000"), ("r3", "success", "3000")] {
+        conn.execute(
+            "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,job_name,triggered_by,target_kind,target_id,target_version,target_name,name,workspace,status,created_at_ms,updated_at_ms,started_at_ms,duration_ms)
+             VALUES(?1,'j1','persistent',1,'job','manual','op','o1',1,'op-a','run','/ws',?2,?3,?3,?3,10)",
+            rusqlite::params![id, status, created],
+        ).unwrap();
+    }
+    conn
+}
+
+/// UT-RUN-LIST-001：服务端分页只返回当前页；total 为过滤后总数
+#[test]
+fn ut_list_001_list_runs_page_returns_current_page() {
+    let conn = list_db();
+    let (items, total) = list_runs_page(&conn, &RunFilter::default(), 2, 0).unwrap();
+    assert_eq!(total, 3);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["runId"], json!("r3"), "按 started_at_ms 倒序");
+    assert_eq!(items[1]["runId"], json!("r2"));
+    let (items, total) = list_runs_page(&conn, &RunFilter::default(), 2, 2).unwrap();
+    assert_eq!(total, 3);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["runId"], json!("r1"));
+}
+
+/// UT-RUN-LIST-002：status 过滤在 SQL 层生效，列表不含 inputs/steps
+#[test]
+fn ut_list_002_list_runs_page_filters_and_omits_heavy_fields() {
+    let conn = list_db();
+    let filter = RunFilter { status: Some("failed".into()), ..Default::default() };
+    let (items, total) = list_runs_page(&conn, &filter, 10, 0).unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(items[0]["runId"], json!("r1"));
+    for key in ["inputs", "steps"] {
+        assert!(items[0].get(key).is_none(), "列表不应返回 {key}");
+    }
+    assert!(items[0].get("failedStep").is_some());
+    assert!(items[0].get("canRetry").is_some());
+}
+
+/// UT-RUN-LIST-003：非法枚举在过滤构造阶段拒绝
+#[test]
+fn ut_list_003_run_filter_rejects_invalid_enum() {
+    assert!(RunFilter::from_json(&json!({"status": "unknown"})).is_err());
+    assert!(RunFilter::from_json(&json!({"timeRange": "last_1y"})).is_err());
+    assert!(RunFilter::from_json(&json!({"version": "v1"})).is_err());
+}
+
+/// UT-RUN-LIST-004：导出复用同一 RunFilter 口径并返回全量
+#[test]
+fn ut_list_004_list_runs_filtered_returns_all_matching() {
+    let conn = list_db();
+    let filter = RunFilter { status: Some("success".into()), ..Default::default() };
+    let items = list_runs_filtered(&conn, &filter).unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|v| v["status"] == json!("success")));
+}
+
+/// UT-RUN-LIST-005：列表排序使用 idx_runs_list_order，避免全表临时排序
+#[test]
+fn ut_list_005_list_order_uses_index() {
+    let conn = list_db();
+    let plan: Vec<String> = conn
+        .prepare("EXPLAIN QUERY PLAN SELECT run_id FROM job_runs ORDER BY COALESCE(CAST(started_at_ms AS INTEGER), CAST(created_at_ms AS INTEGER)) DESC, CAST(created_at_ms AS INTEGER) DESC, run_id DESC LIMIT 10 OFFSET 0")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(3))
+        .unwrap()
+        .filter_map(|x| x.ok())
+        .collect();
+    let all = plan.join("\n");
+    assert!(all.contains("idx_runs_list_order"), "plan={all}");
+    assert!(!all.contains("TEMP B-TREE"), "不应临时排序，plan={all}");
+}
+
+/// UT-RUN-LIST-006：当前页 Run 的失败/超时 step 能被批量取回
+#[test]
+fn ut_list_006_failed_steps_by_run_ids() {
+    let conn = list_db();
+    conn.execute(
+        "INSERT INTO step_records(record_id,run_id,step_id,op_id,op_version,op_name,status,created_at_ms)
+         VALUES('rec1','r1','s1','o1',1,'op-a','timeout','1000')",
+        [],
+    ).unwrap();
+    let failed = failed_steps_by_run_ids(&conn, &["r1".to_string(), "r2".to_string()]).unwrap();
+    assert_eq!(failed.get("r1").unwrap()["stepId"], json!("s1"));
+    assert!(failed.get("r2").is_none());
+}

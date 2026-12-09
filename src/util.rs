@@ -34,12 +34,6 @@ pub fn ok_json(v: serde_json::Value) -> (axum::http::StatusCode, serde_json::Val
     (axum::http::StatusCode::OK, v)
 }
 
-/// 页面列表统一响应 {items,total,page,page_size}
-pub fn list_json(items: Vec<serde_json::Value>) -> serde_json::Value {
-    let total = items.len() as i64;
-    serde_json::json!({ "items": items, "total": total, "page": 1, "page_size": 10 })
-}
-
 /// 文件名安全校验（D5 定稿：拒绝路径分隔符与 ..）
 pub fn bad_file_name(name: &str) -> bool {
     name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..")
