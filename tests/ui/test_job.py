@@ -168,6 +168,9 @@ def test_tc_j2_job_list(page, server, ctx):
     page.goto(server.url('job.html'))
     wait_for(lambda: '共 11' in page.locator('#totalCount').first.inner_text(), desc='11 jobs')
     assert page.evaluate("document.getElementById('jobChips').contains(document.getElementById('jobAdvancedFilters'))")
+    assert page.locator('#jobTriggerButton').inner_text().strip() == '全部触发方式 ▾'
+    assert page.locator('#jobEnabledState').evaluate("el => el.selectedOptions[0].textContent.trim()") == '全部启动状态'
+    assert page.locator('#jobLastStatus').evaluate("el => el.selectedOptions[0].textContent.trim()") == '全部运行结果'
     layout = page.evaluate("""() => {
         const chip = document.querySelector('#jobChips .chip').getBoundingClientRect();
         const combo = document.getElementById('jobTriggerCombo').getBoundingClientRect();
@@ -279,6 +282,7 @@ def test_tc_j2_job_list(page, server, ctx):
     page.click('#jobTriggerPanel .combo-option[data-trigger=""]')
     page.wait_for_timeout(800)
     assert len(rows_text(page)) == 11
+    assert page.locator('#jobTriggerButton').inner_text().strip() == '全部触发方式 ▾'
     assert not page.locator('#jobCronSearch').is_disabled()
 
     chip_count('需要更新')

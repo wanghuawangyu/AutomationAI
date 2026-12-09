@@ -212,22 +212,22 @@
             <div class="job-advanced-filters" id="jobAdvancedFilters">
               <div class="combo" id="jobTriggerCombo">
                 <button type="button" class="combo-trigger" id="jobTriggerButton"
-                        aria-haspopup="listbox" aria-expanded="false" onclick="toggleJobTriggerPanel(event)">全部方式 ▾</button>
+                        aria-label="触发方式" aria-haspopup="listbox" aria-expanded="false" onclick="toggleJobTriggerPanel(event)">全部触发方式 ▾</button>
                 <div class="combo-panel" id="jobTriggerPanel" role="listbox" hidden>
                   <input class="combo-search" id="jobCronSearch" placeholder="搜索 cron 表达式" autocomplete="off" oninput="onJobCronInput()" />
-                  <div class="combo-option" data-trigger="" role="option" aria-selected="true" onclick="selectJobTrigger('')">全部方式</div>
+                  <div class="combo-option" data-trigger="" role="option" aria-selected="true" onclick="selectJobTrigger('')">全部触发方式</div>
                   <div class="combo-option" data-trigger="schedule" role="option" aria-selected="false" onclick="selectJobTrigger('schedule')">cron</div>
                   <div class="combo-option" data-trigger="manual" role="option" aria-selected="false" onclick="selectJobTrigger('manual')">手动</div>
                 </div>
               </div>
-              <select id="jobEnabledState" onchange="onJobEnabledStateChange(this.value)" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--text-2)">
-                <option value="">全部状态</option>
+              <select id="jobEnabledState" aria-label="是否启动" onchange="onJobEnabledStateChange(this.value)" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--text-2)">
+                <option value="">全部启动状态</option>
                 <option value="yes">是</option>
                 <option value="no">否</option>
                 <option value="na">-</option>
               </select>
-              <select id="jobLastStatus" onchange="onJobLastStatusChange(this.value)" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--text-2)">
-                <option value="">全部状态</option>
+              <select id="jobLastStatus" aria-label="最近运行结果" onchange="onJobLastStatusChange(this.value)" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--text-2)">
+                <option value="">全部运行结果</option>
                 <option value="success">成功</option>
                 <option value="abnormal">异常</option>
                 <option value="failed">失败</option>
@@ -554,7 +554,7 @@
     jobEnabledState = '';
     jobLastStatus = '';
     var button = document.getElementById('jobTriggerButton');
-    if (button) button.textContent = '全部方式 ▾';
+    if (button) button.textContent = '全部触发方式 ▾';
     var search = document.getElementById('jobCronSearch');
     if (search) {
       search.value = '';
@@ -592,7 +592,7 @@
 
   function selectJobTrigger(kind) {
     jobTriggerKind = kind || '';
-    var label = jobTriggerKind === 'schedule' ? 'cron' : (jobTriggerKind === 'manual' ? '手动' : '全部方式');
+    var label = jobTriggerKind === 'schedule' ? 'cron' : (jobTriggerKind === 'manual' ? '手动' : '全部触发方式');
     document.getElementById('jobTriggerButton').textContent = label + ' ▾';
     document.querySelectorAll('#jobTriggerPanel .combo-option').forEach(function (o) {
       o.setAttribute('aria-selected', o.dataset.trigger === jobTriggerKind ? 'true' : 'false');
