@@ -71,6 +71,8 @@
 | API-FT-08 | API | 失败后重试剩余 running | P0 | 10 |
 | API-FT-09 | API | 并发强制 409 | P1 | 10、17 |
 | API-FT-10 | API | 终态拒绝 | P1 | 18 |
+| API-FT-11 | API/DB | 强制终止保留已产生 stdout/stderr | P0 | 6、19 |
+| API-FT-12 | API/FS | 强制终止清理 `.main/.origin`，失败保留 | P0 | 20、21 |
 | ENG-FT-01 | Engine/DB | 迟到 success/failed/timeout 不覆盖 | P0 | 11 |
 | ENG-FT-02 | Engine | 强杀后不再派发后继节点 | P0 | 11 |
 | ENG-FT-03 | Engine/API | 强杀后释放并发名额 | P1 | 12 |
@@ -86,6 +88,7 @@
 | REG-FT-01 | Regression | 普通终止行为不变 | P0 | 18 |
 | REG-FT-02 | Regression | 重跑/重试/can-retry 回归 | P1 | 18 |
 | REG-FT-03 | Regression | 短任务正常完成且注册文件清理 | P0 | 16、18 |
+| REG-FT-04 | Regression | 正常执行清理 `.main/.origin` | P0 | 20、21 |
 
 ## 4. UI 用例详述
 
@@ -269,9 +272,10 @@
 **期望**
 
 - 强制终止后 Run `cancelled`、`terminated_by='cancelled'`。
-- step `cancelled`、`error='强制终止'`、`timed_out=0`、`exit_code` 为空。
+- step `cancelled`、`timed_out=0`、`exit_code` 为空。
+- 若脚本已输出内容：`raw_output` 等于 kill 前 stdout；`error` 以 kill 前 stderr 开头、以“强制终止”结尾；无 stderr 时 `error='强制终止'`。
 - 进程不存在，heartbeat 停止。
-- 执行器收尾后注册文件被删除。
+- 执行器收尾后注册文件被删除；本次 `.main-*` / `.origin-*` 与结果目录已从 workspace/runDir 删除。
 
 ### API-FT-04 waiting Run 强制终止
 
@@ -299,9 +303,10 @@
 **期望**
 
 - 两个进程都被 kill，均无残留。
-- 两个 running step 均 `cancelled` + `error='强制终止'`。
+- 两个 running step 均 `cancelled`，各 step 的 `raw_output` 保留各自 kill 前 stdout，`error` 末尾为“强制终止”。
 - 其他 waiting step 均 `cancelled`、error 为空。
 - Run 立即 `cancelled`，不进入 `terminating`。
+- 两个 step 的 `.main-*` / `.origin-*` 均已清理。
 
 ### API-FT-06 terminating 升级
 
@@ -315,7 +320,7 @@
 
 - 不被 `terminating` 幂等 200 吞掉。
 - 剩余 running OP 被 kill。
-- Run `cancelled`，step 写 `error='强制终止'`。
+- Run `cancelled`，step `error` 末尾为“强制终止”，部分输出已回写。
 - 不再等待自然收敛。
 
 ### API-FT-07 强制失败部分收敛
@@ -330,8 +335,8 @@
 
 - 返回 `409 FORCE_TERMINATE_FAILED`。
 - `details.failedSteps` 包含失败 step 与原因。
-- 可 kill 的 step 已 `cancelled` + `error='强制终止'`。
-- 失败 step 仍 `running`。
+- 可 kill 的 step 已 `cancelled`，输出已回写，`error` 末尾为“强制终止”；其结果目录与 `.main/.origin` 已清理。
+- 失败 step 仍 `running`，其 stdout/stderr、`.main/.origin` 保留。
 - waiting step 已 `cancelled`，不恢复。
 - Run 为 `terminating`（Workflow）或 `running`（OP）。
 
@@ -346,7 +351,8 @@
 
 - 只处理仍 running 的 step。
 - 无法补齐注册时，不把自然退出当作可验证成功；改为重启服务，由启动恢复收敛。
-- 已 cancelled 的 step 不重复写 error。
+- 已 cancelled 的 step 不重复写 error；其 `.main/.origin` 不重复清理。
+- 重试成功时，新 kill 的 step 回写部分输出并清理 `.main/.origin`。
 - 全部确认退出后 Run `cancelled`、`terminated_by='cancelled'`。
 - 返回 200。
 
@@ -374,6 +380,39 @@
 - 均返回 `400 VALIDATION_ERROR`。
 - 状态不变。
 
+### API-FT-11 强制终止保留已产生 stdout/stderr
+
+**步骤**
+
+1. 启动一个长 OP：先向 stdout 打印 `before-stdout`，向 stderr 打印 `before-stderr`，再 `sleep` 60 秒。
+2. 等待两段文本写入结果目录，确认 step `running`。
+3. 发送 `{"force":true}`，等待 200。
+4. 查询 step 的 `raw_output`、`error`，打开步骤详情查看终端输出。
+
+**期望**
+
+- `raw_output` 包含 `before-stdout`。
+- `error` 包含 `before-stderr`，且 `trim_end` 后的最后一行是 `强制终止`；顺序为 stderr 在前、终止原因在后。
+- 若 stderr 为空，`error` 恰好为 `强制终止`。
+- 步骤详情先展示 stdout，再展示 stderr 与终止原因，不显示“无输出”。
+- `exit_code` 为空，`timed_out=0`。
+
+### API-FT-12 强制终止清理 `.main/.origin`，失败保留
+
+**步骤**
+
+1. 启动长 OP，确认 workspace 下存在 `.main-<execId>-*`；prompt 模式另确认 `.origin-<execId>-*`。
+2. 强制终止成功，检查 workspace。
+3. 另起一个 Workflow 两个并行长 OP，删除其中一个注册文件制造 kill 失败，再强制终止。
+4. 检查成功 step 与失败 step 的文件。
+
+**期望**
+
+- 成功终止后，本次 `execId` 的 `.main-*` / `.origin-*` 和 `.ai_auto_result-*` 不存在；其它执行的同类文件不受影响。
+- 部分失败时，成功 kill 的 step 文件与结果目录已清理；失败 step 仍 running 时，其 `.main-*` / `.origin-*` 和结果目录仍保留。
+- 重试成功后再清理失败 step 的文件。
+- 清理失败只记日志，step/Run 仍为 `cancelled`。
+
 ## 6. Engine / DB 用例详述
 
 ### ENG-FT-01 迟到完成不覆盖
@@ -387,7 +426,7 @@
 
 **期望**
 
-- step 始终 `cancelled`、`error='强制终止'`。
+- step 始终 `cancelled`，`raw_output` 与 `error` 不被迟到结果清空；`error` 末尾仍为“强制终止”。
 - Run 始终 `cancelled`、`terminated_by='cancelled'`。
 - 不出现 `success/failed/timeout` 覆盖。
 - `finish_step` 条件更新返回 0 行；`finalize_run` 条件更新返回 0 行。
@@ -432,7 +471,7 @@
 **期望**
 
 - Engine 的 `engine_finalize` 等待写锁释放；取得读锁后看到 `force_pending`，返回 0，不写 `success/failed/timeout`。
-- 强制终止成功，Run 为 `cancelled`，被 kill 的 step 为 `cancelled` 且 `error='强制终止'`。
+- 强制终止成功，Run 为 `cancelled`，被 kill 的 step 为 `cancelled`，部分输出已回写，`error` 末尾为“强制终止”。
 - 不出现 Run `success` 与 step `cancelled` 并存的矛盾状态；若 Engine 先拿到读锁并完成 success，强制终止重读终态后返回 400，不得再 kill。
 
 ## 7. Process 用例详述
@@ -600,7 +639,23 @@
 - Run `success`，step `success`。
 - 不因 identity 探测失败变 failed（注册文件写入失败按设计走 failed，不在本用例构造）。
 - 对应注册文件已删除；目录中无残留。
+- workspace 下本次 `.main-*` / `.origin-*` 已删除。
 - 日志无 `[process] register failed`。
+
+### REG-FT-04 正常执行清理 `.main/.origin`
+
+**步骤**
+
+1. 分别用 bash/powershell/python/prompt 各启动一个立即结束的 OP，workspace 固定到临时目录。
+2. 执行前记录 workspace 文件列表；执行结束后再次检查。
+3. 构造 `ensure_result_dir` 失败（如结果目录路径被占用）再执行一次。
+
+**期望**
+
+- 四种客户端正常完成后，均无本次 `execId` 的 `.main-*` / `.origin-*`。
+- `ensure_result_dir` 失败时，`.origin` 和 `.main` 也不残留。
+- 用户原有同名模式之外的 `.main-*` 文件不被误删。
+- 步骤状态和输出与改动前一致。
 
 ## 10. 通过标准
 
@@ -611,6 +666,8 @@
    - 终止弹窗布局符合 `[强制终止] ... [确认终止] [取消]`；
    - `YES` 校验符合严格匹配；
    - 强制终止后进程消失、Run/step 状态正确；
+   - 被 kill 的步骤仍能看到已产生的 stdout/stderr，末尾为“强制终止”；
+   - workspace 下本次 `.main-*` / `.origin-*` 与结果目录已清理；失败 step 的结果目录与输出保留；
    - 服务重启后遗留 Run 自动取消。
 5. 文档与代码一致：接口字段、错误码、状态口径、按钮文案无冲突。
 6. 文件格式：`.md/.rs/.py` UTF-8 无 BOM + LF；`.ps1` CRLF + BOM；单函数不超过 120 行。
@@ -638,3 +695,17 @@
 | 16 | PROC-FT-01、PROC-FT-02 |
 | 17 | UI-FT-01、UI-FT-06、UI-FT-07、UI-FT-09 |
 | 18 | API-FT-10、REG-FT-01、REG-FT-02、REG-FT-03 |
+| 19 | API-FT-03、API-FT-05、API-FT-11 |
+| 20 | API-FT-03、API-FT-05、API-FT-12、REG-FT-04 |
+| 21 | REG-FT-04 |
+
+## 补充（2026-12-09）
+
+本节为增量索引；用例已并入前文，不重复正文。
+
+- [新增] API-FT-11：强制终止保留已产生 stdout/stderr。
+- [新增] API-FT-12：强制终止清理 `.main/.origin`，失败 step 保留。
+- [新增] REG-FT-04：正常执行清理 `.main/.origin`，含 `ensure_result_dir` 失败路径。
+- [新增] API-FT-03/05/07、ENG-FT-01/04 增量断言：部分输出回写与结果目录清理时机。
+
+待确认：无。

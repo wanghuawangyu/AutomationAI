@@ -278,6 +278,21 @@ fn force_failed(failed: Vec<Value>) -> Resp {
     })))
 }
 
+/// 写库成功后清理成功强杀 step 的结果目录与 workspace 临时文件。
+fn cleanup_killed_steps(run_id: &str, workspace: &std::path::PathBuf,
+                        killed: &[(String, String, i64, i64)]) {
+    for (_, step_id, activation, retry) in killed {
+        let ids = executor::ExecIds {
+            run_id,
+            step_id: step_id.as_str(),
+            activation: *activation,
+            retry: *retry,
+        };
+        executor::cleanup_result_dir(&ids);
+        executor::cleanup_exec_files(workspace, &executor::exec_id(&ids));
+    }
+}
+
 async fn force_terminate(app: Arc<App>, id: String) -> Resp {
     if !app.begin_force(&id).await {
         return err(StatusCode::CONFLICT, "FORCE_TERMINATE_IN_PROGRESS", "强制终止正在进行中");
@@ -302,6 +317,7 @@ async fn force_terminate(app: Arc<App>, id: String) -> Resp {
     }
     app.arm_force(&id);
     db(&app, |c| repo::cancel_waiting_steps(c, &id));
+    let workspace = std::path::PathBuf::from(run["workspace"].as_str().unwrap_or("."));
     let running: Vec<Value> = run["steps"].as_array().cloned().unwrap_or_default()
         .into_iter().filter(|s| s["status"].as_str() == Some("running")).collect();
     let mut jobs = JoinSet::new();
@@ -312,10 +328,10 @@ async fn force_terminate(app: Arc<App>, id: String) -> Resp {
             let step_id = s["stepId"].as_str().unwrap_or("").to_string();
             let op_name = s["opName"].as_str().unwrap_or("").to_string();
             let record_id = s["recordId"].as_str().unwrap_or("").to_string();
+            let activation = s["activationSeq"].as_i64().unwrap_or(1);
+            let retry = s["retrySeq"].as_i64().unwrap_or(1);
             let ids = executor::ExecIds {
-                run_id: &run_id, step_id: &step_id,
-                activation: s["activationSeq"].as_i64().unwrap_or(1),
-                retry: s["retrySeq"].as_i64().unwrap_or(1),
+                run_id: &run_id, step_id: &step_id, activation, retry,
             };
             let exec = executor::exec_id(&ids);
             // start_step 先于 spawn 置 running；极短时间内注册文件可能尚未落盘，做有界等待。
@@ -327,18 +343,24 @@ async fn force_terminate(app: Arc<App>, id: String) -> Resp {
             }
             let meta = match meta {
                 Some(m) => m,
-                None => return (record_id, step_id, op_name, Err("PROCESS_NOT_FOUND".to_string())),
+                None => return (record_id, step_id, op_name, activation, retry, Err("PROCESS_NOT_FOUND".to_string())),
             };
             match process::kill_tree(&meta).await {
-                process::KillOutcome::Killed | process::KillOutcome::AlreadyExited => (record_id, step_id, op_name, Ok(())),
-                process::KillOutcome::Failed(e) => (record_id, step_id, op_name, Err(e)),
+                process::KillOutcome::Killed | process::KillOutcome::AlreadyExited => {
+                    let captured = executor::read_partial_output(&root, &ids).await;
+                    (record_id, step_id, op_name, activation, retry, Ok(captured))
+                }
+                process::KillOutcome::Failed(e) => {
+                    (record_id, step_id, op_name, activation, retry, Err(e))
+                }
             }
         });
     }
-    let mut killed = Vec::new();
+    let mut killed: Vec<(String, String, i64, i64)> = Vec::new();
+    let mut outputs: HashMap<String, repo::CancelOutput> = HashMap::new();
     let mut failed = Vec::new();
     while let Some(joined) = jobs.join_next().await {
-        let (record_id, step_id, op_name, res) = match joined {
+        let (record_id, step_id, op_name, activation, retry, res) = match joined {
             Ok(v) => v,
             Err(e) => {
                 failed.push(json!({"stepId":"", "opName":"", "reason":format!("KILL_FAILED: {}", e)}));
@@ -346,17 +368,25 @@ async fn force_terminate(app: Arc<App>, id: String) -> Resp {
             }
         };
         match res {
-            Ok(()) => killed.push(record_id),
+            Ok(captured) => {
+                outputs.insert(record_id.clone(), repo::CancelOutput {
+                    raw_output: Some(captured.stdout),
+                    error: executor::compose_cancel_error(&captured.stderr, "强制终止"),
+                });
+                killed.push((record_id, step_id, activation, retry));
+            }
             Err(reason) => failed.push(json!({"stepId": step_id, "opName": op_name, "reason": reason})),
         }
     }
+    let killed_ids: Vec<String> = killed.iter().map(|v| v.0.clone()).collect();
 
     if !failed.is_empty() {
-        if let Err(e) = db(&app, |c| repo::cancel_steps(c, &id, &killed, "强制终止")) {
+        if let Err(e) = db(&app, |c| repo::cancel_steps(c, &id, &killed_ids, "强制终止", &outputs)) {
             drop(gate);
             app.end_force(&id).await;
             return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e);
         }
+        cleanup_killed_steps(&id, &workspace, &killed);
         if run["target"]["kind"].as_str() == Some("workflow") {
             db(&app, |c| repo::set_run_terminating_if_running(c, &id));
         }
@@ -365,7 +395,7 @@ async fn force_terminate(app: Arc<App>, id: String) -> Resp {
         return force_failed(failed);
     }
 
-    let cancelled = db(&app, |c| repo::cancel_run_immediately(c, &id, "强制终止"));
+    let cancelled = db(&app, |c| repo::cancel_run_immediately(c, &id, "强制终止", &outputs));
     let result = match cancelled {
         Err(e) => {
             drop(gate);
@@ -381,6 +411,9 @@ async fn force_terminate(app: Arc<App>, id: String) -> Resp {
             }
         }
     };
+    if result.is_ok() {
+        cleanup_killed_steps(&id, &workspace, &killed);
+    }
     drop(gate);
     app.end_force(&id).await;
     app.forget_live_if_terminal(&id);

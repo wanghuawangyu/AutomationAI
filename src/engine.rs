@@ -220,7 +220,9 @@ async fn drive_op(app: Arc<App>, run_id: String) {
                 out.exit_code, out.error.as_deref(), out.timed_out, started, out.duration_ms))
         }
     };
-    executor::cleanup_result_dir(&ids);
+    if n > 0 {
+        executor::cleanup_result_dir(&ids);
+    }
     if n == 0 { return; }
     let (status, tby, ts, to) = match out.status {
         "timeout" => ("timeout", Some("timeout"), Some(run_id.as_str()), op["name"].as_str()),
@@ -487,7 +489,10 @@ async fn run_node_once(app: Arc<App>, run_id: String, node: Value) -> (String, S
             }
         };
         // 先写库、后删目录：终态对前端可见后才清理临时结果目录。
-        executor::cleanup_result_dir(&ids);
+        // 强制终止或条件更新未命中时保留目录，交给强制终止处理器读取/清理。
+        if n > 0 {
+            executor::cleanup_result_dir(&ids);
+        }
         if n == 0 {
             return (nid.clone(), "cancelled".into());
         }
@@ -560,7 +565,7 @@ pub async fn recover_stale_runs(app: &App) -> Result<(), String> {
     let runs = db(app, |c| repo::active_runs(c));
     let mut runs_cancelled = 0;
     for run_id in &runs {
-        match db(app, |c| repo::cancel_run_immediately(c, run_id, "服务重启自动终止")) {
+        match db(app, |c| repo::cancel_run_immediately(c, run_id, "服务重启自动终止", &HashMap::new())) {
             Ok(true) => runs_cancelled += 1,
             Ok(false) => {}
             Err(e) => return Err(format!("启动恢复取消 Run {} 失败: {}", run_id, e)),

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """强制终止：API 契约、进程树回收与 OP 详情二次确认交互。"""
+import glob
 import json
 import os
 import shutil
@@ -10,11 +11,15 @@ from conftest import (client_id_of, create_op, create_workflow, node,
 
 
 def _start_sleep_op(ctx, name='op_ft_sleep', script='sleep 30'):
+    return _start_script_op(ctx, name, script)
+
+
+def _start_script_op(ctx, name, script, workspace='/path/to/workspace'):
     seed_clients_exec(ctx)
     bash_id = client_id_of(ctx, 'bash-build')
     op = create_op(ctx, name, 'bash', script, timeout_seconds=60)
     st, r = ctx.api('/api/ops/%s/execute' % op['opId'], 'POST',
-                    {'clientId': bash_id, 'inputs': {}, 'workspace': '/path/to/workspace'})
+                    {'clientId': bash_id, 'inputs': {}, 'workspace': workspace})
     assert st == 200, (st, r)
     run_id = r['runId']
     wait_for(lambda: ctx.api('/api/runs/%s/status' % run_id)[1]['status'] == 'running',
@@ -49,6 +54,53 @@ def test_ft_api_force_kills_running_op(ctx, server):
     wait_for(lambda: not [f for f in os.listdir(proc_dir) if f.endswith('.json')]
              if os.path.isdir(proc_dir) else True,
              timeout=5000, desc='process registry cleaned')
+
+
+def test_ft_api_force_preserves_partial_output_and_cleans_workspace(ctx):
+    """API-FT-11/12：kill 前 stdout/stderr 回写，结果目录与 workspace 临时文件清理。"""
+    run_id = _start_script_op(
+        ctx, 'op_ft_partial',
+        'echo partial-out\necho partial-err >&2\nsleep 30\n',
+        workspace='/ft-partial-ws')
+
+    def partial_ready():
+        for d in glob.glob(os.path.join(ctx.run_dir, '.ai_auto_result-%s_*' % run_id)):
+            p = os.path.join(d, 'stdout')
+            if os.path.exists(p):
+                with open(p, encoding='utf-8', errors='replace') as f:
+                    if 'partial-out' in f.read():
+                        return True
+        return False
+
+    wait_for(partial_ready, timeout=10000, desc='partial stdout written')
+
+    st, r = ctx.api('/api/runs/%s/terminate' % run_id, 'POST', {'force': True})
+    assert st == 200, (st, r)
+    body = _run(ctx, run_id)
+    step = body['steps'][0]
+    assert body['status'] == 'cancelled'
+    assert 'partial-out' in (step['rawOutput'] or '')
+    assert 'partial-err' in (step['error'] or '')
+    assert (step['error'] or '').endswith('强制终止')
+
+    ws = os.path.join(ctx.run_dir, 'workspaces', 'ft-partial-ws')
+    wait_for(lambda: not glob.glob(os.path.join(ws, '.main-*')) and
+             not glob.glob(os.path.join(ws, '.origin-*')),
+             timeout=5000, desc='workspace temp files cleaned')
+    wait_for(lambda: not glob.glob(os.path.join(ctx.run_dir, '.ai_auto_result-%s_*' % run_id)),
+             timeout=5000, desc='result dir cleaned')
+
+
+def test_ft_api_normal_execution_cleans_workspace_files(ctx):
+    """REG-FT-04：正常执行结束后不残留 .main/.origin 与结果目录。"""
+    run_id = _start_script_op(ctx, 'op_ft_clean', 'echo clean\n', workspace='/ft-clean-ws')
+    wait_for(lambda: _run(ctx, run_id)['status'] == 'success', timeout=15000, desc='run success')
+    ws = os.path.join(ctx.run_dir, 'workspaces', 'ft-clean-ws')
+    wait_for(lambda: not glob.glob(os.path.join(ws, '.main-*')) and
+             not glob.glob(os.path.join(ws, '.origin-*')),
+             timeout=5000, desc='workspace temp files cleaned')
+    wait_for(lambda: not glob.glob(os.path.join(ctx.run_dir, '.ai_auto_result-%s_*' % run_id)),
+             timeout=5000, desc='result dir cleaned')
 
 
 def test_ft_api_force_is_not_swallowed_by_terminating(ctx):

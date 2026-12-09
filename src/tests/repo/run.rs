@@ -1,6 +1,7 @@
 //! src/repo/run.rs 的单元测试。文档：src/tests/repo/UT-run.md
 use super::*;
 use serde_json::json;
+use std::collections::HashMap;
 
 fn run_db(status: &str) -> Connection {
     let conn = Connection::open_in_memory().unwrap();
@@ -208,7 +209,7 @@ fn ut_ft_cancel_run_01_cancels_steps_and_run() {
     conn.execute("UPDATE step_records SET status='running', started_at_ms='1000' WHERE record_id='s1'", []).unwrap();
     conn.execute("INSERT INTO step_records(record_id,run_id,step_id,activation_seq,retry_seq,op_id,op_version,op_name,source,status,created_at_ms)
                   VALUES('s2','r1','n2',1,1,'op1',1,'OP1','step','waiting','1000')", []).unwrap();
-    assert!(cancel_run_immediately(&conn, "r1", "强制终止").unwrap());
+    assert!(cancel_run_immediately(&conn, "r1", "强制终止", &HashMap::new()).unwrap());
     let (rs, tby, ts): (String, String, Option<String>) = conn.query_row(
         "SELECT status, terminated_by, timeout_step_id FROM job_runs WHERE run_id='r1'",
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2).ok()))).unwrap();
@@ -219,7 +220,31 @@ fn ut_ft_cancel_run_01_cancels_steps_and_run() {
         "SELECT status, error FROM step_records WHERE record_id='s2'", [], |r| Ok((r.get(0)?, r.get(1).ok()))).unwrap();
     assert_eq!((s1.as_str(), e1.as_deref()), ("cancelled", Some("强制终止")));
     assert_eq!((s2.as_str(), e2), ("cancelled", None));
-    assert!(!cancel_run_immediately(&conn, "r1", "强制终止").unwrap());
+    assert!(!cancel_run_immediately(&conn, "r1", "强制终止", &HashMap::new()).unwrap());
+}
+
+/// cancel_run_immediately：有 CancelOutput 时回写 raw_output/error，未命中时保留空输出
+#[test]
+fn ut_ft_cancel_run_02_writes_partial_output() {
+    let conn = flow_db("running");
+    conn.execute("UPDATE job_runs SET started_at_ms='1000' WHERE run_id='r1'", []).unwrap();
+    conn.execute("UPDATE step_records SET status='running', started_at_ms='1000' WHERE record_id='s1'", []).unwrap();
+    conn.execute("INSERT INTO step_records(record_id,run_id,step_id,activation_seq,retry_seq,op_id,op_version,op_name,source,status,created_at_ms)
+                  VALUES('s2','r1','n2',1,1,'op1',1,'OP1','step','waiting','1000')", []).unwrap();
+    let mut outputs = HashMap::new();
+    outputs.insert("s1".to_string(), CancelOutput {
+        raw_output: Some("hello".to_string()),
+        error: "warn\n强制终止".to_string(),
+    });
+    assert!(cancel_run_immediately(&conn, "r1", "强制终止", &outputs).unwrap());
+    let (raw, err): (Option<String>, Option<String>) = conn.query_row(
+        "SELECT raw_output, error FROM step_records WHERE record_id='s1'", [], |r| Ok((r.get(0).ok(), r.get(1).ok()))).unwrap();
+    assert_eq!(raw.as_deref(), Some("hello"));
+    assert_eq!(err.as_deref(), Some("warn\n强制终止"));
+    let (raw2, err2): (Option<String>, Option<String>) = conn.query_row(
+        "SELECT raw_output, error FROM step_records WHERE record_id='s2'", [], |r| Ok((r.get(0).ok(), r.get(1).ok()))).unwrap();
+    assert_eq!(raw2, None);
+    assert_eq!(err2, None);
 }
 
 

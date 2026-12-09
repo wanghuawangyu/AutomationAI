@@ -424,6 +424,56 @@ async fn ut_030_ensure_result_dir_reports_path_conflict() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// cleanup_exec_files 只删除本次 execId 的 main/origin，且可重复调用
+#[test]
+fn ut_031_cleanup_exec_files_only_target_and_idempotent() {
+    let ws = std::env::temp_dir().join(format!("ai-exec-files-{}", std::process::id()));
+    std::fs::create_dir_all(&ws).unwrap();
+    let keep = ws.join("keep.txt");
+    std::fs::write(&keep, b"keep").unwrap();
+    let main1 = ws.join(".main-e1-op.bash");
+    let origin1 = ws.join(".origin-e1-op.prompt");
+    let main2 = ws.join(".main-e2-op.bash");
+    std::fs::write(&main1, b"main1").unwrap();
+    std::fs::write(&origin1, b"origin1").unwrap();
+    std::fs::write(&main2, b"main2").unwrap();
+    assert_eq!(cleanup_exec_files(&ws, "e1"), 2);
+    assert_eq!(cleanup_exec_files(&ws, "e1"), 0);
+    assert!(!main1.exists());
+    assert!(!origin1.exists());
+    assert!(main2.exists());
+    assert!(keep.exists());
+    std::fs::remove_dir_all(&ws).ok();
+}
+
+/// read_partial_output 读取已落盘内容；缺失文件按空串处理
+#[tokio::test]
+async fn ut_032_read_partial_output_reads_and_defaults_empty() {
+    let root = std::env::temp_dir().join(format!("ai-exec-partial-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let ids_v = ids("r", "s", 1, 1);
+    let dir = result_dir_in(&root, &ids_v).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("stdout"), b"hello").unwrap();
+    std::fs::write(dir.join("stderr"), b"warn").unwrap();
+    let got = read_partial_output(&root, &ids_v).await;
+    assert_eq!(got.stdout, "hello");
+    assert_eq!(got.stderr, "warn");
+
+    let missing = read_partial_output(&root, &ids("r", "missing", 1, 1)).await;
+    assert!(missing.stdout.is_empty());
+    assert!(missing.stderr.is_empty());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// compose_cancel_error：空 stderr 只返回原因，非空以换行追加原因
+#[test]
+fn ut_033_compose_cancel_error() {
+    assert_eq!(compose_cancel_error("", "强制终止"), "强制终止");
+    assert_eq!(compose_cancel_error("warn\n", "强制终止"), "warn\n强制终止");
+    assert_eq!(compose_cancel_error("  ", "强制终止"), "强制终止");
+}
+
 // ---------- M4 包装脚本：T4.5 WR-* ----------
 // 真实启动 resource/scripts/run.*，验证“边执行边落盘”、协议隔离、并发读与截断。
 

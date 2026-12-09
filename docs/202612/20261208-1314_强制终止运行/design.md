@@ -8,7 +8,8 @@
 
 - 通过 `POST /api/runs/{runId}/terminate` 的可选 `force` 参数区分普通终止与强制终止。
 - 强制终止杀死当前 Run 下全部在跑 OP 的进程树/进程组，取消全部 waiting step，Run 直接落 `cancelled`。
-- 手工强杀的 running step 写 `error='强制终止'`，Run 的 `terminated_by` 仍为 `cancelled`。
+- 手工强杀的 running step 保留 kill 前 stdout/stderr，`error` 末尾追加“强制终止”，Run 的 `terminated_by` 仍为 `cancelled`。
+- 强制终止确认退出后，程序清理本次执行留在 workspace 的 `.main-*` / `.origin-*`；结果目录在输出写库成功后清理；失败 step 仍 running 时文件保留供重试。
 - 强制终止失败不假收敛，已 kill 的 step 可以先落 `cancelled`，剩余 running step 可重试。
 - 服务启动时清理上次进程遗留的进程注册，并把遗留 `running/terminating` Run 收敛为 `cancelled`，running step 写 `error='服务重启自动终止'`。
 - 通过条件更新和 Engine 侧的强制终止闸门，抑制迟到完成回调与强制终止后的新步骤派发。
@@ -21,6 +22,8 @@
 - 不改变普通终止“不 kill 在跑 OP、Workflow 可能先 `terminating`”的语义。
 - 不改变重跑、重试、can-retry 规则。
 - 不引入 WebSocket / SSE，不引入前端构建链。
+- `.main-*` / `.origin-*` 必须留在 workspace，不能移到结果目录；用户脚本默认工作目录就是 workspace。
+- 本次不做 workspace 历史残留的启动扫描，只在正常执行结束和强制终止成功后清理本次执行文件。
 - 单函数体不超过 120 行；`.md` / `.rs` / `.py` 使用 UTF-8 无 BOM + LF。
 - 完成修改后不自行 `git add/commit/push`。
 
@@ -31,14 +34,15 @@
 | 普通终止 | `force=false`；停止派发、取消 waiting，在跑 OP 自然收敛；必要时经过 `terminating` |
 | 强制终止 | `force=true`；kill 全部在跑 OP 进程树，取消 waiting，Run 直接落 `cancelled` |
 | 被杀步骤 | 强制终止开始时 `status='running'`，且 kill 结果为 `Killed` 或 `AlreadyExited` 的 step |
+| 部分输出 | kill 前已经写入结果目录 `stdout` / `stderr` 的内容；终止后回写到 step 结果 |
 | 重启自动终止 | 服务启动时对上次进程遗留的 `running/terminating` Run 做一次立即取消 |
 | 进程注册 | `<runDir>/.ai_auto_proc/<execId>.json`，记录 PID、PGID、启动标识等 |
 
 状态口径：
 
-- 手工强制终止成功：Run `status='cancelled'`、`terminated_by='cancelled'`；原 running step `status='cancelled'`、`error='强制终止'`；waiting step `status='cancelled'`、`error` 为空。
-- 手工强制终止失败：Run 不落 `cancelled`；target=Workflow 保持/转为 `terminating`，target=OP 保持 `running`；已 kill 成功的 step 可落 `cancelled` 并写 `error='强制终止'`；waiting 已取消，不恢复。
-- 重启自动终止：Run `status='cancelled'`、`terminated_by='cancelled'`；原 running step `error='服务重启自动终止'`；waiting step `error` 为空。
+- 手工强制终止成功：Run `status='cancelled'`、`terminated_by='cancelled'`；原 running step `status='cancelled'`，`raw_output=kill 前 stdout`，`error=kill 前 stderr + "\n强制终止"`（stderr 为空时仅“强制终止”）；waiting step `status='cancelled'`、`error` 为空。
+- 手工强制终止失败：Run 不落 `cancelled`；target=Workflow 保持/转为 `terminating`，target=OP 保持 `running`；已 kill 成功的 step 落 `cancelled` 并回写部分输出，`error` 末尾追加“强制终止”；失败 step 保持 `running`，结果目录与输出保留，强制终止流程不清理其 `.main-*` / `.origin-*`；waiting 已取消，不恢复。
+- 重启自动终止：Run `status='cancelled'`、`terminated_by='cancelled'`；原 running step `error='服务重启自动终止'`；waiting step `error` 为空；本次不读取结果目录回写部分输出。
 - 普通终止保持原口径，不写“强制终止”。
 
 ## 3. 现状核对与设计边界
@@ -47,9 +51,9 @@
 
 - `src/api/run.rs::run_terminate` 当前没有请求体；终态返回 `400 VALIDATION_ERROR`；`terminating` 幂等返回 200；target=OP 且 step running 返回 `409 RUN_NOT_TERMINABLE`；waiting 直接 `finalize_run`；running 时调用 `app.cancel(&id, "user")`，按 `terminate_via_terminating(target_kind, has_running_step)` 决定是否进入 `terminating`。
 - `src/engine.rs::LiveRun` 只有 `cancel: AtomicBool` 与 `reason: Mutex<Option<&'static str>>`；`drive_op` 与 `drive_wf` 都没有强制终止分支。
-- `src/executor.rs::execute` 使用 `cmd.spawn()` 后 `child.wait_with_output()`，没有保留子进程句柄，没有进程注册；超时分支直接返回 `timeout`，没有显式 kill 子进程。
+- `src/executor.rs::execute` 已持有 `Child` 并注册进程；spawn 失败、PID 获取失败等早退分支已有零散 `remove_file`，需统一收敛到 `cleanup_exec_files`，避免 `ensure_result_dir` 失败时留下 `.origin`。
 - `src/repo/run.rs::finish_step` 与 `finalize_run` 都是无条件更新；迟到的完成结果可以覆盖已取消状态。
-- `src/main.rs` 当前在构造 `App` 前清理遗留结果目录，构造后立即启动 Scheduler；没有启动恢复。
+- `src/daemon.rs` 当前在构造 `App` 前清理遗留结果目录，构造后立即启动 Scheduler；没有启动恢复。
 - `resource/ui/index.html` 的 `terminateModal` 只有 `[取消] [确认终止]`；`openTerminate` 对 target=OP 且 step running 直接 alert 阻止；`doTerminate` 不发送请求体；`terminating` 状态没有终止入口。
 
 ### 3.2 设计边界
@@ -85,7 +89,7 @@ src/engine.rs
         │  force_pending / dispatch_gate 闸门
         └── repo: 条件更新 finish_step / finalize_run
 
-src/main.rs
+src/daemon.rs
         └── engine::recover_stale_runs → process::cleanup_startup + repo::cancel_run_immediately
 ```
 
@@ -258,7 +262,7 @@ pub async fn cleanup_startup(run_dir: &Path) -> StartupCleanup;
 pub fn exec_id(ids: &ExecIds<'_>) -> String
 ```
 
-结果目录、main 文件、注册文件统一使用同一 `execId`。
+结果目录、main 文件、注册文件统一使用同一 `execId`。workspace 下的临时文件命名固定为 `.main-<execId>-<opId>.<ext>` 与 `.origin-<execId>-<opId>.prompt`，清理时按 `execId` 前缀匹配，不依赖 `opId` 和客户端类型。
 
 #### 5.2.2 启动与注册
 
@@ -277,7 +281,7 @@ cmd.spawn()
 
 #### 5.2.3 等待与超时
 
-当前 `wait_with_output()` 会消费 `Child`，无法在超时后 kill。改为：
+旧实现通过 `wait_with_output()` 消费 `Child`，无法在超时后 kill；当前已改为先取走 stdout/stderr 再等待。强制终止相关部分维持：
 
 ```text
 take stdout/stderr
@@ -291,8 +295,27 @@ take stdout/stderr
 ```
 
 - 正常结束、失败、超时 kill 成功都通过 `ProcGuard` 的 `Drop` 删除注册文件；超时 kill 失败时调用 `ProcGuard::keep()` 保留注册文件并记日志，交给启动清理重试，避免留下无法追踪的孤儿进程。
-- 被强制终止时，executor 看到 `child.wait()` 返回非零退出，仍按原逻辑返回 `failed`；Engine 侧通过 `force_pending` 抑制落库。
-- 结果目录清理仍由 Engine / client_test 负责，`execute` 不提前删除。
+- 被强制终止时，executor 看到 `child.wait()` 返回非零退出，仍按原逻辑返回 `failed`；Engine 侧通过 `force_pending` 抑制落库。强制终止处理器不依赖这个迟到返回值，而是在 kill 确认后自行从结果目录读取 `stdout` / `stderr`，避免与 Engine 的收尾竞态。
+- `execute` 在所有返回路径统一调用 `cleanup_exec_files(workspace, execId)`，删除 `.main-*` / `.origin-*`；`ensure_result_dir`、`result_dir` 失败等早退路径也不能留下 `.origin`。
+- 结果目录正常路径仍由 Engine / client_test 收尾清理；强制终止路径由强制终止处理器在读取输出并写库成功后清理，Engine 在 `force_pending` 或 `finish_step=0` 时不得提前删除。
+
+#### 5.2.4 强制终止的输出与临时文件 helper
+
+```rust
+pub struct CapturedOutput {
+    pub stdout: String,
+    pub stderr: String,
+}
+
+pub fn cleanup_exec_files(workspace: &Path, exec_id: &str) -> usize;
+pub async fn read_partial_output(root: &Path, ids: &ExecIds<'_>) -> CapturedOutput;
+pub fn compose_cancel_error(stderr: &str, reason: &str) -> String;
+```
+
+- `cleanup_exec_files`：删除 workspace 下文件名以 `.main-{exec_id}-` 或 `.origin-{exec_id}-` 开头的普通文件；只处理本次 `execId`，不扫描其它文件，不递归，失败只记日志。
+- `read_partial_output`：定位 `<runDir>/.ai_auto_result-<execId>`，读取 `stdout`、`stderr`；文件不存在或读取失败按空串处理，不把读取失败当成 kill 失败。
+- `compose_cancel_error`：对 stderr 做 `trim_end`；为空返回 `reason`，非空返回 `stderr + "\n" + reason`。stdout 原样写入 `raw_output`，不附加提示语。
+- `execute` 的正常结束、spawn 失败、PID 获取失败、结果目录创建失败、超时/异常路径都走 `cleanup_exec_files`；强制终止处理器在写库成功后也调用同一函数，重复删除是幂等的。
 
 ### 5.3 `src/engine.rs`
 
@@ -330,9 +353,9 @@ pub force_inflight: tokio::sync::Mutex<HashSet<String>>,
 2. 获取 `live.dispatch_gate.read().await`；拿到读锁后再次检查 `cancel/force_pending`，任一为真则返回。
 3. 调用 `repo::start_step(record_id, run_id, now_ms())`：事务内仅允许 step `waiting → running` 且 Run 为 `waiting/running`，并 `flip_run_running`；返回 `false` 直接返回，不执行。
 4. 释放读锁后执行 `executor::execute`。
-5. `execute` 返回后重新获取 `dispatch_gate.read()`；拿到读锁后检查 `force_pending`，为真则清理结果目录并返回，不调用 `finish_step/finalize_run`。
-6. 在读锁内写 `finish_step`；若受影响行数为 0（已被强制终止抢先取消），清理结果目录后返回，不落 Run 终态；释放读锁。
-7. 清理结果目录，并通过 `engine_finalize` 落 Run 终态。
+5. `execute` 返回后重新获取 `dispatch_gate.read()`；拿到读锁后检查 `force_pending`，为真则**不清理结果目录**并返回，不调用 `finish_step/finalize_run`，把结果目录留给强制终止处理器读取 stdout/stderr 并统一清理。
+6. 在读锁内写 `finish_step`；若受影响行数为 0（已被强制终止抢先取消），**不清理结果目录**并返回，不落 Run 终态；释放读锁。
+7. 正常路径清理结果目录，并通过 `engine_finalize` 落 Run 终态。
 
 `engine_finalize`（async，所有 Engine 终态写入唯一入口）：
 
@@ -358,8 +381,8 @@ async fn engine_finalize(app: &App, live: &LiveRun, run_id: &str, status: &str, 
 5. `repo::start_step(record_id, run_id, now_ms())` 置 running；返回 `false` 则返回 `cancelled`。
 6. 释放读锁。
 7. 调用 `executor::execute`。
-8. `execute` 返回后重新获取 `dispatch_gate.read()`；拿到读锁后检查 `force_pending`，为真则清理结果目录并返回 `cancelled`，不写 `finish_step`。
-9. 在读锁内写 `finish_step`；若受影响行数为 0（已被强制终止抢先取消），清理结果目录后返回 `cancelled`，不再按 timeout/retry 继续；释放读锁。
+8. `execute` 返回后重新获取 `dispatch_gate.read()`；拿到读锁后检查 `force_pending`，为真则**不清理结果目录**并返回 `cancelled`，不写 `finish_step`，由强制终止处理器读取输出并清理。
+9. 在读锁内写 `finish_step`；若受影响行数为 0（已被强制终止抢先取消），**不清理结果目录**并返回 `cancelled`，不再按 timeout/retry 继续；释放读锁。
 10. 正常则清理结果目录，按 timeout/retry 逻辑继续。
 
 #### 5.3.5 `drive_wf`
@@ -404,6 +427,13 @@ Engine 写 step/Run 终态：
 
 新增/改造函数：
 
+```rust
+pub struct CancelOutput {
+    pub raw_output: Option<String>,
+    pub error: String,
+}
+```
+
 | 函数 | 作用 |
 | --- | --- |
 | `insert_step_if_run_active` | 事务内检查 Run 为 `waiting/running`，插入 step 并 `flip_run_running`；否则返回 `None` |
@@ -411,9 +441,9 @@ Engine 写 step/Run 终态：
 | `finish_step` | 增加 `AND status='running'`，返回受影响行数 |
 | `finalize_run` | 增加 `AND status IN ('waiting','running','terminating')`，返回受影响行数 |
 | `cancel_waiting_steps` | `UPDATE ... SET status='cancelled' WHERE run_id=? AND status='waiting'`，不写 error |
-| `cancel_steps` | 按 record_id 列表把 running step 置 `cancelled`、写指定 error、`finished_at_ms`、`duration_ms`、`timed_out=0` |
+| `cancel_steps(conn, run_id, record_ids, default_error, outputs)` | 按 record_id 列表把 running step 置 `cancelled`；有 `CancelOutput` 时写 `raw_output` 和该 error，否则写 `default_error`；写 `finished_at_ms`、`duration_ms`、`timed_out=0` |
 | `set_run_terminating_if_running` | `running → terminating`，更新 `updated_at_ms`，用于强制终止失败后的 Workflow Run |
-| `cancel_run_immediately` | 事务内取消 waiting/running step 并把 Run 置 `cancelled`；Run 已终态则回滚返回 false |
+| `cancel_run_immediately(conn, run_id, default_error, outputs)` | 事务内取消 waiting/running step 并把 Run 置 `cancelled`；Run 已终态则回滚返回 false |
 | `active_runs` | 查询 `status IN ('running','terminating')` 的 Run，供启动恢复 |
 
 `cancel_run_immediately` 事务顺序：
@@ -422,7 +452,8 @@ Engine 写 step/Run 终态：
 2. 查询全部 running step 的 `record_id`、`started_at_ms`。
 3. 逐个条件更新 running step（`WHERE record_id=? AND status='running'`）：
    - `status='cancelled'`
-   - `error=<running_error>`
+   - `error=<outputs[record_id].error>`；无对应输出时用 `default_error`
+   - `raw_output=<outputs[record_id].raw_output>`；`None` 时保留原值，不覆盖已有输出
    - `finished_at_ms=now`
    - `duration_ms=now-started`（started 为空时用 created_at_ms）
    - `timed_out=0`
@@ -438,7 +469,9 @@ Engine 写 step/Run 终态：
 6. 若 Run 更新行数为 0：回滚，返回 `false`。
 7. 提交。
 
-强制终止失败的部分收敛使用 `cancel_steps`，不调用 `cancel_run_immediately`。`cancel_steps` 同样只更新 `status='running'` 的 step；若 step 在 kill 前已自然完成并落 `success`，保留其终态，Run 仍按强制终止收敛。
+强制终止失败的部分收敛使用 `cancel_steps`，不调用 `cancel_run_immediately`。`cancel_steps` 同样只更新 `status='running'` 的 step；若 step 在 kill 前已自然完成并落 `success`，保留其终态，Run 仍按强制终止收敛。对已确认 kill 的 step，`outputs` 必须传入从结果目录读出的 stdout/stderr；未确认退出的 step 不进入该列表，也不传输出。
+
+启动恢复调用 `cancel_run_immediately(..., "服务重启自动终止", &HashMap::new())`，本次不回写部分输出。
 
 ### 5.5 `src/api/run.rs`
 
@@ -490,13 +523,22 @@ begin_force 占位失败（force_inflight 已存在）→ 409 FORCE_TERMINATE_IN
 arm_force：force_pending=true → cancel=true → reason=force
 取消 waiting step
 查询 running step
-  ├── 无 running：cancel_run_immediately("强制终止")
+  ├── 无 running：cancel_run_immediately("强制终止", 空 outputs)
   └── 有 running：
       对每个 step 读取注册文件并 kill（并行，有界等待）
-      全部成功 → cancel_run_immediately("强制终止")
-      任一失败 → cancel_steps(成功列表, "强制终止")
-                 target=Workflow → set_run_terminating_if_running
-                 返回 409 FORCE_TERMINATE_FAILED + failedSteps
+      对每个 Killed/AlreadyExited 的 step：
+        读取 <runDir>/.ai_auto_result-<execId>/stdout 和 stderr
+        outputs[recordId] = CancelOutput {
+            raw_output: Some(stdout),
+            error: compose_cancel_error(stderr, "强制终止")
+        }
+      全部成功 → cancel_run_immediately("强制终止", outputs)
+                写库成功后逐个 cleanup_result_dir(成功列表的 ids) + cleanup_exec_files(workspace, execId)
+      任一失败 → cancel_steps(成功列表, "强制终止", outputs)
+                写库成功后只清理成功列表的结果目录，并按 execId 幂等清理 .main/.origin
+                失败列表不清理
+                target=Workflow → set_run_terminating_if_running
+                返回 409 FORCE_TERMINATE_FAILED + failedSteps
 
 cancel_run_immediately 返回 false：
   ├── 重读 Run 为 cancelled → 幂等成功 200，forget_live_if_terminal
@@ -504,6 +546,14 @@ cancel_run_immediately 返回 false：
       reason=RUN_ALREADY_TERMINAL，并 forget_live_if_terminal
 所有退出路径均释放写锁；仅本次 `begin_force` 成功时才 `end_force`（避免误删并发请求的 inflight）。成功、幂等成功或 Run 已终态时 forget_live_if_terminal。
 ```
+
+输出读取和清理的顺序不可反：
+
+- 必须先 kill 并确认退出，再读结果目录，避免读到仍在写入的半行；
+- 必须先把 `raw_output/error` 写库成功，再删除结果目录；`.main-*` / `.origin-*` 由 `execute` 返回时清理，或由强制终止处理器在写库后再次幂等清理，二者不要求严格晚于写库；写库失败时保留结果目录，重试还能重新读取；
+- Engine 在 `force_pending=true` 或 `finish_step` 命中 0 行时不得清理结果目录，结果目录由强制终止处理器在读库成功后清理；否则会和读取部分输出竞态。
+- 只清理本次 `execId` 的文件，不能按 `.main-*` 通配删除其它执行或用户文件；
+- 清理失败只记日志，不回滚已完成的取消；失败 step 的文件必须保留。
 
 失败响应：
 
@@ -523,7 +573,7 @@ cancel_run_immediately 返回 false：
 
 `message` 带失败数量和首个原因，保证前端 `errorText` 不扩展也能看到有效信息。
 
-数据库写入错误（`cancel_steps` 或 `cancel_run_immediately` 返回 SQL 错误）按现有 500 返回，不假报 200；已 kill 的进程对应 step 可能仍是 `running`，由用户重试或服务重启恢复收敛。
+数据库写入错误（`cancel_steps` 或 `cancel_run_immediately` 返回 SQL 错误）按现有 500 返回，不假报 200；已 kill 的进程对应 step 可能仍是 `running`，由用户重试或服务重启恢复收敛。写库失败时不得清理该 step 的结果目录；`.main-*` / `.origin-*` 不因强制终止流程主动删除，`execute` 返回时仍可按正常路径清理。
 
 #### 5.5.4 普通终止与强制终止的互斥
 
@@ -610,7 +660,7 @@ cancel_run_immediately 返回 false：
 - 成功：`closeModal('forceTerminateModal')`、`closeModal('terminateModal')`、`closeView()`、`refreshRuns()`。
 - 失败：`alert(errorText(res))`、关闭 `#forceTerminateModal`（从普通弹窗进入时保留 `#terminateModal`）、`refreshRuns()`；不关闭详情，不把失败当成功，用户可再次打开强制确认重试。
 
-### 5.7 `src/main.rs` 启动顺序
+### 5.7 `src/daemon.rs` 启动顺序
 
 调整为：
 
@@ -628,9 +678,10 @@ build_router / axum::serve
 
 1. `process::cleanup_startup(&app.run_dir).await`：kill 遗留注册进程，失败只记日志。
 2. `repo::active_runs` 查询全部 `running/terminating` Run。
-3. 对每个 Run 调用 `repo::cancel_run_immediately(..., "服务重启自动终止")`。
+3. 对每个 Run 调用 `repo::cancel_run_immediately(..., "服务重启自动终止", &HashMap::new())`。
 4. 记录汇总日志：`killed / already_exited / failed / runs_cancelled`。
 5. 进程 kill 失败不阻塞启动；数据库事务失败返回错误并阻止启动，避免遗留 active Run 继续占用并发名额。
+6. 本次启动恢复不读取结果目录、不回写部分输出，也不扫描 workspace 下的 `.main-*` / `.origin-*`；`cleanup_stale_result_dirs` 仍只清理 `.ai_auto_result-*`。workspace 残留扫描作为后续优化，不阻塞本需求上线。
 
 ## 6. 关键流程与时序
 
@@ -644,6 +695,7 @@ participant "API run_terminate" as API
 participant "App/LiveRun" as App
 participant "Repo" as Repo
 participant "Process" as Proc
+participant "Executor" as Exec
 participant "OS" as OS
 
 User -> UI: 输入 YES，点击确认强制终止
@@ -660,9 +712,12 @@ loop 每个 running step
   Proc -> OS: kill 进程树/进程组
   OS --> Proc: 已退出
   Proc --> API: Killed/AlreadyExited
+  API -> Exec: read_partial_output(execId)
+  Exec --> API: stdout/stderr
 end
-API -> Repo: cancel_run_immediately(runId, "强制终止")
+API -> Repo: cancel_run_immediately(runId, "强制终止", outputs)
 Repo --> API: true
+API -> Exec: cleanup_result_dir(ids) + cleanup_exec_files(workspace, execId)
 API -> App: end_force；移除 live
 API --> UI: 200 {"ok":true}
 UI -> UI: 关闭弹窗、退出详情、刷新列表
@@ -676,12 +731,18 @@ UI -> UI: 关闭弹窗、退出详情、刷新列表
 participant "API" as API
 participant "Repo" as Repo
 participant "Process" as Proc
+participant "Executor" as Exec
 participant "Engine" as Engine
 
 API -> Repo: cancel_waiting_steps
 API -> Proc: kill 全部 running
 Proc --> API: step A Killed，step B Failed
-API -> Repo: cancel_steps([A], "强制终止")
+API -> Exec: read_partial_output(A)
+Exec --> API: A 的 stdout/stderr
+API -> Repo: cancel_steps([A], "强制终止", outputs)
+Repo --> API: true
+API -> Exec: cleanup_result_dir(A.ids) + cleanup_exec_files(workspace, A)
+Note over API: B 的文件与输出保留
 alt target=Workflow
   API -> Repo: set_run_terminating_if_running
 else target=OP
@@ -696,21 +757,21 @@ Engine -> Engine: 见 force_pending，只退出，不落终态
 
 ```plantuml
 @startuml
-participant "main" as Main
+participant "daemon" as Daemon
 participant "Engine" as Engine
 participant "Process" as Proc
 participant "Repo" as Repo
 
-Main -> Engine: recover_stale_runs(app)
+Daemon -> Engine: recover_stale_runs(app)
 Engine -> Proc: cleanup_startup(runDir)
 Proc -> Proc: 扫描 .ai_auto_proc，校验身份，kill
 Engine -> Repo: active_runs()
 loop 每个 running/terminating Run
-  Engine -> Repo: cancel_run_immediately(runId, "服务重启自动终止")
+  Engine -> Repo: cancel_run_immediately(runId, "服务重启自动终止", 空 outputs)
 end
-Engine --> Main: RecoverySummary
-Main -> Main: cleanup_stale_result_dirs
-Main -> Main: spawn_scheduler
+Engine --> Daemon: RecoverySummary
+Daemon -> Daemon: cleanup_stale_result_dirs
+Daemon -> Daemon: spawn_scheduler
 @enduml
 ```
 
@@ -744,10 +805,22 @@ Main -> Main: spawn_scheduler
 
 ### 7.3 Repo 契约
 
-- `cancel_run_immediately` 是手工强杀成功与启动恢复的唯一 Run 级收敛入口。
-- `cancel_steps` 只用于手工强杀失败的部分收敛，不改 Run。
+- `cancel_run_immediately` 是手工强杀成功与启动恢复的唯一 Run 级收敛入口；手工强杀必须传入 `outputs`，启动恢复传空 map。
+- `cancel_steps` 只用于手工强杀失败的部分收敛，不改 Run；只接收已确认退出的 step 及其输出。
 - `finish_step` / `finalize_run` 的条件更新是迟到回调抑制的最后一道数据库防线。
 - `insert_step_if_run_active` 与 `start_step` 是 Engine 侧防止强杀后新步骤启动的数据库防线。
+
+### 7.4 workspace 临时文件生命周期
+
+| 文件 | 位置 | 创建 | 正常清理 | 强制终止清理 |
+| --- | --- | --- | --- | --- |
+| `.main-<execId>-<opId>.<ext>` | 用户 workspace | `execute` 启动前 | `execute` 返回前 | kill 确认退出后可由 `execute` 或强制终止处理器按 `execId` 幂等清理 |
+| `.origin-<execId>-<opId>.prompt` | 用户 workspace | prompt 模式启动前 | `execute` 返回前 | kill 确认退出后可由 `execute` 或强制终止处理器按 `execId` 幂等清理 |
+| `.ai_auto_result-<execId>/` 下的 `stdout`、`stderr`、`rc`、`outputs.json` | `<runDir>` | `execute` 启动前 | Engine / client_test 清理结果目录 | 读取完输出且写库成功后由强制终止处理器清理；失败 step 仍 running 时保留 |
+
+- `.main-*` / `.origin-*` 不移动、不改名，保持用户脚本的 workspace 语义。
+- 强制终止只删除本次 `execId` 前缀的文件；失败 step 仍 running 时，其 `.main/.origin`、结果目录与输出保留，强制终止不主动删除。
+- 启动时不扫描 workspace；`.ai_auto_result-*` 仍由 `cleanup_stale_result_dirs` 清理。
 
 ## 8. 数据模型与存储
 
@@ -761,13 +834,14 @@ Main -> Main: spawn_scheduler
 - `job_runs.timeout_step_id/timeout_op_name`
 - `step_records.status`
 - `step_records.error`
+- `step_records.raw_output`
 - `step_records.finished_at_ms/duration_ms`
 - `step_records.timed_out`
 
 ### 8.2 事务边界
 
-- 强制终止成功：`cancel_run_immediately` 单事务完成 step 与 Run 收敛。
-- 强制终止失败：`cancel_steps` 单事务更新已 kill 的 step；Run 状态更新单独执行。
+- 强制终止成功：`cancel_run_immediately` 单事务完成 step（含 `raw_output/error`）与 Run 收敛；提交成功后再清理结果目录；`.main/.origin` 允许由 `execute` 返回时先行清理，强制终止处理器再按 `execId` 幂等清理。
+- 强制终止失败：`cancel_steps` 单事务更新已 kill 的 step（含部分输出）；Run 状态更新单独执行；只清理已成功落库的 step 文件。
 - 启动恢复：每个 Run 一个事务；任一事务失败返回错误并阻止启动，避免遗留 active Run 继续占用并发名额；进程 kill 失败只记日志。
 - Engine 写终态：条件 UPDATE（Run 终态 + waiting 取消），依赖 SQL WHERE 保证幂等。
 
@@ -781,6 +855,9 @@ Main -> Main: spawn_scheduler
 | Windows 身份 | `windows-sys` 的 `OpenProcess` + `GetExitCodeProcess` + `GetProcessTimes` | 先排除已退出句柄，再用 creation time 防 PID 复用；不给每个 step 增加 PowerShell 启动开销 | PowerShell/CIM：冷启动数百毫秒到数秒 |
 | 身份校验 | starttime + cmdline（Linux）；exit code + creation time（Windows） | 防止 PID 复用误杀，也避免已退出进程被误判存活 | 只凭 PID：可能杀错进程 |
 | 迟到回调抑制 | `force_pending` + SQL 条件更新 | 内存闸门负责流程，数据库负责最终一致性 | 只靠内存：进程/任务重启或竞态会覆盖 |
+| 部分输出保留 | kill 后读结果目录，写 `raw_output` + `error` | 不丢半截执行结果；沿用现有字段，无需迁移 | 只写 `error='强制终止'`：用户看不到已产生输出 |
+| workspace 临时文件清理 | 程序按 `execId` 前缀删除 `.main-*` / `.origin-*` | 不改变脚本工作目录；不依赖脚本自身清理 | 移到结果目录：破坏 workspace 语义 |
+| 启动扫描 workspace 残留 | 本次不做 | 强制终止清理已覆盖主要残留；正常重启很少发生在任务运行中 | 启动全量扫描：可能误删用户文件，风险高 |
 | API 失败码 | 409 `FORCE_TERMINATE_FAILED` | 与“资源当前状态冲突”语义一致；proposal 建议 409 | 500：表示服务错误，不符合业务冲突 |
 
 ## 10. 异常处理与降级
@@ -793,7 +870,10 @@ Main -> Main: spawn_scheduler
 | 注册 identity 为空 | 记 `IDENTITY_UNKNOWN`，不 kill；手工强杀失败，启动恢复只清理记录 |
 | kill 超时 | 记 `KILL_TIMEOUT`，不落 Run 终态，可重试 |
 | 权限不足 | 记 `PERMISSION_DENIED`，不落 Run 终态 |
-| 部分 step kill 成功 | 成功 step 落 `cancelled`；waiting 已取消；Run 按 target 保持 running/terminating |
+| 部分 step kill 成功 | 成功 step 落 `cancelled` 并回写部分输出；清理成功 step 的结果目录与 `.main/.origin`；失败 step 保留文件；waiting 已取消；Run 按 target 保持 running/terminating |
+| stdout/stderr 读取为空或文件缺失 | 按空串处理；`error` 仍写“强制终止”，不因读取失败把 kill 判为失败 |
+| 强制终止清理结果目录或 `.main/.origin` 失败 | 记日志，不回滚取消；残留文件保留供后续人工清理 |
+| 写库失败 | 返回 500；不清理结果目录，保留输出文件供重试重新读取；`.main/.origin` 不因强制终止流程主动删除 |
 | 强制终止并发 | 后到请求返回 `409 FORCE_TERMINATE_IN_PROGRESS` |
 | 普通终止与强制终止并发 | 普通终止检查 `force_inflight/force_pending`，返回 409 |
 | 启动恢复 kill 失败 | 只记日志，仍收敛 Run，避免阻塞队列 |
@@ -805,6 +885,7 @@ Main -> Main: spawn_scheduler
 
 - 进程身份探测是本地系统调用（Linux `/proc`、Windows `OpenProcess/GetExitCodeProcess/GetProcessTimes`），耗时为毫秒级；kill 确认每次最多 3 秒；多个 running step 并行，API 总等待约 `1.5s 注册等待 + 3 秒 kill`，不随进程数线性增长。
 - 强制终止只查询当前 Run 的 step，走 `idx_steps_run`；Run 更新走主键。
+- 每个被 kill 的 step 只读一次结果目录的 stdout/stderr，文件通常很小；读取失败不重试，避免拖长强制终止响应。
 - 启动恢复按 Run 串行事务，进程 kill 并行；Run 数量通常远小于 step 数量。
 - 不引入新的轮询或定时器；UI 仍使用现有运行列表刷新。
 - 进程注册文件很小，单次写入为一次临时文件 + rename，不进入热路径。
@@ -880,3 +961,19 @@ Main -> Main: spawn_scheduler
 | 验收 16 | 5.1.3 Windows/Linux kill |
 | 验收 17 | 5.6.3 入口规则 |
 | 验收 18 | 5.5.2 普通分支保持、14.2 回归 |
+| 验收 19 | 5.2.3、5.2.4、5.4、5.5.3 |
+| 验收 20 | 5.2.3、5.2.4、5.3.3、5.3.4、5.5.3、7.4 |
+| 验收 21 | 5.2.3、7.4 |
+
+## 补充（2026-12-09）
+
+本节为增量索引；新增设计已并入前文对应章节，不重复正文。
+
+- [新增] 5.2.4：`CapturedOutput`、`cleanup_exec_files`、`read_partial_output`、`compose_cancel_error`，以及 `execute` 全返回路径清理。
+- [新增] 5.4：`CancelOutput`；`cancel_steps` / `cancel_run_immediately` 增加 `outputs`，回写 `raw_output/error`。
+- [新增] 5.5.3：强制终止在 kill 确认后读取结果目录，写库成功后再清理结果目录；`.main/.origin` 由执行器或处理器按 `execId` 幂等清理。
+- [新增] 5.3.3 / 5.3.4：Engine 在 `force_pending` 或 `finish_step=0` 时不提前清理结果目录。
+- [新增] 7.4 / 8.2：workspace 临时文件生命周期、事务后清理边界。
+- [新增] 16 追溯：验收 19 由 5.2.3/5.2.4/5.4/5.5.3 承接；验收 20/21 由 5.2.4/5.3.3/5.3.4/7.4 承接。
+
+待确认：无。

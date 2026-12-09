@@ -18,6 +18,13 @@ pub struct RunFilter {
     pub keyword: Option<String>,
 }
 
+/// 强制终止时按 record_id 回写的结果；没有输出时 raw_output 保持原值。
+#[derive(Debug, Default, Clone)]
+pub struct CancelOutput {
+    pub raw_output: Option<String>,
+    pub error: String,
+}
+
 fn nonempty(v: Option<&String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
@@ -493,13 +500,18 @@ pub fn cancel_waiting_steps(conn: &Connection, run_id: &str) -> usize {
 }
 
 /// 只取消本次强杀成功的 running step；其它状态（尤其已自然完成）保持不动。
-pub fn cancel_steps(conn: &Connection, run_id: &str, record_ids: &[String], error: &str) -> Result<usize, String> {
+/// `outputs` 按 record_id 提供 kill 前已产生的 stdout/stderr；未提供时沿用默认 error。
+pub fn cancel_steps(conn: &Connection, run_id: &str, record_ids: &[String],
+                    error: &str, outputs: &HashMap<String, CancelOutput>) -> Result<usize, String> {
     let now = now_ms();
     let mut n = 0;
     for rid in record_ids {
+        let out = outputs.get(rid);
+        let raw = out.and_then(|o| o.raw_output.clone());
+        let err = out.map(|o| o.error.as_str()).filter(|s| !s.is_empty()).unwrap_or(error);
         n += conn.execute(
-            "UPDATE step_records SET status='cancelled', error=?3, finished_at_ms=?4, duration_ms=?4-COALESCE(CAST(started_at_ms AS INTEGER),CAST(created_at_ms AS INTEGER),?4), timed_out=0 WHERE record_id=?1 AND run_id=?2 AND status='running'",
-            params![rid, run_id, error, now],
+            "UPDATE step_records SET status='cancelled', raw_output=COALESCE(?5, raw_output), error=?3, finished_at_ms=?4, duration_ms=?4-COALESCE(CAST(started_at_ms AS INTEGER),CAST(created_at_ms AS INTEGER),?4), timed_out=0 WHERE record_id=?1 AND run_id=?2 AND status='running'",
+            params![rid, run_id, err, now, raw],
         ).map_err(|e| format!("取消 step 失败 {}: {}", rid, e))?;
     }
     Ok(n)
@@ -514,7 +526,8 @@ pub fn set_run_terminating_if_running(conn: &Connection, run_id: &str) -> usize 
 
 /// 手工强杀成功与启动恢复的唯一 Run 级收敛入口。
 /// 返回 false 表示 Run 已不在 waiting/running/terminating（不修改任何数据）。
-pub fn cancel_run_immediately(conn: &Connection, run_id: &str, running_error: &str) -> Result<bool, String> {
+pub fn cancel_run_immediately(conn: &Connection, run_id: &str, running_error: &str,
+                              outputs: &HashMap<String, CancelOutput>) -> Result<bool, String> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(|e| format!("开启取消事务失败: {}", e))?;
     let row: Option<(String, Option<String>, Option<String>)> = tx.query_row(
         "SELECT status, started_at_ms, created_at_ms FROM job_runs WHERE run_id=?1",
@@ -540,9 +553,12 @@ pub fn cancel_run_immediately(conn: &Connection, run_id: &str, running_error: &s
     }
     for (rid, started, created) in &running {
         let base = started.as_ref().or(created.as_ref()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(now);
+        let out = outputs.get(rid);
+        let raw = out.and_then(|o| o.raw_output.clone());
+        let err = out.map(|o| o.error.as_str()).filter(|s| !s.is_empty()).unwrap_or(running_error);
         tx.execute(
-            "UPDATE step_records SET status='cancelled', error=?2, finished_at_ms=?3, duration_ms=?4, timed_out=0 WHERE record_id=?1 AND status='running'",
-            params![rid, running_error, now.to_string(), now - base],
+            "UPDATE step_records SET status='cancelled', raw_output=COALESCE(?5, raw_output), error=?2, finished_at_ms=?3, duration_ms=?4, timed_out=0 WHERE record_id=?1 AND status='running'",
+            params![rid, err, now.to_string(), now - base, raw],
         ).map_err(|e| format!("取消 running step 失败 {}: {}", rid, e))?;
     }
     tx.execute("UPDATE step_records SET status='cancelled' WHERE run_id=?1 AND status='waiting'", params![run_id])

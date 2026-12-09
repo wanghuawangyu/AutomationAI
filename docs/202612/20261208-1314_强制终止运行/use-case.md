@@ -30,6 +30,7 @@
 | UC-FT-10 | 普通终止回归与默认 `force=false` | 用户/API | 4、18 |
 | UC-FT-11 | 并发强制终止/重复点击 | 用户/API | 10、17 |
 | UC-FT-12 | 强制终止失败后的页面状态 | 用户 | 3、10 |
+| UC-FT-13 | 强制终止保留部分输出并清理 workspace 临时文件 | 用户/API | 6、19、20、21 |
 
 ## 3. 用例详述
 
@@ -118,24 +119,27 @@
 5. 取消全部 waiting step（本场景通常无）。
 6. 查询 running step，读取注册文件，校验 PID/PGID/identity（Linux 另校验 cmdline）。
 7. kill 进程树/进程组，等待进程退出。
-8. `cancel_run_immediately(runId, "强制终止")`：
-   - step `status='cancelled'`、`error='强制终止'`；
+8. 读取该 step 结果目录中已产生的 stdout/stderr，组装为 `CancelOutput`。
+9. `cancel_run_immediately(runId, "强制终止", outputs)`：
+   - step `status='cancelled'`、`raw_output=kill 前 stdout`、`error=kill 前 stderr + "\n强制终止"`（无 stderr 时仅“强制终止”）；
    - Run `status='cancelled'`、`terminated_by='cancelled'`。
-9. 返回 `200 {"ok":true}`。
+10. 写库成功后清理本次结果目录；`.main-*` / `.origin-*` 由执行器返回时清理，或由强制终止处理器按 `execId` 幂等清理。
+11. 返回 `200 {"ok":true}`。
 
 **异常**
 
 - 普通终止仍返回 `409 RUN_NOT_TERMINABLE`。
-- 进程已退出：视为成功，仍落 `cancelled`。
-- 注册文件缺失且 500ms 后仍缺失：返回 `FORCE_TERMINATE_FAILED`，Run 保持 `running`，step 不假取消。
-- kill 失败：已 kill 的 step 可落 `cancelled`；本场景只有一个 step，失败则不落 Run 终态。
+- 进程已退出：视为成功，仍落 `cancelled`，并尽量回读结果目录已有输出。
+- 注册文件缺失且 500ms 后仍缺失：返回 `FORCE_TERMINATE_FAILED`，Run 保持 `running`，step 不假取消，`.main/.origin` 保留。
+- kill 失败：已 kill 的 step 可落 `cancelled`；本场景只有一个 step，失败则不落 Run 终态，文件不清理。
 
 **后置**
 
 - Run 不再计入 `running/terminating` 并发数量。
-- Engine 迟到的完成结果不覆盖 `cancelled`。
+- Engine 迟到的完成结果不覆盖 `cancelled`，也不清空已回写的 `raw_output` 或 `error`。
+- 步骤详情可看到被 kill 前的输出与末尾的“强制终止”。
 
-**关联验收**：5、6、7、10、11、12。
+**关联验收**：5、6、7、10、11、12、19、20。
 
 ---
 
@@ -153,16 +157,17 @@
 3. 并行读取所有 running step 的注册文件。
 4. 并行 kill 每个进程树/进程组，单进程等待上限 3 秒。
 5. 全部成功：
-   - 每个原 running step 落 `cancelled` + `error='强制终止'`；
+   - 每个原 running step 落 `cancelled`，分别回写自己的 stdout/stderr，`error` 末尾为“强制终止”；
    - waiting step 落 `cancelled`、error 为空；
    - Run 立即落 `cancelled`，不进入 `terminating`。
-6. 返回 200。
+6. 写库成功后清理成功 step 的结果目录；`.main-*` / `.origin-*` 由执行器返回时或强制终止处理器按 `execId` 幂等清理。
+7. 返回 200。
 
 **异常**
 
 - 任一进程 kill 失败：
-  - 成功 kill 的 step 先落 `cancelled`；
-  - 失败 step 保持 `running`；
+  - 成功 kill 的 step 先落 `cancelled` 并回写部分输出，清理对应结果目录与 `.main/.origin`；
+  - 失败 step 仍 running 时，输出与 `.main/.origin` 保留；
   - waiting 已取消，不恢复；
   - Run `running → terminating`；
   - 返回 `409 FORCE_TERMINATE_FAILED`，带 `failedSteps`。
@@ -173,7 +178,7 @@
 - 全部成功时，Workflow 不等待自然结束。
 - 部分失败时，Run 保持 `terminating`，可重试。
 
-**关联验收**：8、10、11、12。
+**关联验收**：8、10、11、12、19、20。
 
 ---
 
@@ -191,7 +196,7 @@
 3. API 在 `terminating` 幂等判断之前处理 `force=true`。
 4. 取消仍 waiting 的 step（通常已取消）。
 5. kill 剩余 running OP。
-6. 全部成功：Run `terminating → cancelled`；running step 写 `error='强制终止'`。
+6. 全部成功：Run `terminating → cancelled`；running step 回写部分输出，`error` 末尾为“强制终止”；写库成功后清理结果目录，`.main/.origin` 由执行器或强制终止处理器按 execId 幂等清理。
 7. 返回 200。
 
 **异常**
@@ -220,12 +225,14 @@
 1. 用户发起强制终止。
 2. waiting 被取消。
 3. 逐个 kill；成功列表 `S`，失败列表 `F`。
-4. API 对 `S` 调 `cancel_steps`，写 `error='强制终止'`。
-5. target=Workflow：`set_run_terminating_if_running`；target=OP：保持 `running`。
-6. 返回 `409 FORCE_TERMINATE_FAILED`，`details.failedSteps` 带 `stepId/opName/reason`。
-7. 用户再次点击“强制终止”，输入 `YES`。
-8. 第二次只查询仍 `running` 的 step，跳过已 `cancelled` 的 `S`。
-9. 全部剩余进程确认退出后，`cancel_run_immediately` 落 Run `cancelled`。
+4. 读取 `S` 的结果目录 stdout/stderr，组装 `outputs`。
+5. API 对 `S` 调 `cancel_steps`，回写 `raw_output` 和 `error`（末尾“强制终止”）。
+6. 写库成功后清理 `S` 的结果目录；`.main-*` / `.origin-*` 由执行器返回时或强制终止处理器按 `execId` 幂等清理；`F` 的文件与输出保留。
+7. target=Workflow：`set_run_terminating_if_running`；target=OP：保持 `running`。
+8. 返回 `409 FORCE_TERMINATE_FAILED`，`details.failedSteps` 带 `stepId/opName/reason`。
+9. 用户再次点击“强制终止”，输入 `YES`。
+10. 第二次只查询仍 `running` 的 step，跳过已 `cancelled` 的 `S`。
+11. 全部剩余进程确认退出后，`cancel_run_immediately` 落 Run `cancelled`，并清理剩余 step 文件。
 
 **异常**
 
@@ -239,7 +246,7 @@
 - 已 kill 的 step 不重复写 error。
 - 最终成功时 Run `cancelled`、`terminated_by='cancelled'`。
 
-**关联验收**：10、11、12。
+**关联验收**：10、11、12、19、20。
 
 ---
 
@@ -268,7 +275,7 @@
 
 **后置**
 
-- Step/Run 的 `cancelled` 与 `error='强制终止'` 不被清空或覆盖。
+- Step/Run 的 `cancelled`、`raw_output` 与 `error` 中的部分 stderr/“强制终止”不被清空或覆盖。
 - 不再派发后继节点。
 
 **关联验收**：11、12。
@@ -292,11 +299,11 @@
    - 已退出/身份不匹配的删除文件；
    - kill 失败只记日志。
 3. 查询全部 `running/terminating` Run。
-4. 每个 Run 调 `cancel_run_immediately(..., "服务重启自动终止")`：
+4. 每个 Run 调 `cancel_run_immediately(..., "服务重启自动终止", &HashMap::new())`：
    - 原 running step `cancelled` + `error='服务重启自动终止'`；
    - waiting step `cancelled`，error 为空；
    - Run `cancelled`、`terminated_by='cancelled'`。
-5. 清理遗留结果目录。
+5. 清理遗留 `.ai_auto_result-*` 结果目录；本次不读取结果目录回写部分输出，也不扫描 workspace `.main/.origin`。
 6. 启动 Scheduler 与 HTTP。
 
 **异常**
@@ -425,6 +432,41 @@
 
 **关联验收**：3、10、17。
 
+---
+
+### UC-FT-13 强制终止保留部分输出并清理 workspace 临时文件
+
+**前置**
+
+- 一个或多个 running step 已经向 stdout/stderr 输出过内容。
+- workspace 下存在本次 `.main-<execId>-*`；prompt 模式另有 `.origin-<execId>-*`。
+- 结果目录位于 `<runDir>/.ai_auto_result-<execId>/`。
+
+**主流程**
+
+1. 用户发起强制终止，kill 确认进程退出。
+2. API 读取每个成功 step 的结果目录 `stdout` / `stderr`。
+3. 组装 `CancelOutput`：`raw_output=stdout`，`error=stderr.trim_end()` 非空时追加 `\n强制终止`，否则 `error='强制终止'`。
+4. `cancel_run_immediately` / `cancel_steps` 写库，step 置 `cancelled` 并写入 `raw_output`、`error`。
+5. 写库成功后清理结果目录；本次 `execId` 的 `.main-*` / `.origin-*` 由执行器返回时或强制终止处理器按前缀幂等清理；Engine 在 `force_pending` 或 `finish_step=0` 时不提前清理结果目录。
+6. 返回 200 或部分失败的 409。
+7. 用户打开步骤详情，看到 kill 前 stdout、stderr 和末尾“强制终止”。
+
+**异常**
+
+- stdout/stderr 文件缺失或读取失败：按空串处理，`error` 仍写“强制终止”；不把读取失败当作 kill 失败。
+- 写库失败：返回 500，不清理结果目录，保留文件供重试重新读取；`.main/.origin` 不因强制终止流程主动删除。
+- 清理失败：只记日志，step/Run 仍保持 `cancelled`，不因清理失败回滚。
+- kill 失败的 step：不读取为最终结果、不清理文件，保持 `running` 供下一次重试。
+
+**后置**
+
+- 被 kill 的步骤不再显示“无输出”。
+- 成功 step 的本次 workspace 临时文件与结果目录被清理；失败 step 的结果目录与输出保留。
+- 正常执行路径仍由 `execute` 清理 `.main/.origin`，Engine / client_test 清理结果目录；服务启动不扫描 workspace 历史残留。
+
+**关联验收**：6、19、20、21。
+
 ## 4. 状态关系
 
 ### 4.1 Run 状态
@@ -451,9 +493,19 @@ waiting ──服务重启恢复──> waiting（不变）
 
 ```text
 waiting ──普通终止/强制终止──> cancelled（error 为空）
-running ──手工强杀成功──> cancelled（error='强制终止'）
-running ──强制终止失败──> running（保留，可重试）
-running ──服务重启自动终止──> cancelled（error='服务重启自动终止'）
+running ──手工强杀成功──> cancelled（raw_output=部分 stdout；error=部分 stderr + “强制终止”）
+running ──强制终止失败──> running（输出与 .main/.origin 保留，可重试）
+running ──服务重启自动终止──> cancelled（error='服务重启自动终止'；不回写部分输出）
 running ──普通完成/失败/超时──> success/failed/timeout
 cancelled/success/failed/timeout ──迟到回调──> 不变
 ```
+
+## 补充（2026-12-09）
+
+本节为增量索引；流程已并入前文，不重复正文。
+
+- [新增] UC-FT-13：强制终止保留部分输出并清理 workspace 临时文件。
+- [新增] UC-FT-03/04/05/06 增量：kill 确认后读取 stdout/stderr，写库后清理结果目录，失败 step 保留文件。
+- [新增] UC-FT-08 增量：启动恢复不读取结果目录、不回写部分输出、不扫描 workspace。
+
+待确认：无。

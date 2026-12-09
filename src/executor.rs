@@ -5,7 +5,7 @@
 use crate::process::{self, ProcMeta};
 use crate::util::{b64_decode, b64_encode, now_ms};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -16,10 +16,10 @@ pub fn set_run_dir(p: PathBuf) { let _ = RUN_DIR.set(p); }
 fn run_dir() -> PathBuf { RUN_DIR.get().cloned().unwrap_or_else(|| PathBuf::from(".")) }
 
 /// 工作区归一化：盘符路径原样；POSIX 风格 `/x/y` → `<run_dir>/workspaces/x/y`（Windows 落地）
-fn normalize_workspace(w: &PathBuf) -> PathBuf {
+fn normalize_workspace(w: &Path) -> PathBuf {
     let s = w.to_string_lossy();
     if s.len() >= 2 && s.as_bytes()[1] == b':' {
-        return w.clone();
+        return w.to_path_buf();
     }
     let root = run_dir();
     let rel = s.trim_start_matches(|c| c == '/' || c == '\\');
@@ -99,6 +99,49 @@ fn cleanup_result_dir_at(root: &std::path::Path, ids: &ExecIds<'_>) {
     if let Ok(p) = result_dir_in(root, ids) {
         let _ = std::fs::remove_dir_all(p);
     }
+}
+
+/// kill 前已经从结果目录读到、但还未写入数据库的输出。
+#[derive(Debug, Default, Clone)]
+pub struct CapturedOutput {
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// 读取本次执行结果目录中已经落盘的 stdout/stderr；目录或文件缺失按空串处理。
+pub async fn read_partial_output(root: &std::path::Path, ids: &ExecIds<'_>) -> CapturedOutput {
+    let Ok(dir) = result_dir_in(root, ids) else {
+        return CapturedOutput::default();
+    };
+    let stdout = tokio::fs::read_to_string(dir.join("stdout")).await.unwrap_or_default();
+    let stderr = tokio::fs::read_to_string(dir.join("stderr")).await.unwrap_or_default();
+    CapturedOutput { stdout, stderr }
+}
+
+/// 取消错误 = kill 前 stderr + 取消原因；stderr 为空时只保留取消原因。
+pub fn compose_cancel_error(stderr: &str, reason: &str) -> String {
+    let stderr = stderr.trim_end();
+    if stderr.is_empty() { reason.to_string() } else { format!("{}\n{}", stderr, reason) }
+}
+
+/// 清理本次执行留在 workspace 的 `.main-<execId>-*` / `.origin-<execId>-*`。
+/// 只按 execId 前缀匹配，不递归、不误删其它执行的文件；返回成功删除的文件数。
+pub fn cleanup_exec_files(workspace: &Path, exec_id: &str) -> usize {
+    let ws = normalize_workspace(workspace);
+    let main_prefix = format!(".main-{}-", exec_id);
+    let origin_prefix = format!(".origin-{}-", exec_id);
+    let Ok(ents) = std::fs::read_dir(&ws) else { return 0 };
+    let mut removed = 0;
+    for e in ents.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with(&main_prefix) || name.starts_with(&origin_prefix) {
+            match std::fs::remove_file(e.path()) {
+                Ok(()) => removed += 1,
+                Err(err) => log::warn!("清理 workspace 临时文件失败 {}: {}", e.path().display(), err),
+            }
+        }
+    }
+    removed
 }
 
 /// 启动清理：删除上次进程遗留的所有 `.ai_auto_result-*` 临时结果目录。
@@ -186,13 +229,17 @@ pub async fn execute(
     let scripts_dir = crate::scripts::ensure_scripts();
     let result_dir = match result_dir(ids) {
         Ok(p) => p,
-        Err(e) => return ExecOutcome {
-            status: "failed", outputs: json!(null), raw_output: String::new(),
-            error: Some(e), exit_code: None, timed_out: false,
-            duration_ms: now_ms() - started,
-        },
+        Err(e) => {
+            cleanup_exec_files(&ws_abs, &exec_id);
+            return ExecOutcome {
+                status: "failed", outputs: json!(null), raw_output: String::new(),
+                error: Some(e), exit_code: None, timed_out: false,
+                duration_ms: now_ms() - started,
+            };
+        }
     };
     if let Err(e) = ensure_result_dir(&result_dir).await {
+        cleanup_exec_files(&ws_abs, &exec_id);
         return ExecOutcome {
             status: "failed", outputs: json!(null), raw_output: String::new(),
             error: Some(e), exit_code: None, timed_out: false,
@@ -303,8 +350,7 @@ pub async fn execute(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            let _ = tokio::fs::remove_file(&main_file).await;
-            if prompt_mode { let _ = tokio::fs::remove_file(&origin_file).await; }
+            cleanup_exec_files(&ws_abs, &exec_id);
             return ExecOutcome {
                 status: "failed", outputs: json!(null), raw_output: String::new(),
                 error: Some(format!("spawn 失败: {}", e)), exit_code: None, timed_out: false,
@@ -316,8 +362,7 @@ pub async fn execute(
         Some(p) if p > 0 => p,
         _ => {
             let _ = child.kill().await;
-            let _ = tokio::fs::remove_file(&main_file).await;
-            if prompt_mode { let _ = tokio::fs::remove_file(&origin_file).await; }
+            cleanup_exec_files(&ws_abs, &exec_id);
             return ExecOutcome {
                 status: "failed", outputs: json!(null), raw_output: String::new(),
                 error: Some("无法获取子进程 PID".into()), exit_code: None, timed_out: false,
@@ -346,8 +391,7 @@ pub async fn execute(
                 if !killed { let _ = child.kill().await; }
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(1), child.wait()).await;
             }
-            let _ = tokio::fs::remove_file(&main_file).await;
-            if prompt_mode { let _ = tokio::fs::remove_file(&origin_file).await; }
+            cleanup_exec_files(&ws_abs, &exec_id);
             return ExecOutcome {
                 status: "failed", outputs: json!(null), raw_output: String::new(),
                 error: Some(format!("进程注册失败: {}", e)), exit_code: None, timed_out: false,
@@ -433,8 +477,7 @@ pub async fn execute(
         }
     };
 
-    let _ = tokio::fs::remove_file(&main_file).await;
-    if prompt_mode { let _ = tokio::fs::remove_file(&origin_file).await; }
+    cleanup_exec_files(&ws_abs, &exec_id);
     drop(guard);
     outcome
 }

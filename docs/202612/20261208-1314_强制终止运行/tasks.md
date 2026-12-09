@@ -4,10 +4,10 @@
 
 | 里程碑 | 目标 | 可交付成果 | 完成判据 |
 | --- | --- | --- | --- |
-| M1 进程注册与 kill | 能登记、识别、终止 OP 进程树 | `src/process.rs`、executor 改造 | 注册/超时 kill/启动扫描单测通过 |
-| M2 Repo 条件更新 | 迟到回调不覆盖，强制收敛可事务化 | repo 新增/改造函数 | 条件更新与取消事务单测通过 |
-| M3 Engine 闸门 | 强杀后不派发、不写终态 | `LiveRun` 闸门、Engine 分支 | Engine 单测/集成用例通过 |
-| M4 API force 分支 | `force` 参数与失败响应可用 | `run_terminate` 改造 | API 集成用例通过 |
+| M1 进程注册与 kill | 能登记、识别、终止 OP 进程树，并清理本次临时文件 | `src/process.rs`、executor 改造 | 注册/超时 kill/启动扫描/临时文件单测通过 |
+| M2 Repo 条件更新 | 迟到回调不覆盖，强制收敛可事务化 | repo 新增/改造函数 | 条件更新与取消事务（含部分输出）单测通过 |
+| M3 Engine 闸门 | 强杀后不派发、不写终态、不抢清结果目录 | `LiveRun` 闸门、Engine 分支 | Engine 单测/集成用例通过 |
+| M4 API force 分支 | `force` 参数、部分输出回写、失败响应可用 | `run_terminate` 改造 | API 集成用例通过 |
 | M5 启动恢复 | 重启遗留 Run 自动收敛 | `recover_stale_runs` | 启动恢复集成用例通过 |
 | M6 UI | 弹窗、按钮、YES 校验、入口状态 | `resource/ui/index.html` | Playwright UI 用例通过 |
 | M7 回归与文档 | 全量回归、旧文档口径同步 | 测试、文档修订 | Rust/UI 全量通过，文档无冲突 |
@@ -79,6 +79,20 @@
 - 前置依赖：T1.2。
 - 回退：启动时不调用扫描，仅保留函数。
 
+#### T1.6 executor 临时文件清理与部分输出 helper
+
+- 描述：新增 `CapturedOutput`、`cleanup_exec_files(workspace, execId)`、`read_partial_output(root, ids)`、`compose_cancel_error(stderr, reason)`；`execute` 的正常结束、spawn 失败、PID 获取失败、结果目录创建失败、超时/异常路径统一调用 `cleanup_exec_files`；修复 `ensure_result_dir` 失败时 `.origin` 已写入但未清理的问题。
+- 涉及文件：`src/executor.rs`、`src/tests/executor.rs`。
+- 产出物：可复用的 workspace 临时文件清理函数与部分输出读取函数。
+- 完成判据：
+  - 正常完成、spawn 失败、PID 获取失败、结果目录创建失败都不残留 `.main-*` / `.origin-*`；
+  - `cleanup_exec_files` 只删除指定 `execId` 前缀文件，不删除其它执行或用户文件；
+  - `read_partial_output` 能读取已写入的 stdout/stderr，文件缺失按空串处理；
+  - `compose_cancel_error` 在 stderr 为空时返回 `强制终止`，非空时以 `\n强制终止` 结尾；
+  - 重复调用 `cleanup_exec_files` 幂等。
+- 前置依赖：T1.3。
+- 回退：保留 `remove_file` 旧路径，但强制终止清理和泄漏修复不得标记完成。
+
 ### M2 Repo 条件更新
 
 #### T2.1 新增 `insert_step_if_run_active` 与 `start_step`
@@ -108,12 +122,13 @@
 
 #### T2.3 新增取消辅助函数
 
-- 描述：`cancel_waiting_steps`、`cancel_steps`、`set_run_terminating_if_running`；统一 error、finished_at、duration 口径。
+- 描述：`cancel_waiting_steps`、`cancel_steps`、`set_run_terminating_if_running`；统一 error、finished_at、duration 口径；`cancel_steps` / `cancel_run_immediately` 增加 `outputs: &HashMap<String, CancelOutput>`，按 record_id 回写 `raw_output` 和已拼接的 `error`。
 - 涉及文件：`src/repo/run.rs`、`src/tests/repo/run.rs`。
-- 产出物：强制终止成功/失败共用的取消函数。
+- 产出物：强制终止成功/失败共用的取消函数，支持部分输出回写。
 - 完成判据：
   - waiting 取消不写 error；
   - `cancel_steps` 只更新 running 且只写指定 record_id；
+  - 有 `CancelOutput` 时写入对应 `raw_output/error`；无对应项时保留原 `raw_output` 并写默认 error；
   - Workflow Run 可从 running 置 terminating，OP Run 不置。
 - 前置依赖：T2.1。
 - 回退：删除新函数，强制分支不落地。
@@ -161,23 +176,24 @@
 
 #### T3.3 `drive_op` 使用条件启动与强制跳过
 
-- 描述：`drive_op` 获取 `dispatch_gate.read` 并在锁内二次检查 cancel/force，改用 `start_step`（同时翻转 Run）后再 execute；`start_step=false` 直接返回；execute 返回后重新获取读锁，锁内检查 `force_pending`、写 `finish_step`，pending 或 0 行时清理结果目录并返回；新增 async `engine_finalize` helper（内部获取 `dispatch_gate.read`、检查 `force_pending` 后写终态），所有终态写入走该 helper。
+- 描述：`drive_op` 获取 `dispatch_gate.read` 并在锁内二次检查 cancel/force，改用 `start_step`（同时翻转 Run）后再 execute；`start_step=false` 直接返回；execute 返回后重新获取读锁，锁内检查 `force_pending`、写 `finish_step`；pending 或 0 行时不清理结果目录，保留给强制终止处理器读取输出，正常路径才清理；新增 async `engine_finalize` helper（内部获取 `dispatch_gate.read`、检查 `force_pending` 后写终态），所有终态写入走该 helper。
 - 涉及文件：`src/engine.rs`。
 - 产出物：单 OP Run 的强制终止安全路径。
 - 完成判据：
-  - 强杀后 `drive_op` 不覆盖 step/Run，且清理本次结果目录；
+  - 强杀后 `drive_op` 不覆盖 step/Run，且不提前清理本次结果目录；
   - 未绑定 Client、OP 不存在等原有失败分支仍正常，但终态写入走 `engine_finalize`；
-  - 普通成功/失败/超时行为不变。
+  - 普通成功/失败/超时行为不变，正常路径仍清理结果目录。
 - 前置依赖：T2.1、T3.1。
 - 回退：保留原 `update_step_status` 与直接 finalize；强制分支不得上线。
 
 #### T3.4 `run_node_once` 派发闸门与条件插入/启动
 
-- 描述：循环开头检查 cancel；获取 `dispatch_gate.read`；拿到读锁后二次检查；`insert_step_if_run_active` 插入；`start_step` 启动；释放读锁后 execute；execute 返回后重新获取读锁，锁内检查 `force_pending`、写 `finish_step`，pending 或 0 行时清理结果目录并返回 cancelled，不继续 timeout/retry。
+- 描述：循环开头检查 cancel；获取 `dispatch_gate.read`；拿到读锁后二次检查；`insert_step_if_run_active` 插入；`start_step` 启动；释放读锁后 execute；execute 返回后重新获取读锁，锁内检查 `force_pending`、写 `finish_step`；pending 或 0 行时不清理结果目录并返回 cancelled，不继续 timeout/retry。
 - 涉及文件：`src/engine.rs`。
 - 产出物：Workflow 节点级防强杀后启动。
 - 完成判据：
-  - 强杀期间不产生新的 running step，且已返回的 node 结果目录被清理；
+  - 强杀期间不产生新的 running step；
+  - pending 或 0 行时结果目录保留给强制终止处理器，不提前删除；
   - 终态或 terminating Run 不再插入 step；
   - 原有 retry/activation/loopcap 行为不变。
 - 前置依赖：T2.1、T3.1。
@@ -211,18 +227,19 @@
 
 #### T4.2 实现 `force_terminate` 编排
 
-- 描述：`begin_force` 占位 `force_inflight` → 获取 `dispatch_gate.write` → 重读 Run → `arm_force`（置 pending/cancel）→ 取消 waiting → 查询 running → 读取注册并并行 kill → 全部成功 `cancel_run_immediately` / 失败部分收敛；`cancel_run_immediately` 返回 false 时按“已 cancelled 幂等 200 / 其它终态 409 RUN_ALREADY_TERMINAL”处理；成功后移除 live。
-- 涉及文件：`src/api/run.rs`、`src/process.rs`。
-- 产出物：强制终止主流程。
+- 描述：`begin_force` 占位 `force_inflight` → 获取 `dispatch_gate.write` → 重读 Run → `arm_force`（置 pending/cancel）→ 取消 waiting → 查询 running → 读取注册并并行 kill → 对每个成功 kill 的 step 读取结果目录 stdout/stderr，组装 `outputs: HashMap<record_id, CancelOutput>` → 全部成功 `cancel_run_immediately(..., outputs)` / 失败 `cancel_steps(成功列表, ..., outputs)`；写库成功后调用 `cleanup_result_dir(ids)` + `cleanup_exec_files(workspace, execId)`，失败 step 不清理；`cancel_run_immediately` 返回 false 时按“已 cancelled 幂等 200 / 其它终态 409 RUN_ALREADY_TERMINAL”处理；成功后移除 live。
+- 涉及文件：`src/api/run.rs`、`src/process.rs`、`src/executor.rs`。
+- 产出物：强制终止主流程，含部分输出回写与临时文件清理。
 - 完成判据：
   - target=OP running 绕过 409；
   - Workflow 多并行 OP 全部 kill；
-  - 成功 Run/step 口径正确；
-  - 失败 Run 不落 cancelled；
+  - 成功 Run/step 口径正确，step `raw_output` 保留 kill 前 stdout，`error` 末尾为“强制终止”；
+  - 失败 Run 不落 cancelled，失败 step 保持 running，结果目录与输出保留，强制终止不清理其 `.main/.origin`；
+  - 写库成功后才清理成功 step 的 result_dir；`.main/.origin` 由执行器或强制终止处理器按 execId 幂等清理，写库失败不清理结果目录；
   - 数据库写入错误返回 500，不假报 200；已 kill 但未落库的 step 可由重试/启动恢复收敛；
   - `cancel_run_immediately=false` 的幂等/冲突分支有 repo 单测覆盖；
   - 终态、幂等成功与冲突分支均按需 `forget_live_if_terminal`，不遗留 live；仅本次 `begin_force` 成功才 `end_force`，`begin_force` 失败的请求不得误删并发请求的 inflight。
-- 前置依赖：T1.4、T2.4、T3.5。
+- 前置依赖：T1.4、T1.6、T2.4、T3.5。
 - 回退：保留普通终止分支，强制分支返回 501/不启用不得上线；不得用假取消替代。
 
 #### T4.3 普通终止与强制终止互斥
@@ -253,26 +270,28 @@
 
 #### T5.1 实现 `recover_stale_runs`
 
-- 描述：调用 `process::cleanup_startup`；查询 `active_runs`；逐个 `cancel_run_immediately(..., "服务重启自动终止")`；汇总日志；进程 kill 失败不阻塞，DB 失败返回错误。
-- 涉及文件：`src/engine.rs`、`src/process.rs`、`src/repo/run.rs`、`src/main.rs`。
+- 描述：调用 `process::cleanup_startup`；查询 `active_runs`；逐个 `cancel_run_immediately(..., "服务重启自动终止", &HashMap::new())`；汇总日志；进程 kill 失败不阻塞，DB 失败返回错误。
+- 涉及文件：`src/engine.rs`、`src/process.rs`、`src/repo/run.rs`、`src/daemon.rs`。
 - 产出物：启动恢复入口与汇总结构。
 - 完成判据：
   - 遗留 running/terminating 全部 cancelled；
   - 原 running step 写 `服务重启自动终止`；
   - waiting Run 不动；
-  - 单进程失败不阻塞启动。
+  - 单进程失败不阻塞启动；
+  - 启动恢复不读取结果目录、不扫描 workspace `.main/.origin`。
 - 前置依赖：T2.4、T1.5。
 - 回退：启动不调用恢复，保留函数；但不得发布。
 
-#### T5.2 调整 `main.rs` 启动顺序与日志
+#### T5.2 调整 `daemon.rs` 启动顺序与日志
 
-- 描述：构造 App 后先恢复，再清理结果目录，再启动 Scheduler/HTTP；记录 killed/already_exited/failed/runs_cancelled 汇总。
-- 涉及文件：`src/main.rs`。
+- 描述：构造 App 后先恢复，再清理结果目录，再启动 Scheduler/HTTP；记录 killed/already_exited/failed/runs_cancelled 汇总；不增加 workspace `.main/.origin` 启动扫描。
+- 涉及文件：`src/daemon.rs`。
 - 产出物：启动时序落地。
 - 完成判据：
   - HTTP 可用前恢复已完成；
   - 遗留结果目录在进程清理后删除；
-  - 日志包含恢复汇总。
+  - 日志包含恢复汇总；
+  - 启动顺序不扫描 workspace 临时文件。
 - 前置依赖：T5.1。
 - 回退：恢复原顺序；启动恢复不得启用。
 
@@ -332,19 +351,19 @@
 
 #### T7.1 Rust 单测
 
-- 描述：为 process、repo、engine 新增单测；更新 `src/tests/engine.rs` 的 App 构造。
-- 涉及文件：`src/tests/...`、`src/process.rs`、`src/repo/run.rs`、`src/engine.rs`。
-- 产出物：单测覆盖注册/身份/条件更新/取消事务/闸门。
-- 完成判据：`cargo test` 通过；新增用例覆盖 PROC/ENG/START 中可单测部分。
+- 描述：为 process、repo、engine、executor 新增单测；更新 `src/tests/engine.rs` 的 App 构造。
+- 涉及文件：`src/tests/...`、`src/process.rs`、`src/repo/run.rs`、`src/engine.rs`、`src/executor.rs`。
+- 产出物：单测覆盖注册/身份/条件更新/取消事务/闸门/临时文件清理。
+- 完成判据：`cargo test` 通过；新增用例覆盖 PROC/ENG/START/REG-FT-04 中可单测部分。
 - 前置依赖：M1-M5。
 - 回退：保留新增函数，删除不可靠测试不得上线。
 
 #### T7.2 Python API/Process/Startup 集成测试
 
-- 描述：新增测试文件，覆盖强制成功、失败重试、并发、terminating 升级、启动恢复、进程树 kill。
+- 描述：新增测试文件，覆盖强制成功、失败重试、并发、terminating 升级、启动恢复、进程树 kill、部分输出回写、`.main/.origin` 清理与失败保留。
 - 涉及文件：`tests/ui/test_force_terminate.py`（或按现有测试组织拆分）。
 - 产出物：端到端测试。
-- 完成判据：API/Process/Startup 用例全部通过；Windows 环境至少跑一次，Linux 环境至少跑一次进程组用例。
+- 完成判据：API/Process/Startup 用例全部通过；Windows 环境至少跑一次，Linux 环境至少跑一次进程组用例；API-FT-11/12 通过。
 - 前置依赖：T4.2、T5.2。
 - 回退：保留已通过的单测，集成失败项不得标记完成。
 
@@ -365,7 +384,7 @@
 - 完成判据：
   - `cargo test` 全量通过；
   - `python -m pytest tests/ui -q` 全量通过；
-  - REG-FT-01 至 REG-FT-03 全部通过；
+  - REG-FT-01 至 REG-FT-04 全部通过；
   - 编码/行尾/函数长度检查通过；
   - `git status` 仅含本次预期改动。
 - 前置依赖：T7.1-T7.3。
@@ -384,16 +403,18 @@
 
 #### T7.6 Windows/Linux 手工强杀验收
 
-- 描述：在 Windows 与 Linux 各启动一个派生孙进程的长 OP，执行强制终止，检查进程/心跳/DB/注册文件。
+- 描述：在 Windows 与 Linux 各启动一个派生孙进程、持续打印 stdout/stderr 的长 OP，执行强制终止，检查进程/心跳/DB/注册文件/步骤输出/workspace 临时文件。
 - 涉及文件：部署环境，无代码改动。
 - 产出物：双平台验收记录。
 - 完成判据：
   - 包装脚本与孙进程均退出；
   - Run/step 状态正确；
+  - step `raw_output` 含 kill 前 stdout，`error` 末尾为“强制终止”；
+  - 本次 `.main-*` / `.origin-*` 已清理，workspace 无本次残留；
   - 注册文件清理；
   - 服务重启后遗留 Run 自动取消。
 - 验收状态（2026-12-08）：
-  - Windows：已通过 `test_ft_windows_grandchild_tree_and_heartbeat`，父子进程退出、心跳停止、Run/step 正确、注册文件清理。
+  - Windows：已通过 `test_ft_windows_grandchild_tree_and_heartbeat`，父子进程退出、心跳停止、Run/step 正确、注册文件清理；部分输出回写与 `.main/.origin` 清理需在本次补充验收。
   - Linux：本机无 WSL/Docker，按要求不使用云主机，未执行实际运行验收；Linux 进程组逻辑已做代码审查；本机缺少 `x86_64-linux-gnu-gcc`，交叉编译未完成，**转为遗留事务**，发布前需在可用 Linux 环境补验。
 - 前置依赖：T4.2、T5.2。
 - 回退：若某平台不满足，停止发布并回到 T1.4/T1.5 修正，不得只杀父进程上线。
@@ -414,7 +435,7 @@ M1 进程注册与 kill
 
 ```text
 T1.1 → T1.2 → T1.3 → T1.4
-                    ↘
+T1.1 → T1.6 → T4.2
 T2.1 → T2.2 → T2.4 → T4.2 → T5.1 → T5.2 → T7.2 → T7.4
         ↘ T2.3 ↗
 T3.1 → T3.2 → T3.3 → T3.4 → T3.5 ↗
@@ -471,6 +492,8 @@ python -m pytest tests/ui -q
 - 终止弹窗布局为 `[强制终止] ... [确认终止] [取消]`。
 - 输入 `YES` 才可提交；取消不发请求。
 - 强制终止后进程消失、Run/step 状态正确。
+- 被 kill 的步骤保留已产生的 stdout/stderr，末尾为“强制终止”。
+- 本次 `.main-*` / `.origin-*` 与结果目录已清理；失败 step 的结果目录与输出保留。
 - 服务重启后遗留 `running/terminating` Run 自动取消，`waiting` Run 保留。
 
 ### 5.4 格式与仓库状态
@@ -490,6 +513,7 @@ python -m pytest tests/ui -q
 - 普通终止语义、重跑/重试/can-retry 规则变更。
 - 数据库字段/迁移。
 - 非本机 daemon 启动的进程。
+- 服务启动时扫描 workspace 历史 `.main-*` / `.origin-*`（后续优化）。
 
 ## 7. 回退与风险
 
@@ -499,6 +523,8 @@ python -m pytest tests/ui -q
 | 条件更新改变既有幂等 | T2.2 | 以 repo 单测 + 全量 Rust 回归为检查点；失败回退条件 |
 | Windows 进程树不完整 | T1.4/T7.6 | 停止发布，回到设计确认 Job Object 方案；不得只杀父进程 |
 | 强制部分失败留下中间态 | T4.2 | 保持 running/terminating，允许重试；不得假收敛 |
+| 部分输出与结果目录清理竞态 | T3.3/T3.4/T4.2 | Engine 在 force_pending 或 finish_step=0 时不清理结果目录；写库成功后才由强制终止处理器清理 |
+| workspace 残留清理误删 | T1.6/T4.2 | 只按本次 `execId` 前缀删除；失败 step 仍 running 时不主动清理；清理失败只记日志 |
 | 启动恢复 DB 失败 | T5.1 | 阻止启动并报错；不得带着 active Run 继续服务 |
 | UI 与 API 契约漂移 | T6.4/T7.3 | 以 design 5.5/5.6 为准，补联动测试 |
 
@@ -506,10 +532,10 @@ python -m pytest tests/ui -q
 
 | 里程碑 | Proposal 目标 | Design 章节 |
 | --- | --- | --- |
-| M1 | 目标 3、6 | 5.1、5.2、9 |
-| M2 | 目标 3、5、6 | 5.4、8 |
-| M3 | 目标 3、5 | 5.3、6.1、6.2 |
-| M4 | 目标 1、2、3、4、5 | 5.5、6.1、6.2、7.1 |
+| M1 | 目标 3、6、8 | 5.1、5.2、9 |
+| M2 | 目标 3、5、6、7 | 5.4、8 |
+| M3 | 目标 3、5、7 | 5.3、6.1、6.2 |
+| M4 | 目标 1、2、3、4、5、7、8 | 5.5、6.1、6.2、7.1 |
 | M5 | 目标 6 | 5.7、6.3 |
 | M6 | 目标 1、2 | 5.6、6.1、6.2 |
 | M7 | 全部验收 | 14、15、16 |
@@ -534,3 +560,19 @@ python -m pytest tests/ui -q
 | 16 | T1.1-T1.4、T7.6 |
 | 17 | T6.3、T6.4 |
 | 18 | T4.3、T7.4 |
+| 19 | T1.6、T2.3、T4.2、T7.2 |
+| 20 | T1.6、T4.2、T7.2、T7.4 |
+| 21 | T1.6、T4.2、T7.4 |
+
+## 补充（2026-12-09）
+
+本节为增量索引；任务已并入前文，不重复正文。
+
+- [新增] T1.6：executor 临时文件清理与部分输出 helper。
+- [新增] T4.2 增量：`force_terminate` 读取 stdout/stderr、组装 `outputs`、写库后清理。
+- [新增] T2.3 / T2.4 增量：取消函数支持 `CancelOutput` 与 `raw_output/error` 回写。
+- [新增] T3.3 / T3.4 增量：pending 或 0 行时不清理结果目录。
+- [新增] T5.1 / T5.2 增量：启动恢复传空 outputs，不扫描 workspace。
+- [新增] T7.2 / T7.4 / T7.6 增量：API-FT-11/12、REG-FT-04 与部分输出/清理验收。
+
+待确认：无。
