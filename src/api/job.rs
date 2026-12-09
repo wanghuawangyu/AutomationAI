@@ -229,7 +229,7 @@ pub async fn job_import(State(app): State<std::sync::Arc<App>>, Json(b): Json<Va
     }
     // 解析 target
     let t = &job_y["target"];
-    let mut target = Value::Null;
+    let target;
     if t["kind"].as_str() == Some("op") {
         let op_name = t["opName"].as_str().unwrap_or("").to_string();
         let op = match db(&app, |c| repo::op_by_name(c, &op_name)) {
@@ -326,7 +326,7 @@ pub async fn job_export(State(app): State<std::sync::Arc<App>>, Path(id): Path<S
         if let Some(op) = op {
             target_out["opName"] = op["name"].clone();
             if !op_yamls.contains_key(op["name"].as_str().unwrap_or("")) {
-                op_yamls.insert(op["name"].as_str().unwrap_or("").to_string(), op_yaml_text(&app, &op));
+                op_yamls.insert(op["name"].as_str().unwrap_or("").to_string(), op_yaml_text(&op));
             }
         }
         if let Some(cid) = t["clientId"].as_str() {
@@ -383,7 +383,7 @@ pub async fn job_export(State(app): State<std::sync::Arc<App>>, Path(id): Path<S
     ok(json!({ "zip": b64_encode(&bytes) }))
 }
 
-fn op_yaml_text(app: &App, op: &Value) -> String {
+fn op_yaml_text(op: &Value) -> String {
     io::json_to_yaml(&json!({
         "name": op["name"], "version": op["version"], "type": op["type"], "description": op["description"],
         "workspace": op["workspace"], "timeoutSeconds": op["timeoutSeconds"], "inputs": op["inputs"], "outputs": op["outputs"], "content": op["content"]
@@ -398,7 +398,7 @@ fn wf_yaml_text(app: &App, wf: &Value, op_yamls: &mut HashMap<String, String>, c
             if let Some(op) = db(app, |c| repo::op_by_id(c, nn["opId"].as_str().unwrap_or(""))) {
                 nn["opName"] = op["name"].clone();
                 let nm = op["name"].as_str().unwrap_or("").to_string();
-                if !op_yamls.contains_key(&nm) { op_yamls.insert(nm.clone(), op_yaml_text(app, &op)); }
+                if !op_yamls.contains_key(&nm) { op_yamls.insert(nm.clone(), op_yaml_text(&op)); }
                 let _ = nm;
             }
             if let Some(cid) = nn["clientId"].as_str() {

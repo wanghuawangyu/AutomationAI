@@ -162,7 +162,7 @@ const JOB_CTE: &str = "WITH job_rows AS (
     FROM jobs j)";
 
 
-fn job_base_json(conn: &Connection, row: &Row, with_inputs: bool) -> Value {
+pub fn job_json(conn: &Connection, row: &Row) -> Value {
     let m = q_map(row, &["job_id", "name", "description", "kind", "version", "target", "workspace", "inputs", "trigger", "concurrency", "enabled", "created_at_ms", "updated_at_ms"]);
     let target = m["target"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null);
     let mut v = json!({
@@ -170,24 +170,13 @@ fn job_base_json(conn: &Connection, row: &Row, with_inputs: bool) -> Value {
         "target": target,
         "targetName": job_target_name(conn, &m["target"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null)),
         "workspace": m["workspace"],
+        "inputs": m["inputs"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(json!({})),
         "trigger": m["trigger"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null),
         "concurrency": m["concurrency"], "enabled": m["enabled"].as_i64().unwrap_or(0) == 1,
         "createdAtMs": m["created_at_ms"], "updatedAtMs": m["updated_at_ms"]
     });
-    if with_inputs {
-        v["inputs"] = m["inputs"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(json!({}));
-    }
     v["needsUpdate"] = json!(job_needs_update(conn, &v));
     v
-}
-
-pub fn job_json(conn: &Connection, row: &Row) -> Value {
-    job_base_json(conn, row, true)
-}
-
-/// 管理列表专用：不返回 inputs；其余字段与详情一致
-pub fn job_summary_json(conn: &Connection, row: &Row) -> Value {
-    job_base_json(conn, row, false)
 }
 
 fn job_target_name(conn: &Connection, target: &Value) -> String {
@@ -232,14 +221,6 @@ pub fn job_by_name(conn: &Connection, name: &str) -> Option<Value> {
 pub fn list_jobs(conn: &Connection) -> Vec<Value> {
     let mut st = conn.prepare("SELECT * FROM jobs ORDER BY created_at_ms DESC").unwrap();
     st.query_map([], |r| Ok(job_json(conn, r))).unwrap().filter_map(|x| x.ok()).collect()
-}
-
-/// 管理列表专用：不读取/解析 inputs
-pub fn list_jobs_summary(conn: &Connection) -> Vec<Value> {
-    let mut st = conn.prepare(
-        "SELECT job_id,name,description,kind,version,target,workspace,trigger,concurrency,enabled,created_at_ms,updated_at_ms \
-         FROM jobs ORDER BY created_at_ms DESC, job_id DESC").unwrap();
-    st.query_map([], |r| Ok(job_summary_json(conn, r))).unwrap().filter_map(|x| x.ok()).collect()
 }
 
 fn job_page_json(row: &Row) -> Value {

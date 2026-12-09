@@ -5,14 +5,6 @@ use super::snapshot::{self, Kind};
 use serde_json::Value;
 use std::path::Path;
 
-pub async fn list_items(api: &ApiClient, path: &str) -> CliResult<Vec<Value>> {
-    let v = api.get(path).await?;
-    match v["items"].as_array() {
-        Some(items) => Ok(items.clone()),
-        None => Err(CliError::general(format!("接口 {} 未返回 items 数组", path))),
-    }
-}
-
 pub const SNAPSHOT_PAGE_SIZE: u32 = 1000;
 
 /// 以 1000 条/页循环拉取筛选结果，保留“序号基于筛选结果”的快照语义。

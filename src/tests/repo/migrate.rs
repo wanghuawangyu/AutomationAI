@@ -1,6 +1,5 @@
 //! src/repo/migrate.rs 的单元测试。文档：src/tests/repo/UT-migrate.md
 use super::*;
-use serde_json::json;
 
 fn old_shape_db() -> Connection {
     // 模拟未含 workspace 列的存量库（其余列与 schema.sql 一致）

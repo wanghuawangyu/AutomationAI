@@ -29,6 +29,8 @@ fn test_app() -> Arc<App> {
         static_dir: dir.clone(),
         live: Mutex::new(HashMap::new()),
         force_inflight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+        runner_gate: std::sync::Arc::new(tokio::sync::Semaphore::new(16)),
+        worker_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(64)),
         started_at: 0,
         shutdown: tokio::sync::watch::channel(false).0,
     })

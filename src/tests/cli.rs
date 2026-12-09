@@ -97,15 +97,13 @@ fn ut_cli_index_and_id_detection() {
 }
 
 #[test]
-fn ut_cli_filter_and_page() {
+fn ut_cli_page() {
     let items = vec![
         json!({"name":"Alpha","description":"first"}),
         json!({"name":"beta","description":"ALPHA"}),
         json!({"name":"gamma","description":""}),
     ];
-    let got = filter_items(items, &Some("alpha".into()));
-    assert_eq!(got.len(), 2);
-    let page = page_items(got, 2, 1);
+    let page = page_items(items, 2, 1);
     assert_eq!(page.len(), 1);
     assert_eq!(page[0]["name"], "beta");
 }

@@ -24,6 +24,8 @@ fn test_app() -> Arc<App> {
         static_dir: dir.clone(),
         live: Mutex::new(HashMap::new()),
         force_inflight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+        runner_gate: std::sync::Arc::new(tokio::sync::Semaphore::new(16)),
+        worker_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(64)),
         started_at: 0,
         shutdown: tokio::sync::watch::channel(false).0,
     })
@@ -64,6 +66,27 @@ async fn ut_003_workflow_list_sort_rejects_unknown_field_with_400() {
     let (status, body) = workflows_list(State(app), Query(q)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body.0["error"]["code"], "VALIDATION_ERROR");
+}
+
+#[tokio::test]
+async fn ut_005_create_rejects_nodes_over_configured_limit() {
+    let app = test_app();
+    {
+        let mut s = app.settings.lock().unwrap();
+        s.value["workflow"]["workflow_max_nodes"] = json!("1");
+    }
+    let body = json!({
+        "name": "wf-limit",
+        "nodes": [
+            {"workflowNodeId": "s1", "kind": "start", "label": "Start"},
+            {"workflowNodeId": "e1", "kind": "end", "label": "End"}
+        ],
+        "edges": []
+    });
+    let (status, resp) = workflows_create(State(app), Json(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(resp.0["error"]["code"], "VALIDATION_ERROR");
+    assert!(resp.0["error"]["message"].as_str().unwrap().contains("超过上限"));
 }
 
 #[tokio::test]

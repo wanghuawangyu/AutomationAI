@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
+use tokio::sync::Semaphore;
 use tokio::time::{sleep, Duration};
 use tokio_cron_scheduler::{Job, JobScheduler};
 use chrono::Local;
@@ -31,6 +32,10 @@ pub struct App {
     pub static_dir: PathBuf,
     pub live: Mutex<HashMap<String, Arc<LiveRun>>>,
     pub force_inflight: tokio::sync::Mutex<HashSet<String>>,
+    /// Task Runner 单轮并发准入：上限 = runner_batch_size（与 running_max 共同约束实际启动数）。
+    pub runner_gate: Arc<Semaphore>,
+    /// Worker 并发上限：同时执行的 OP 数 = worker_max_concurrency（启动时按配置初始化）。
+    pub worker_sem: Arc<Semaphore>,
     pub started_at: i64,
     pub shutdown: tokio::sync::watch::Sender<bool>,
 }
@@ -113,6 +118,11 @@ where F: FnOnce(&rusqlite::Connection) -> T {
 // ==================== Run 启动（Runner：并发配额 + waiting→running） ====================
 pub fn spawn_run(app: Arc<App>, run_id: String) {
     tokio::spawn(async move {
+        // 单轮准入：受 runner_batch_size 限制；拿到槽位后按 running_max 等待容量，再交给执行循环。
+        let _batch = match app.runner_gate.clone().acquire_owned().await {
+            Ok(p) => p,
+            Err(_) => return,
+        };
         loop {
             let live = app.live_of(&run_id);
             if live.cancel.load(Ordering::SeqCst) {
@@ -130,8 +140,10 @@ pub fn spawn_run(app: Arc<App>, run_id: String) {
             if running < rmax {
                 break;   // run 保持 waiting；running 状态由首个 step 落库时翻转（running ⇒ step 已存在）
             }
-            sleep(Duration::from_millis(150)).await;
+            let poll = app.settings_snapshot().runner_poll_interval_ms();
+            sleep(Duration::from_millis(poll)).await;
         }
+        drop(_batch);
         let kind: String = db(&app, |c| {
             c.query_row("SELECT target_kind FROM job_runs WHERE run_id=?1", rusqlite::params![run_id], |r| r.get(0)).unwrap_or_default()
         });
@@ -201,6 +213,7 @@ async fn drive_op(app: Arc<App>, run_id: String) {
     let ids = executor::ExecIds { run_id: &run_id, step_id: &step_id, activation, retry };
 
     let started = now_ms();
+    let _worker = app.worker_sem.clone().acquire_owned().await.ok();
     {
         let _gate = live.dispatch_gate.read().await;
         if live.cancel.load(Ordering::SeqCst) || live.force_pending.load(Ordering::SeqCst) {
@@ -453,6 +466,7 @@ async fn run_node_once(app: Arc<App>, run_id: String, node: Value) -> (String, S
         let ws_str = workspace.to_string_lossy().to_string();
         let started = now_ms();
         let created = started.to_string();
+        let _worker = app.worker_sem.clone().acquire_owned().await.ok();
         let record_id = {
             let _gate = live.dispatch_gate.read().await;
             if live.cancel.load(Ordering::SeqCst) || live.force_pending.load(Ordering::SeqCst) {
@@ -578,6 +592,38 @@ pub async fn recover_stale_runs(app: &App) -> Result<(), String> {
     Ok(())
 }
 
+/// 运行历史 + Engine 事件清理：仅终态 Run；Run 日志随记录删除。
+/// 返回 (deleted_runs, soft_events, hard_events)。
+pub fn cleanup_retention(app: &App) -> (usize, usize, usize) {
+    let s = app.settings_snapshot();
+    let now = now_ms();
+    let deleted = db(app, |c| repo::cleanup_history(c, s.history_max_per_job(), s.history_max_total(), s.history_max_age_days(), now));
+    for run_id in &deleted {
+        let path = app.run_dir.join("logs").join("runs").join(format!("{}.log", run_id));
+        let _ = std::fs::remove_file(path);
+    }
+    let (soft, hard) = db(app, |c| repo::cleanup_engine_events(c, s.engine_event_retention_days(), now));
+    if !deleted.is_empty() || soft > 0 || hard > 0 {
+        log::info!("保留策略清理完成：runs={} events_soft={} events_hard={}", deleted.len(), soft, hard);
+    }
+    (deleted.len(), soft, hard)
+}
+
+/// 定时 Job 注册上限：按 jobId 稳定排序截断，返回 (保留集合, 被忽略数)。
+fn cap_desired(
+    desired: HashMap<String, (String, String)>,
+    limit: usize,
+) -> (HashMap<String, (String, String)>, usize) {
+    let over = desired.len().saturating_sub(limit);
+    if over == 0 {
+        return (desired, 0);
+    }
+    let mut selected: Vec<(String, (String, String))> = desired.into_iter().collect();
+    selected.sort_by(|a, b| a.0.cmp(&b.0));
+    selected.truncate(limit);
+    (selected.into_iter().collect(), over)
+}
+
 // ==================== Scheduler（tokio-cron-scheduler 驱动，固定 skip 语义） ====================
 /// 使用 `tokio-cron-scheduler` 解析 cron 并按本机时区触发。
 /// 后台每秒与数据库对账一次：新增/修改 cron/启停/失效 Job 会同步注册或移除。
@@ -597,8 +643,16 @@ pub fn spawn_scheduler(app: Arc<App>, mut shutdown: tokio::sync::watch::Receiver
 
         // jobId -> (已注册的 Job 句柄, 原始 cron, 归一化 cron)；句柄用于后续 remove
         let mut registered: HashMap<String, (Job, String, String)> = HashMap::new();
+        let mut last_over_limit: Option<usize> = None;
+        let mut ticks: u64 = 0;
         loop {
+            // 每 60 秒顺带执行一次保留策略清理（与 Scheduler 对账共用常驻任务）。
+            if ticks % 60 == 0 {
+                cleanup_retention(&app);
+            }
+            ticks = ticks.wrapping_add(1);
             let jobs = db(&app, |c| repo::list_jobs(c));
+            let max_jobs = app.settings_snapshot().scheduler_max_jobs().max(0) as usize;
             // jobId -> (归一化 cron, 原始 cron)
             let mut desired: HashMap<String, (String, String)> = HashMap::new();
 
@@ -626,6 +680,15 @@ pub fn spawn_scheduler(app: Arc<App>, mut shutdown: tokio::sync::watch::Receiver
                     }
                 };
                 desired.insert(job_id, (normalized, cron.to_string()));
+            }
+
+            // 上限：按 jobId 稳定截断，避免每秒对账时注册集合抖动；超限只记录一次日志。
+            let (desired, over) = cap_desired(desired, max_jobs);
+            if last_over_limit != Some(over) {
+                if over > 0 {
+                    log::warn!("[scheduler] 已启用定时 Job 数超过上限 {}，本次忽略 {} 个（按 jobId 排序）", max_jobs, over);
+                }
+                last_over_limit = Some(over);
             }
 
             // 移除已删除、停用、needsUpdate 或 cron 已变化的旧注册

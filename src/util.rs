@@ -25,15 +25,6 @@ pub fn err_json(code: &str, message: impl Into<String>) -> serde_json::Value {
     serde_json::json!({ "error": { "code": code, "message": message.into() } })
 }
 
-/// HTTP 状态码 → (status, body)
-pub fn err_resp(status: axum::http::StatusCode, code: &str, message: impl Into<String>) -> (axum::http::StatusCode, serde_json::Value) {
-    (status, err_json(code, message))
-}
-
-pub fn ok_json(v: serde_json::Value) -> (axum::http::StatusCode, serde_json::Value) {
-    (axum::http::StatusCode::OK, v)
-}
-
 /// 文件名安全校验（D5 定稿：拒绝路径分隔符与 ..）
 pub fn bad_file_name(name: &str) -> bool {
     name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..")

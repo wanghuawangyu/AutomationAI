@@ -24,6 +24,7 @@ pub struct ListSort {
 }
 
 impl ListSort {
+    #[cfg(test)]
     pub fn default_for(field: &str) -> Self {
         Self {
             field: field.to_string(),

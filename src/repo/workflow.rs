@@ -117,17 +117,6 @@ pub fn wf_by_name(conn: &Connection, name: &str) -> Option<Value> {
     let id: String = conn.query_row("SELECT workflow_id FROM workflows WHERE name=?1", params![name], |r| r.get(0)).ok()?;
     wf_by_id(conn, &id)
 }
-/// 管理列表专用：SQL 只投影列表字段并计算计数/状态，不构造节点、连线、入参、出参
-pub fn list_workflows_summary(conn: &Connection) -> Vec<Value> {
-    let mut st = conn.prepare(
-        "SELECT w.workflow_id,w.name,w.description,w.version,w.inputs,w.outputs,w.created_at_ms,w.updated_at_ms, \
-                (SELECT COUNT(*) FROM workflow_nodes n WHERE n.workflow_id=w.workflow_id AND n.kind='op') AS node_count, \
-                EXISTS(SELECT 1 FROM workflow_nodes n LEFT JOIN ops o ON o.op_id=n.op_id \
-                       WHERE n.workflow_id=w.workflow_id AND n.kind='op' \
-                         AND (o.op_id IS NULL OR o.version<>n.op_version)) AS needs_update \
-         FROM workflows w ORDER BY w.created_at_ms DESC, w.workflow_id DESC").unwrap();
-    st.query_map([], |r| Ok(workflow_summary_json(r))).unwrap().filter_map(|x| x.ok()).collect()
-}
 
 fn page_workflow_rows(
     conn: &Connection,
@@ -235,7 +224,7 @@ pub fn outdated_nodes(conn: &Connection, wf: &Value) -> Vec<String> {
     outs
 }
 
-pub fn insert_workflow(conn: &Connection, wf: &Value, id: &str, version: i64, now: &str) {
+pub fn insert_workflow(conn: &Connection, wf: &Value, id: &str, version: i64, now: &str, auto_layout: bool) {
     conn.execute(
         "INSERT INTO workflows(workflow_id,name,description,workspace,version,inputs,outputs,edges,created_at_ms,updated_at_ms)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
@@ -244,13 +233,14 @@ pub fn insert_workflow(conn: &Connection, wf: &Value, id: &str, version: i64, no
                 serde_json::to_string(&wf["edges"]).unwrap(), now, now],
     ).unwrap();
     for (i, n) in wf["nodes"].as_array().unwrap_or(&vec![]).iter().enumerate() {
-        insert_node(conn, id, n, i, now);
+        insert_node(conn, id, n, i, now, auto_layout);
     }
 }
-pub fn insert_node(conn: &Connection, wid: &str, n: &Value, idx: usize, now: &str) {
+pub fn insert_node(conn: &Connection, wid: &str, n: &Value, idx: usize, now: &str, auto_layout: bool) {
     let (px, py) = match (n["position"]["x"].as_f64(), n["position"]["y"].as_f64()) {
         (Some(x), Some(y)) => (Some(x), Some(y)),
-        _ => (Some(40.0 + (idx % 6) as f64 * 180.0), Some(40.0 + (idx / 6) as f64 * 140.0)),   // 导入缺坐标 → 默认排布
+        _ if auto_layout => (Some(40.0 + (idx % 6) as f64 * 180.0), Some(40.0 + (idx / 6) as f64 * 140.0)),   // 导入缺坐标 → 默认排布
+        _ => (None, None),   // 关闭自动排布：保留缺失坐标，交由前端/调用方决定
     };
     let bindings = if n["bindings"].is_null() { None } else { Some(serde_json::to_string(&n["bindings"]).unwrap()) };
     let retry = if n["retry"].is_null() { None } else { Some(serde_json::to_string(&n["retry"]).unwrap()) };

@@ -5,7 +5,6 @@ use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
-    Table,
     Json,
     Yaml,
 }
@@ -17,15 +16,11 @@ pub fn print_value(v: &Value, format: Format) -> CliResult<()> {
 
 pub fn render_value(v: &Value, format: Format) -> CliResult<String> {
     match format {
-        Format::Json | Format::Table => {
+        Format::Json => {
             serde_json::to_string_pretty(v).map_err(|e| CliError::general(e.to_string()))
         }
         Format::Yaml => serde_yaml::to_string(v).map_err(|e| CliError::general(e.to_string())),
     }
-}
-
-pub fn print_table(headers: &[&str], rows: &[Vec<String>]) {
-    println!("{}", render_table(headers, rows));
 }
 
 pub fn render_table(headers: &[&str], rows: &[Vec<String>]) -> String {
@@ -77,14 +72,11 @@ pub fn s(v: &Value, key: &str) -> String {
     }
 }
 
-pub fn opt_s(v: &Value, key: &str) -> String {
-    v[key].as_str().unwrap_or("-").to_string()
-}
-
 pub fn i(v: &Value, key: &str) -> String {
     v[key].as_i64().map(|x| x.to_string()).unwrap_or_else(|| "-".to_string())
 }
 
+#[cfg(test)]
 pub fn num(v: &Value, key: &str) -> i64 {
     v[key]
         .as_i64()

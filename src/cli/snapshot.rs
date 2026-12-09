@@ -90,13 +90,6 @@ pub fn acquire(run_dir: &Path, kind: Kind) -> CliResult<FileLock> {
     })
 }
 
-pub fn with_lock<T>(run_dir: &Path, kind: Kind, f: impl FnOnce() -> CliResult<T>) -> CliResult<T> {
-    let lock = acquire(run_dir, kind)?;
-    let result = f();
-    drop(lock);
-    result
-}
-
 fn pick(item: &Value, keys: &[&str]) -> Value {
     let mut m = serde_json::Map::new();
     for k in keys {

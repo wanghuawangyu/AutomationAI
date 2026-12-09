@@ -16,7 +16,6 @@ use std::time::Duration;
 
 struct EntityDef {
     kind: Kind,
-    label: &'static str,
     list_path: &'static str,
     id_key: &'static str,
     name_key: &'static str,
@@ -24,28 +23,24 @@ struct EntityDef {
 
 const CLIENT: EntityDef = EntityDef {
     kind: Kind::Client,
-    label: "Client",
     list_path: "/api/clients",
     id_key: "clientId",
     name_key: "name",
 };
 const OP: EntityDef = EntityDef {
     kind: Kind::Op,
-    label: "OP",
     list_path: "/api/ops",
     id_key: "opId",
     name_key: "name",
 };
 const WORKFLOW: EntityDef = EntityDef {
     kind: Kind::Workflow,
-    label: "Workflow",
     list_path: "/api/workflows",
     id_key: "workflowId",
     name_key: "name",
 };
 const JOB: EntityDef = EntityDef {
     kind: Kind::Job,
-    label: "Job",
     list_path: "/api/jobs",
     id_key: "jobId",
     name_key: "name",

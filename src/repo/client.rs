@@ -167,11 +167,6 @@ pub fn client_by_name(conn: &Connection, name: &str) -> Option<Value> {
 pub fn client_exists_name(conn: &Connection, name: &str) -> bool {
     conn.query_row("SELECT 1 FROM clients WHERE name=?1", params![name], |_| Ok(())).is_ok()
 }
-pub fn list_clients(conn: &Connection) -> Vec<Value> {
-    let mut st = conn.prepare("SELECT * FROM clients ORDER BY created_at_ms DESC").unwrap();
-    let rows: Vec<Value> = st.query_map([], |r| Ok(client_json(r))).unwrap().filter_map(|x| x.ok()).collect();
-    rows
-}
 
 pub fn insert_client(conn: &Connection, c: &Value, id: &str, now: &str) {
     let exit_codes = if c["exitCodeSuccess"].is_array() { serde_json::to_string(&c["exitCodeSuccess"]).unwrap() } else { "[0]".to_string() };

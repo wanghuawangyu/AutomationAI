@@ -15,7 +15,7 @@ fn seed_wf(conn: &Connection) {
     insert_workflow(
         conn,
         &json!({"name": "wf-a", "workspace": "", "inputs": [], "outputs": [], "edges": [], "nodes": []}),
-        "wid", 1, "1",
+        "wid", 1, "1", true,
     );
 }
 
@@ -36,7 +36,7 @@ fn ut_001_insert_workflow_persists_workspace() {
          CREATE TABLE workflow_nodes(workflow_node_id TEXT PRIMARY KEY, label TEXT, workflow_id TEXT, kind TEXT, op_id TEXT, op_version INTEGER, client_id TEXT, bindings TEXT, retry TEXT, position_x REAL, position_y REAL);").unwrap();
     let wf =
         json!({"name": "wf-a", "workspace": "/wf-ws", "inputs": [], "outputs": [], "edges": []});
-    insert_workflow(&conn, &wf, "wid", 1, "1");
+    insert_workflow(&conn, &wf, "wid", 1, "1", true);
     let ws: String = conn
         .query_row(
             "SELECT workspace FROM workflows WHERE workflow_id='wid'",
@@ -68,7 +68,7 @@ fn ut_003_delete_workflow_allows_unreferenced_and_cascades_nodes() {
         &conn,
         &json!({"name": "wf-a", "workspace": "", "inputs": [], "outputs": [], "edges": [],
                 "nodes": [{"workflowNodeId": "n1", "label": "op-a", "kind": "op", "opId": "oid", "opVersion": 1}]}),
-        "wid", 1, "1",
+        "wid", 1, "1", true,
     );
     assert_eq!(delete_workflow(&conn, "wid"), Ok(()));
     assert!(wf_by_id(&conn, "wid").is_none());
@@ -87,7 +87,7 @@ fn ut_004_list_workflows_page_omits_definition() {
                     {"workflowNodeId": "n1", "label": "op-a", "kind": "op", "opId": "oid", "opVersion": 1},
                     {"workflowNodeId": "n2", "label": "op-b", "kind": "op", "opId": "oid2", "opVersion": 1}
                 ]}),
-        "wid", 1, "1000",
+        "wid", 1, "1000", true,
     );
     let (items, total) = list_workflows_page(
         &conn,
@@ -113,4 +113,24 @@ fn ut_005_list_workflows_options_projects_minimal_fields() {
     let (items, total) = list_workflows_options(&conn, &WorkflowFilter::default(), 1000, 0).unwrap();
     assert_eq!(total, 1);
     assert_eq!(items[0], json!({"workflowId": "wid", "name": "wf-a", "version": 1, "needsUpdate": false}));
+}
+
+/// UT-WF-006：workflow_auto_layout 关闭时缺坐标保持 NULL，开启时按默认网格落位
+#[test]
+fn ut_006_insert_node_respects_auto_layout_switch() {
+    let conn = mem_schema();
+    let wf = json!({"name": "wf-a", "workspace": "", "inputs": [], "outputs": [], "edges": [],
+        "nodes": [{"workflowNodeId": "n1", "label": "op-a", "kind": "op", "opId": "oid", "opVersion": 1}]});
+    insert_workflow(&conn, &wf, "off", 1, "1", false);
+    let off: (Option<f64>, Option<f64>) = conn.query_row(
+        "SELECT position_x, position_y FROM workflow_nodes WHERE workflow_id='off'", [], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).unwrap();
+    assert_eq!(off, (None, None));
+
+    let wf_on = json!({"name": "wf-b", "workspace": "", "inputs": [], "outputs": [], "edges": [],
+        "nodes": [{"workflowNodeId": "n2", "label": "op-b", "kind": "op", "opId": "oid", "opVersion": 1}]});
+    insert_workflow(&conn, &wf_on, "on", 1, "1", true);    let on: (f64, f64) = conn.query_row(
+        "SELECT position_x, position_y FROM workflow_nodes WHERE workflow_id='on'", [], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).unwrap();
+    assert_eq!(on, (40.0, 40.0));
 }

@@ -66,13 +66,6 @@ pub fn op_by_id(conn: &Connection, id: &str) -> Option<Value> {
 pub fn op_by_name(conn: &Connection, name: &str) -> Option<Value> {
     conn.query_row("SELECT * FROM ops WHERE name=?1", params![name], |r| Ok(op_json(r))).ok()
 }
-/// 管理列表专用：SQL 只投影列表字段，不读取/解析 content、workspace、inputs、outputs。
-pub fn list_ops_summary(conn: &Connection) -> Vec<Value> {
-    let mut st = conn.prepare(
-        "SELECT op_id,name,type,description,version,timeout_seconds,updated_at_ms \
-         FROM ops ORDER BY created_at_ms DESC, op_id DESC").unwrap();
-    st.query_map([], |r| Ok(op_summary_json(r))).unwrap().filter_map(|x| x.ok()).collect()
-}
 
 fn page_op_rows(
     conn: &Connection,

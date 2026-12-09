@@ -116,9 +116,19 @@ fn remap_node_ids(conn: &rusqlite::Connection, wf: &Value) -> Value {
     out
 }
 
+fn nodes_limit_error(app: &App, count: usize) -> Option<Resp> {
+    let limit = app.settings_snapshot().workflow_max_nodes().max(0) as usize;
+    if count > limit {
+        Some(err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", format!("Workflow 节点数 {} 超过上限 {}", count, limit)))
+    } else {
+        None
+    }
+}
+
 pub async fn workflows_create(State(app): State<std::sync::Arc<App>>, Json(b): Json<Value>) -> Resp {
     if let Some(e) = name_errs(b["name"].as_str()).first() { return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e.clone()); }
     let nodes = b["nodes"].as_array().cloned().unwrap_or_default();
+    if let Some(r) = nodes_limit_error(&app, nodes.len()) { return r; }
     let starts = nodes.iter().filter(|n| n["kind"].as_str() == Some("start")).count();
     let ends = nodes.iter().filter(|n| n["kind"].as_str() == Some("end")).count();
     if starts != 1 || ends != 1 { return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", "必须有且仅有一个 Start 与一个 End 节点"); }
@@ -132,10 +142,11 @@ pub async fn workflows_create(State(app): State<std::sync::Arc<App>>, Json(b): J
         remapped
     };
     let (id, now) = (uuid32(), now_str());
+    let auto_layout = app.settings_snapshot().workflow_auto_layout();
     let created = db(&app, |c| {
         let dup: bool = c.query_row("SELECT 1 FROM workflows WHERE name=?1", params![b["name"].as_str().unwrap_or("")], |_| Ok(())).is_ok();
         if dup { return Err("WORKFLOW_NAME_EXISTS".to_string()); }
-        repo::insert_workflow(c, &b, &id, 1, &now);
+        repo::insert_workflow(c, &b, &id, 1, &now, auto_layout);
         Ok(())
     });
     match created {
@@ -151,6 +162,9 @@ pub async fn workflow_put(State(app): State<std::sync::Arc<App>>, Path(id): Path
     let exists = db(&app, |c| repo::wf_by_id(c, &id)).is_some();
     if !exists { return err(StatusCode::NOT_FOUND, "WORKFLOW_NOT_FOUND", "Workflow 不存在"); }
     if let Some(e) = name_errs(inner["name"].as_str()).first() { return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e.clone()); }
+    let node_count = inner["nodes"].as_array().map(|a| a.len()).unwrap_or(0);
+    if let Some(r) = nodes_limit_error(&app, node_count) { return r; }
+    let auto_layout = app.settings_snapshot().workflow_auto_layout();
     let upd = db(&app, |c| {
         let name = inner["name"].as_str().unwrap_or("");
         let dup: bool = c.query_row("SELECT 1 FROM workflows WHERE name=?1 AND workflow_id<>?2", params![name, id], |_| Ok(())).is_ok();
@@ -163,7 +177,7 @@ pub async fn workflow_put(State(app): State<std::sync::Arc<App>>, Path(id): Path
                 serde_json::to_string(&inner["edges"]).unwrap(), now_str()]).unwrap();
         if bump { c.execute("UPDATE workflows SET version=version+1 WHERE workflow_id=?1", params![id]).unwrap(); }
         for (i, n) in inner["nodes"].as_array().cloned().unwrap_or_default().iter().enumerate() {
-            repo::insert_node(c, &id, n, i, &now_str());
+            repo::insert_node(c, &id, n, i, &now_str(), auto_layout);
         }
         Ok(())
     });
@@ -284,6 +298,7 @@ pub async fn workflow_import(State(app): State<std::sync::Arc<App>>, Json(b): Js
     let wf_y = match io::yaml_to_json(&text("workflow.yaml")) { Ok(v) => v, Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e) };
     let name = wf_y["name"].as_str().unwrap_or("").to_string();
     if name.is_empty() { return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", "包内 workflow.yaml 缺少 name"); }
+    if let Some(r) = nodes_limit_error(&app, wf_y["nodes"].as_array().map(|a| a.len()).unwrap_or(0)) { return r; }
     // ops 目录 → map by name
     let mut op_files: HashMap<String, String> = HashMap::new();
     for (k, v) in &files {
@@ -371,7 +386,8 @@ pub async fn workflow_import(State(app): State<std::sync::Arc<App>>, Json(b): Js
     wf["outputs"] = outputs;
     let (id, now) = (uuid32(), now_str());
     let version = wf["version"].as_i64().unwrap_or(1);
-    db(&app, |c| repo::insert_workflow(c, &wf, &id, version, &now));
+    let auto_layout = app.settings_snapshot().workflow_auto_layout();
+    db(&app, |c| repo::insert_workflow(c, &wf, &id, version, &now, auto_layout));
     match db(&app, |c| repo::wf_by_id(c, &id)) { Some(v) => ok(v), None => err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "导入失败") }
 }
 

@@ -18,7 +18,6 @@ mod settings;
 mod util;
 
 use clap::Parser;
-use std::path::PathBuf;
 
 fn main() {
     let cli = cli::Cli::parse();
@@ -26,10 +25,6 @@ fn main() {
         eprintln!("{}", e.render());
         std::process::exit(e.code);
     }
-}
-
-fn dirs_home() -> PathBuf {
-    fsutil::home_dir()
 }
 
 #[cfg(test)]

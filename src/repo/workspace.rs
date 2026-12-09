@@ -1,8 +1,5 @@
 // job_runs.workspace 派生查询（D6：最近使用的工作区枚举）
-use super::utils::{q_map, stx, txt};
-use crate::util::{now_ms, uuid32};
-use rusqlite::{params, Connection, Row};
-use serde_json::{json, Value};
+use rusqlite::Connection;
 
 
 pub fn workspaces(conn: &Connection, limit: i64, keyword: Option<&str>) -> Vec<String> {

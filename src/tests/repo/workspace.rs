@@ -1,6 +1,5 @@
 //! src/repo/workspace.rs 的单元测试。文档：src/tests/repo/UT-workspace.md
 use super::*;
-use serde_json::json;
 
 fn ws_db() -> Connection {
     let conn = Connection::open_in_memory().unwrap();

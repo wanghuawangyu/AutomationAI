@@ -466,23 +466,6 @@ pub fn run_inputs(inputs: Option<&str>, inputs_file: Option<&str>) -> CliResult<
     parse_inputs(inputs)
 }
 
-pub fn filter_items(items: Vec<Value>, keyword: &Option<String>) -> Vec<Value> {
-    match keyword.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        None => items,
-        Some(k) => {
-            let k = k.to_lowercase();
-            items
-                .into_iter()
-                .filter(|v| {
-                    let name = v["name"].as_str().unwrap_or("").to_lowercase();
-                    let desc = v["description"].as_str().unwrap_or("").to_lowercase();
-                    name.contains(&k) || desc.contains(&k)
-                })
-                .collect()
-        }
-    }
-}
-
 pub fn page_items(items: Vec<Value>, page: u32, page_size: u32) -> Vec<Value> {
     let start = ((page.max(1) - 1) as usize) * page_size as usize;
     items.into_iter().skip(start).take(page_size as usize).collect()

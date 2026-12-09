@@ -1,5 +1,4 @@
 //! src/repo/op.rs 的单元测试。文档：src/tests/repo/UT-op.md
-use super::super::migrate::ensure_column;
 use super::*;
 use crate::repo::DeleteError;
 use rusqlite::Connection;
@@ -26,7 +25,7 @@ fn ut_002_delete_op_blocked_by_workflow_node() {
         &conn,
         &json!({"name": "wf-ref", "workspace": "", "inputs": [], "outputs": [], "edges": [],
                 "nodes": [{"workflowNodeId": "n1", "label": "op-a", "kind": "op", "opId": "oid", "opVersion": 1}]}),
-        "wid", 1, "1",
+        "wid", 1, "1", true,
     );
     match delete_op(&conn, "oid") {
         Err(DeleteError::Referenced(msg)) => assert!(msg.contains("Workflow「wf-ref」"), "msg={msg}"),

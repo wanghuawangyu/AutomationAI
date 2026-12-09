@@ -3,7 +3,6 @@ use crate::fsutil::write_atomic;
 use crate::lock::{FileLock, LockError};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,8 +125,4 @@ pub fn acquire_daemon_lock(run_dir: &Path) -> Result<FileLock, LockError> {
         Some(lock) => Ok(lock),
         None => Err(LockError::Timeout),
     }
-}
-
-pub fn wait_ms(ms: u64) {
-    std::thread::sleep(Duration::from_millis(ms));
 }

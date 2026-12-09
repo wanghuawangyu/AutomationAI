@@ -32,14 +32,31 @@ fn test_app() -> App {
         static_dir: PathBuf::new(),
         live: Mutex::new(HashMap::new()),
         force_inflight: tokio::sync::Mutex::new(HashSet::new()),
+        runner_gate: std::sync::Arc::new(tokio::sync::Semaphore::new(16)),
+        worker_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(64)),
         started_at: 1,
         shutdown: tokio::sync::watch::channel(false).0,
     }
 }
 
+/// UT-ENG-015：调度器上限按 jobId 稳定截断，limit=0 时全部不注册
 #[test]
-fn ut_013_create_run_for_job_writes_job_name_snapshot() {
-    let app = test_app();
+fn ut_015_scheduler_cap_is_stable_and_counts_skipped() {
+    let mut desired = HashMap::new();
+    for id in ["c", "a", "b"] {
+        desired.insert(id.to_string(), ("* * * * * *".to_string(), "* * * * * *".to_string()));
+    }
+    let (kept, over) = cap_desired(desired.clone(), 2);
+    assert_eq!(over, 1);
+    assert_eq!(kept.keys().cloned().collect::<Vec<_>>().len(), 2);
+    assert!(kept.contains_key("a") && kept.contains_key("b"));
+    let (none, over0) = cap_desired(desired, 0);
+    assert!(none.is_empty());
+    assert_eq!(over0, 3);
+}
+
+#[test]
+fn ut_013_create_run_for_job_writes_job_name_snapshot() {    let app = test_app();
     let job = json!({"jobId":"j1","name":"Job 快照","version":3,
         "target":{"kind":"op","opId":"op1","clientId":null},"inputs":{},"workspace":"ws"});
     let run_id = create_run_for_job(&app, &job, "manual").unwrap();

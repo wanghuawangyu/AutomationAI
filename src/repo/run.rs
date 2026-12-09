@@ -395,13 +395,6 @@ pub fn step_record_for_output(
         _ => conn.query_row(sql, params![run_id, step_id], map).ok(),
     }
 }
-pub fn list_runs(conn: &Connection) -> Vec<Value> {
-    let ids: Vec<String> = {
-        let mut st = conn.prepare("SELECT run_id FROM job_runs ORDER BY COALESCE(started_at_ms, created_at_ms) DESC").unwrap();
-        st.query_map([], |r| r.get(0)).unwrap().filter_map(|x| x.ok()).collect()
-    };
-    ids.iter().filter_map(|id| run_by_id(conn, id)).collect()
-}
 
 /// M3：RunResult —— 不落库，详情按 steps 聚合（末条）
 pub fn run_result(run: &Value) -> Value {
@@ -608,10 +601,6 @@ pub fn active_runs(conn: &Connection) -> Vec<String> {
         Err(_) => return Vec::new(),
     };
     rows.filter_map(|x| x.ok()).collect()
-}
-
-pub fn touch_run(conn: &Connection, run_id: &str) {
-    conn.execute("UPDATE job_runs SET updated_at_ms=?2 WHERE run_id=?1", params![run_id, now_ms().to_string()]).unwrap();
 }
 
 /// run 状态翻转 waiting→running。必须与首个 step 落库同批次调用（running ⇒ step 已存在），

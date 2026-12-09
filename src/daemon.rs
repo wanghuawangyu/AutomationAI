@@ -7,6 +7,7 @@ use crate::util;
 use crate::cli::GlobalArgs;
 use r2d2_sqlite::SqliteConnectionManager;
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -95,6 +96,8 @@ async fn run_inner(
     log::info!("scripts_dir={}", scripts_dir.display());
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let runner_gate = std::sync::Arc::new(tokio::sync::Semaphore::new(st.runner_batch_size()));
+    let worker_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(st.worker_max_concurrency()));
     let app = Arc::new(App {
         db: pool,
         settings: Mutex::new(st),
@@ -102,6 +105,8 @@ async fn run_inner(
         static_dir,
         live: Mutex::new(HashMap::new()),
         force_inflight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+        runner_gate,
+        worker_sem,
         started_at: util::now_ms(),
         shutdown: shutdown_tx.clone(),
     });
@@ -110,6 +115,7 @@ async fn run_inner(
         .await
         .map_err(|e| CliError::start_failed(e.to_string()))?;
     crate::executor::cleanup_stale_result_dirs(&run_dir);
+    crate::engine::cleanup_retention(&app);
     crate::engine::spawn_scheduler(app.clone(), shutdown_rx.clone());
 
     let static_dir_used = app.static_dir.clone();
@@ -234,24 +240,141 @@ fn build_db_pool(path: &Path) -> Result<DbPool, Box<dyn std::error::Error>> {
     Ok(r2d2::Pool::builder().max_size(8).build(manager)?)
 }
 
-fn init_logging(run_dir: &Path, console: bool) {
-    let log_path = run_dir.join("logs").join("ai-automation.log");
-    let file = fern::log_file(log_path).ok();
-    let mut dispatch = fern::Dispatch::new()
-        .format(|out, message, record| {
-            out.finish(format_args!(
-                "{} [{}] {}",
-                chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
-                record.level(),
-                message
-            ))
-        })
-        .level(log::LevelFilter::Info);
-    if console {
-        dispatch = dispatch.chain(std::io::stderr());
-    }
-    if let Some(file) = file {
-        dispatch = dispatch.chain(file);
-    }
-    let _ = dispatch.apply();
+const LOG_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
+
+struct AppLogger {
+    file: Mutex<std::fs::File>,
+    path: PathBuf,
+    max_files: usize,
+    level: log::LevelFilter,
+    console: bool,
 }
+
+impl log::Log for AppLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= self.level
+    }
+
+    fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let line = format!(
+            "{} [{}] {}\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            record.level(),
+            record.args()
+        );
+        if self.console {
+            eprint!("{}", line);
+        }
+        let mut file = match self.file.lock() {
+            Ok(f) => f,
+            Err(_) => return,
+        };
+        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if size + line.len() as u64 > LOG_ROTATE_BYTES {
+            drop(file);
+            rotate_log(&self.path, self.max_files);
+            if let Ok(f) = open_log_file(&self.path) {
+                file = match self.file.lock() {
+                    Ok(v) => v,
+                    Err(_) => return,
+                };
+                *file = f;
+            } else {
+                return;
+            }
+        }
+        let _ = file.write_all(line.as_bytes());
+    }
+
+    fn flush(&self) {
+        if let Ok(mut f) = self.file.lock() {
+            let _ = f.flush();
+        }
+    }
+}
+
+fn open_log_file(path: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// 将当前日志压缩为 `{name}-{YYYYMMDDHHMMSSmmm}.zip`，并按 `max_files` 删除最旧的 zip。
+fn rotate_log(path: &Path, max_files: usize) {
+    if std::fs::metadata(path).map(|m| m.len() == 0).unwrap_or(true) {
+        return;
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("ai-automation");
+    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S%3f");
+    let zip_path = path.with_file_name(format!("{}-{}.zip", stem, stamp));
+    let ok = (|| -> std::io::Result<()> {
+        let data = std::fs::read(path)?;
+        let file = std::fs::File::create(&zip_path)?;
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let entry = path.file_name().and_then(|s| s.to_str()).unwrap_or("ai-automation.log");
+        zw.start_file(entry, opts).map_err(std::io::Error::other)?;
+        zw.write_all(&data)?;
+        zw.finish().map_err(std::io::Error::other)?;
+        Ok(())
+    })().is_ok();
+    if ok {
+        let _ = std::fs::remove_file(path);
+        prune_log_zips(path, stem, max_files);
+    }
+}
+
+fn prune_log_zips(path: &Path, stem: &str, max_files: usize) {
+    let dir = match path.parent() {
+        Some(d) => d,
+        None => return,
+    };
+    let prefix = format!("{}-", stem);
+    let mut zips: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .map(|n| n.starts_with(&prefix) && n.ends_with(".zip"))
+                .unwrap_or(false)
+        })
+        .collect();
+    zips.sort();
+    while zips.len() > max_files {
+        let oldest = zips.remove(0);
+        let _ = std::fs::remove_file(oldest);
+    }
+}
+
+fn init_logging(run_dir: &Path, console: bool) {
+    let settings = settings::Settings::load(run_dir, 0);
+    let level = settings.log_level();
+    let max_files = settings.log_max_files();
+    let log_path = run_dir.join("logs").join("ai-automation.log");
+    rotate_log(&log_path, max_files);
+    let file = match open_log_file(&log_path) {
+        Ok(f) => f,
+        Err(_) => return,
+    };
+    let logger = AppLogger {
+        file: Mutex::new(file),
+        path: log_path,
+        max_files,
+        level,
+        console,
+    };
+    if log::set_boxed_logger(Box::new(logger)).is_ok() {
+        log::set_max_level(level);
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/daemon.rs"]
+mod tests;

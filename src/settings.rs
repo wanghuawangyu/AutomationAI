@@ -222,6 +222,24 @@ impl Settings {
     pub fn op_import_max(&self) -> i64 { self.get_num("op.op_import_max_bytes").unwrap_or(1048576) }
     pub fn client_import_max(&self) -> i64 { self.get_num("client.client_import_max_bytes").unwrap_or(1048576) }
     pub fn scheduler_max_jobs(&self) -> i64 { self.get_num("scheduler.scheduler_max_jobs").unwrap_or(100) }
+    pub fn workflow_max_nodes(&self) -> i64 { self.get_num("workflow.workflow_max_nodes").unwrap_or(200) }
+    pub fn workflow_auto_layout(&self) -> bool { self.get_bool("workflow.workflow_auto_layout") }
+    pub fn history_max_per_job(&self) -> i64 { self.get_num("history.history_max_per_job").unwrap_or(10) }
+    pub fn history_max_total(&self) -> i64 { self.get_num("history.history_max_total").unwrap_or(1000) }
+    pub fn history_max_age_days(&self) -> i64 { self.get_num("history.history_max_age_days").unwrap_or(180) }
+    pub fn engine_event_retention_days(&self) -> i64 { self.get_num("engine.engine_event_retention_days").unwrap_or(1) }
+    pub fn runner_poll_interval_ms(&self) -> u64 { self.get_num("runner.runner_poll_interval_ms").unwrap_or(1000).max(50) as u64 }
+    pub fn runner_batch_size(&self) -> usize { self.get_num("runner.runner_batch_size").unwrap_or(10).max(1) as usize }
+    pub fn log_level(&self) -> log::LevelFilter {
+        match self.get_str("log.log_level").unwrap_or_else(|| "info".into()).as_str() {
+            "debug" => log::LevelFilter::Debug,
+            "warn" => log::LevelFilter::Warn,
+            "error" => log::LevelFilter::Error,
+            _ => log::LevelFilter::Info,
+        }
+    }
+    pub fn log_max_files(&self) -> usize { self.get_num("log.log_max_files").unwrap_or(10).max(1) as usize }
+    pub fn worker_max_concurrency(&self) -> usize { self.get_num("worker.worker_max_concurrency").unwrap_or(15).max(1) as usize }
 }
 
 /// JSON 输出（GET /api/settings：全部为 string 值；另附 __meta 只读/上限/枚举元数据供前端复用，不含配置值）
