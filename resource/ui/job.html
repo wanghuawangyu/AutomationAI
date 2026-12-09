@@ -54,6 +54,8 @@
   .search{width:100%;padding:9px 12px;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:13px;outline:none;background:#fbfbfd}
   .search:focus{border-color:#b9cbfb;background:#fff;box-shadow:0 0 0 3px rgba(59,110,246,.09)}
   .filters{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  #jobChips{flex-wrap:nowrap;align-items:center}
+  .job-advanced-filters{display:flex;gap:8px;align-items:center;flex-wrap:nowrap}
   .chip{font-family:inherit;font-size:12px;padding:5px 11px;border-radius:999px;border:1px solid var(--border);background:#fff;color:var(--text-2);cursor:pointer}
   .chip:hover{border-color:#c9d3e5;color:var(--text)}
   .chip.active{background:var(--accent-soft);border-color:#c6d6fd;color:var(--accent);font-weight:500}
@@ -207,36 +209,36 @@
             <button class="chip active" data-filter="all" onclick="selectJobChip(this)">全部</button>
             <button class="chip" data-filter="needs_update" onclick="selectJobChip(this)">需要更新</button>
             <button class="chip" data-filter="synced" onclick="selectJobChip(this)">已同步</button>
-          </div>
-        </div>
-        <div class="filters" id="jobAdvancedFilters">
-          <div class="combo" id="jobTriggerCombo">
-            <button type="button" class="combo-trigger" id="jobTriggerButton"
-                    aria-haspopup="listbox" aria-expanded="false" onclick="toggleJobTriggerPanel(event)">全部方式 ▾</button>
-            <div class="combo-panel" id="jobTriggerPanel" role="listbox" hidden>
-              <input class="combo-search" id="jobCronSearch" placeholder="搜索 cron 表达式" autocomplete="off" oninput="onJobCronInput()" />
-              <div class="combo-option" data-trigger="" role="option" aria-selected="true" onclick="selectJobTrigger('')">全部方式</div>
-              <div class="combo-option" data-trigger="schedule" role="option" aria-selected="false" onclick="selectJobTrigger('schedule')">cron</div>
-              <div class="combo-option" data-trigger="manual" role="option" aria-selected="false" onclick="selectJobTrigger('manual')">手动</div>
+            <div class="job-advanced-filters" id="jobAdvancedFilters">
+              <div class="combo" id="jobTriggerCombo">
+                <button type="button" class="combo-trigger" id="jobTriggerButton"
+                        aria-haspopup="listbox" aria-expanded="false" onclick="toggleJobTriggerPanel(event)">全部方式 ▾</button>
+                <div class="combo-panel" id="jobTriggerPanel" role="listbox" hidden>
+                  <input class="combo-search" id="jobCronSearch" placeholder="搜索 cron 表达式" autocomplete="off" oninput="onJobCronInput()" />
+                  <div class="combo-option" data-trigger="" role="option" aria-selected="true" onclick="selectJobTrigger('')">全部方式</div>
+                  <div class="combo-option" data-trigger="schedule" role="option" aria-selected="false" onclick="selectJobTrigger('schedule')">cron</div>
+                  <div class="combo-option" data-trigger="manual" role="option" aria-selected="false" onclick="selectJobTrigger('manual')">手动</div>
+                </div>
+              </div>
+              <select id="jobEnabledState" onchange="onJobEnabledStateChange(this.value)" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--text-2)">
+                <option value="">全部状态</option>
+                <option value="yes">是</option>
+                <option value="no">否</option>
+                <option value="na">-</option>
+              </select>
+              <select id="jobLastStatus" onchange="onJobLastStatusChange(this.value)" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--text-2)">
+                <option value="">全部状态</option>
+                <option value="success">成功</option>
+                <option value="abnormal">异常</option>
+                <option value="failed">失败</option>
+                <option value="timeout">超时</option>
+                <option value="waiting">等待中</option>
+                <option value="running">运行中</option>
+                <option value="terminating">终止中</option>
+                <option value="cancelled">已取消</option>
+              </select>
             </div>
           </div>
-          <select id="jobEnabledState" onchange="onJobEnabledStateChange(this.value)" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--text-2)">
-            <option value="">全部状态</option>
-            <option value="yes">是</option>
-            <option value="no">否</option>
-            <option value="na">-</option>
-          </select>
-          <select id="jobLastStatus" onchange="onJobLastStatusChange(this.value)" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--text-2)">
-            <option value="">全部状态</option>
-            <option value="success">成功</option>
-            <option value="abnormal">异常</option>
-            <option value="failed">失败</option>
-            <option value="timeout">超时</option>
-            <option value="waiting">等待中</option>
-            <option value="running">运行中</option>
-            <option value="terminating">终止中</option>
-            <option value="cancelled">已取消</option>
-          </select>
         </div>
 
         <div id="jobList"></div>

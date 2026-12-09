@@ -167,10 +167,21 @@ def test_tc_j2_job_list(page, server, ctx):
 
     page.goto(server.url('job.html'))
     wait_for(lambda: '共 11' in page.locator('#totalCount').first.inner_text(), desc='11 jobs')
+    assert page.evaluate("document.getElementById('jobChips').contains(document.getElementById('jobAdvancedFilters'))")
+    layout = page.evaluate("""() => {
+        const chip = document.querySelector('#jobChips .chip').getBoundingClientRect();
+        const combo = document.getElementById('jobTriggerCombo').getBoundingClientRect();
+        const row = document.getElementById('jobChips').getBoundingClientRect();
+        const advanced = document.getElementById('jobAdvancedFilters').getBoundingClientRect();
+        return { chipTop: chip.top, comboTop: combo.top, rowRight: row.right, advancedRight: advanced.right };
+    }""")
+    assert abs(layout['chipTop'] - layout['comboTop']) < 4, layout
+    assert layout['advancedRight'] <= layout['rowRight'] + 1, layout
 
     # 分页边界（默认 10：第 1 页 10 条 / 第 2 页 1 条）
     assert page.locator('#pageInfo').first.inner_text().strip() == '1 / 2'
     page.locator('#nextPage').first.click()
+    wait_for(lambda: len(rows_text(page)) == 1, desc='page 2 rows')
     assert len(rows_text(page)) == 1
     page.locator('#prevPage').first.click()
 
