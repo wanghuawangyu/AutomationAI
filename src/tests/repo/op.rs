@@ -69,7 +69,7 @@ fn ut_005_list_ops_page_omits_heavy_fields() {
             "inputs": [{"name": "x"}], "outputs": [{"name": "y"}]}), id, 1, "1000");
     }
     let filter = OpFilter { keyword: Some("a".into()), op_type: Some("bash".into()) };
-    let (items, total) = list_ops_page(&conn, &filter, 1, 0).unwrap();
+    let (items, total) = list_ops_page(&conn, &filter, &ListSort::default_for("createdAt"), 1, 0).unwrap();
     assert_eq!(total, 2, "keyword/type 必须先过滤再分页");
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["name"], json!("gamma"));

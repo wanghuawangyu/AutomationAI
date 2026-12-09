@@ -1,8 +1,19 @@
 // clients 表：Client 定义（如何调用 CLI）的 CRUD 与行结构
 use super::utils::{q_map, stx, txt};
-use super::SqlFilter;
+use super::{order_by_mapped_sql, parse_sort, ListSort, SqlFilter};
 use rusqlite::{params, params_from_iter, Connection, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+
+const CLIENT_SORT_MAPPING: &[(&str, &str)] = &[
+    ("createdAt", "created_at_ms"),
+    ("name", "name"),
+    ("updatedAt", "updated_at_ms"),
+];
+
+pub fn parse_client_sort(q: &HashMap<String, String>) -> Result<ListSort, String> {
+    parse_sort(q, &["createdAt", "name", "updatedAt"], "createdAt")
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct ClientFilter {
@@ -29,12 +40,15 @@ impl ClientFilter {
 fn page_client_rows(
     conn: &Connection,
     filter: &SqlFilter,
+    sort: &ListSort,
     page_size: i64,
     offset: i64,
 ) -> rusqlite::Result<Vec<Value>> {
+    let order = order_by_mapped_sql(sort, CLIENT_SORT_MAPPING, "client_id");
     let sql = format!(
-        "SELECT * FROM clients WHERE {} ORDER BY created_at_ms DESC, client_id DESC LIMIT ? OFFSET ?",
-        filter.where_sql()
+        "SELECT * FROM clients WHERE {} ORDER BY {} LIMIT ? OFFSET ?",
+        filter.where_sql(),
+        order
     );
     let mut st = conn.prepare(&sql)?;
     let mut params: Vec<rusqlite::types::Value> = filter.params.clone();
@@ -48,6 +62,7 @@ fn page_client_rows(
 pub fn list_clients_page(
     conn: &Connection,
     filter: &ClientFilter,
+    sort: &ListSort,
     page_size: i64,
     offset: i64,
 ) -> Result<(Vec<Value>, i64), String> {
@@ -58,7 +73,8 @@ pub fn list_clients_page(
     let total: i64 = tx
         .query_row(&count_sql, params_from_iter(f.params.iter()), |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    let items = page_client_rows(&tx, &f, page_size, offset).map_err(|e| e.to_string())?;
+    let items =
+        page_client_rows(&tx, &f, sort, page_size, offset).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok((items, total))
 }

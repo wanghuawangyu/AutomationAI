@@ -8,6 +8,7 @@
 <script src="api.js"></script>
 <script src="list-page.js"></script>
 <link rel="stylesheet" href="sidebar.css" />
+<link rel="stylesheet" href="list-page.css" />
 <script>
  /* M3：「全部导出」依赖 CDN 的 SheetJS。轻量检测：CDN 不可达时在按钮旁给出可见提示（不引入新依赖、不阻断页面）。
     真正的拦截在 exportAll()/doExport() 中（明确 alert + 复位弹窗，不得静默无响应或抛未捕获异常）。 */
@@ -810,7 +811,9 @@
   var runsList = null;
   var lastListStructure = null;
   function runListStructureKey(items) {
-    return (items || []).map(function (r) { return r.runId; }).join('|');
+    var sort = runsList ? runsList.getState() : { sortBy: null, sortOrder: 'desc' };
+    return (sort.sortBy || '') + '|' + (sort.sortOrder || 'desc') + '|' +
+      (items || []).map(function (r) { return r.runId; }).join('|');
   }
   /* 当前筛选 → 查询参数（控制器追加 page/pageSize） */
   function runFilterParams() {
@@ -998,13 +1001,13 @@
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
       '<thead>' +
         '<tr style="border-bottom:2px solid var(--border)">' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%">名称</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:15%">Target</th>' +
+          ListPage.sortHeader(runsList, 'name', '名称', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%') +
+          ListPage.sortHeader(runsList, 'targetName', 'Target', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:15%') +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">失败节点</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">工作区</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%">触发方式</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%">结果</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:14%">创建时间</th>' +
+          ListPage.sortHeader(runsList, 'durationMs', '结果 / 耗时', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%') +
+          ListPage.sortHeader(runsList, 'createdAt', '创建时间', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:14%') +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:13%">操作</th>' +
         '</tr>' +
       '</thead>' +
@@ -1042,6 +1045,9 @@
     emptyPagePolicy: 'last',
     buildParams: runFilterParams,
     render: renderRuns
+  });
+  ListPage.bindSort(document.getElementById('view-list'), runsList, function () {
+    lastListStructure = null;
   });
 
   /* R6-S1：运行历史名称改为原生 <a href>，直接由浏览器导航；不再走 data-action 事件委托 */

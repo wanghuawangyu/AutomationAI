@@ -1,6 +1,33 @@
 //! src/api/workflow.rs 的单元测试。文档：src/tests/api/UT-workflow.md
 use super::*;
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use r2d2_sqlite::SqliteConnectionManager;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+const SCHEMA: &str = include_str!("../../../resource/schema.sql");
+
+fn test_app() -> Arc<App> {
+    let dir = std::env::temp_dir().join(format!("ai-api-workflow-sort-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    let db_path = dir.join("data").join("data.db");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    drop(conn);
+    let manager = SqliteConnectionManager::file(&db_path);
+    let pool = r2d2::Pool::builder().max_size(2).build(manager).unwrap();
+    Arc::new(App {
+        db: pool,
+        settings: Mutex::new(crate::settings::Settings::load(&dir, 1)),
+        run_dir: dir.clone(),
+        static_dir: dir.clone(),
+        live: Mutex::new(HashMap::new()),
+        force_inflight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+        started_at: 0,
+        shutdown: tokio::sync::watch::channel(false).0,
+    })
+}
 
 fn adj(pairs: &[(&str, &str)]) -> HashMap<String, Vec<String>> {
     let mut m: HashMap<String, Vec<String>> = HashMap::new();
@@ -28,4 +55,25 @@ fn ut_002_reachable_reverse_graph_excludes_unrelated() {
     let r = reachable("end", &g);
     assert!(r.contains("end") && r.contains("b") && r.contains("a"));
     assert!(!r.contains("x") && !r.contains("y"), "孤立子图不可达");
+}
+
+#[tokio::test]
+async fn ut_003_workflow_list_sort_rejects_unknown_field_with_400() {
+    let app = test_app();
+    let q = HashMap::from([("sortBy".to_string(), "name_desc".to_string())]);
+    let (status, body) = workflows_list(State(app), Query(q)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body.0["error"]["code"], "VALIDATION_ERROR");
+}
+
+#[tokio::test]
+async fn ut_004_workflow_list_accepts_name_sort() {
+    let app = test_app();
+    let q = HashMap::from([
+        ("sortBy".to_string(), "name".to_string()),
+        ("sortOrder".to_string(), "asc".to_string()),
+    ]);
+    let (status, body) = workflows_list(State(app), Query(q)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.0["total"], 0);
 }

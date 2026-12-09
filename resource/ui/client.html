@@ -7,6 +7,7 @@
 <script src="api.js"></script>
 <script src="list-page.js"></script>
 <link rel="stylesheet" href="sidebar.css" />
+<link rel="stylesheet" href="list-page.css" />
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
   :root{
@@ -498,12 +499,12 @@
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
       '<thead>' +
         '<tr style="border-bottom:2px solid var(--border)">' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%">Client名称</th>' +
+          ListPage.sortHeader(clientList, 'name', 'Client名称', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%') +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:9%">Client类型</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%">二进制路径</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:13%">输入方式</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:9%">输出解析方式</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:15%">最后更新时间</th>' +
+          ListPage.sortHeader(clientList, 'updatedAt', '最后更新时间', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:15%') +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:22%">操作</th>' +
         '</tr>' +
       '</thead>' +
@@ -610,6 +611,7 @@
     },
     render: renderClientList
   });
+  ListPage.bindSort(document.getElementById('clientList'), clientList);
   clientList.reload({ resetPage: true });
 
   /* R6-S1：列表行一律用 data-* 传参 + 事件委托（name 允许任意 UTF-8 字符，不得拼进 onclick） */

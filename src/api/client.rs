@@ -20,7 +20,11 @@ pub async fn clients_list(
     };
     let offset = pq.offset().unwrap_or(0);
     let filter = repo::ClientFilter::from_query(&q);
-    match db(&app, |c| repo::list_clients_page(c, &filter, pq.page_size, offset)) {
+    let sort = match repo::parse_client_sort(&q) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
+    match db(&app, |c| repo::list_clients_page(c, &filter, &sort, pq.page_size, offset)) {
         Ok((items, total)) => ok(page_json(items, total, pq)),
         Err(e) => {
             log::error!("clients_list 失败: {}", e);

@@ -7,6 +7,7 @@
 <script src="api.js"></script>
 <script src="list-page.js"></script>
 <link rel="stylesheet" href="sidebar.css" />
+<link rel="stylesheet" href="list-page.css" />
 <script src="history-tabs.js"></script>
 <link rel="stylesheet" href="workflow-canvas.css" />
 <script src="workflow-canvas.js"></script>
@@ -776,11 +777,11 @@
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
       '<thead>' +
         '<tr style="border-bottom:2px solid var(--border)">' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:22%">名称</th>' +
+          ListPage.sortHeader(workflowList, 'name', '名称', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:22%') +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%">入参数</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%">出参数</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%">节点数</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%">最后更新时间</th>' +
+          ListPage.sortHeader(workflowList, 'updatedAt', '最后更新时间', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%') +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:29%">操作</th>' +
         '</tr>' +
       '</thead>' +
@@ -838,6 +839,7 @@
     },
     render: renderWorkflowList
   });
+  ListPage.bindSort(document.getElementById('workflowList'), workflowList);
   workflowList.reload({ resetPage: true });
 
   /* R6-S1：列表行一律用 data-* 传参 + 事件委托（name 允许任意 UTF-8 字符，不得拼进 onclick） */

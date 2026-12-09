@@ -89,7 +89,14 @@ fn ut_004_list_workflows_page_omits_definition() {
                 ]}),
         "wid", 1, "1000",
     );
-    let (items, total) = list_workflows_page(&conn, &WorkflowFilter::default(), 10, 0).unwrap();
+    let (items, total) = list_workflows_page(
+        &conn,
+        &WorkflowFilter::default(),
+        &ListSort::default_for("createdAt"),
+        10,
+        0,
+    )
+    .unwrap();
     assert_eq!(total, 1);
     assert_eq!(items[0]["nodeCount"], json!(2));
     assert_eq!(items[0]["needsUpdate"], json!(true), "OP 不存在时应标记需更新");

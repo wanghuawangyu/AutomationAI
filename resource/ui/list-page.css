@@ -1,0 +1,84 @@
+/* 管理列表通用排序表头与 Job 触发方式下拉 */
+.th-sortable {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.th-sortable:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+.th-sortable:focus-visible {
+  outline: 2px solid #2f6fed;
+  outline-offset: -2px;
+}
+.sort-indicator {
+  display: inline-block;
+  width: 1em;
+  margin-left: 4px;
+  color: #8a8f99;
+  text-align: center;
+}
+.th-sortable[aria-sort="ascending"] .sort-indicator,
+.th-sortable[aria-sort="descending"] .sort-indicator {
+  color: #2f6fed;
+}
+
+.combo {
+  position: relative;
+  display: inline-block;
+}
+.combo-trigger {
+  min-width: 120px;
+  padding: 6px 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 6px;
+  background: #fff;
+  color: #344054;
+  cursor: pointer;
+  text-align: left;
+}
+.combo-trigger:focus-visible {
+  outline: 2px solid #2f6fed;
+  outline-offset: 1px;
+}
+.combo-panel {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 240px;
+  padding: 8px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.12);
+}
+.combo-panel[hidden] {
+  display: none;
+}
+.combo-search {
+  box-sizing: border-box;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border: 1px solid #d0d5dd;
+  border-radius: 6px;
+}
+.combo-search:disabled {
+  background: #f2f4f7;
+  color: #98a2b3;
+}
+.combo-option {
+  padding: 7px 8px;
+  border-radius: 5px;
+  color: #344054;
+  cursor: pointer;
+}
+.combo-option:hover {
+  background: #f2f4f7;
+}
+.combo-option[aria-selected="true"] {
+  background: #e8f0ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}

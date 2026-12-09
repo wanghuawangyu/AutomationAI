@@ -24,6 +24,8 @@ var ListPage = (function () {
       requestSeq: 0,
       loading: false,
       lastError: null,
+      sortBy: null,
+      sortOrder: 'desc',
       emptyPagePolicy: conf.emptyPagePolicy === 'last' ? 'last' : 'previous'
     };
 
@@ -34,7 +36,9 @@ var ListPage = (function () {
         total: state.total,
         items: state.items.slice(),
         loading: state.loading,
-        lastError: state.lastError
+        lastError: state.lastError,
+        sortBy: state.sortBy,
+        sortOrder: state.sortOrder
       };
     }
 
@@ -42,6 +46,10 @@ var ListPage = (function () {
       var params = new URLSearchParams();
       params.set('page', String(state.page));
       params.set('pageSize', String(state.pageSize));
+      if (state.sortBy) {
+        params.set('sortBy', state.sortBy);
+        params.set('sortOrder', state.sortOrder);
+      }
       var extra = conf.buildParams ? (conf.buildParams() || {}) : {};
       Object.keys(extra).forEach(function (k) {
         var v = extra[k];
@@ -108,6 +116,19 @@ var ListPage = (function () {
         state.page = 1;
         return fetchPage(false);
       },
+      setSort: function (field) {
+        if (!state.sortBy || state.sortBy !== field) {
+          state.sortBy = field;
+          state.sortOrder = 'desc';
+        } else if (state.sortOrder === 'desc') {
+          state.sortOrder = 'asc';
+        } else {
+          state.sortBy = null;
+          state.sortOrder = 'desc';
+        }
+        state.page = 1;
+        return fetchPage(false);
+      },
       handleEmptyPage: function (total) {
         return fetchPage(false);
       },
@@ -115,5 +136,39 @@ var ListPage = (function () {
     };
   }
 
-  return { create: create };
+  function sortHeader(list, field, label, style) {
+    var sort = list.getState();
+    var active = sort.sortBy === field;
+    var order = active ? sort.sortOrder : '';
+    var aria = active ? (order === 'asc' ? 'ascending' : 'descending') : 'none';
+    var icon = active ? (order === 'asc' ? '↑' : '↓') : '↕';
+    var styleAttr = style ? ' style="' + style + '"' : '';
+    return '<th class="th-sortable" data-sort-field="' + field + '" role="button" tabindex="0"' +
+      ' aria-sort="' + aria + '"' + styleAttr + '>' + label +
+      '<span class="sort-indicator" aria-hidden="true">' + icon + '</span></th>';
+  }
+
+  function bindSort(root, list, beforeSort) {
+    if (!root || root.getAttribute('data-sort-bound') === '1') return;
+    root.setAttribute('data-sort-bound', '1');
+    function activate(el) {
+      if (!el) return;
+      var field = el.getAttribute('data-sort-field');
+      if (!field) return;
+      if (beforeSort) beforeSort();
+      list.setSort(field);
+    }
+    root.addEventListener('click', function (e) {
+      activate(e.target.closest('[data-sort-field]'));
+    });
+    root.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+      var el = e.target.closest('[data-sort-field]');
+      if (!el) return;
+      e.preventDefault();
+      activate(el);
+    });
+  }
+
+  return { create: create, sortHeader: sortHeader, bindSort: bindSort };
 })();

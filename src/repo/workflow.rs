@@ -2,10 +2,21 @@
 use super::job::jobs_referencing;
 use super::op::op_by_id;
 use super::utils::{q_map, stx, txt};
-use super::{parse_bool_param, DeleteError, SqlFilter};
+use super::{order_by_mapped_sql, parse_bool_param, parse_sort, DeleteError, ListSort, SqlFilter};
 use crate::util::uuid32;
 use rusqlite::{params, params_from_iter, Connection, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+
+const WORKFLOW_SORT_MAPPING: &[(&str, &str)] = &[
+    ("createdAt", "created_at_ms"),
+    ("name", "name"),
+    ("updatedAt", "updated_at_ms"),
+];
+
+pub fn parse_workflow_sort(q: &HashMap<String, String>) -> Result<ListSort, String> {
+    parse_sort(q, &["createdAt", "name", "updatedAt"], "createdAt")
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct WorkflowFilter {
@@ -121,13 +132,16 @@ pub fn list_workflows_summary(conn: &Connection) -> Vec<Value> {
 fn page_workflow_rows(
     conn: &Connection,
     filter: &SqlFilter,
+    sort: &ListSort,
     page_size: i64,
     offset: i64,
 ) -> rusqlite::Result<Vec<Value>> {
+    let order = order_by_mapped_sql(sort, WORKFLOW_SORT_MAPPING, "workflow_id");
     let sql = format!(
-        "{} SELECT * FROM wf_rows WHERE {} ORDER BY created_at_ms DESC, workflow_id DESC LIMIT ? OFFSET ?",
+        "{} SELECT * FROM wf_rows WHERE {} ORDER BY {} LIMIT ? OFFSET ?",
         WF_CTE,
-        filter.where_sql()
+        filter.where_sql(),
+        order
     );
     let mut st = conn.prepare(&sql)?;
     let mut params: Vec<rusqlite::types::Value> = filter.params.clone();
@@ -140,6 +154,7 @@ fn page_workflow_rows(
 pub fn list_workflows_page(
     conn: &Connection,
     filter: &WorkflowFilter,
+    sort: &ListSort,
     page_size: i64,
     offset: i64,
 ) -> Result<(Vec<Value>, i64), String> {
@@ -150,7 +165,8 @@ pub fn list_workflows_page(
     let total: i64 = tx
         .query_row(&count_sql, params_from_iter(f.params.iter()), |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    let items = page_workflow_rows(&tx, &f, page_size, offset).map_err(|e| e.to_string())?;
+    let items =
+        page_workflow_rows(&tx, &f, sort, page_size, offset).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok((items, total))
 }

@@ -1,9 +1,20 @@
 // ops 表：OP 定义（最小执行单元）的 CRUD 与行结构
 use super::job::jobs_referencing;
 use super::utils::{q_map, stx, txt};
-use super::{DeleteError, SqlFilter};
+use super::{order_by_mapped_sql, parse_sort, DeleteError, ListSort, SqlFilter};
 use rusqlite::{params, params_from_iter, Connection, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+
+const OP_SORT_MAPPING: &[(&str, &str)] = &[
+    ("createdAt", "created_at_ms"),
+    ("name", "name"),
+    ("updatedAt", "updated_at_ms"),
+];
+
+pub fn parse_op_sort(q: &HashMap<String, String>) -> Result<ListSort, String> {
+    parse_sort(q, &["createdAt", "name", "updatedAt"], "createdAt")
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct OpFilter {
@@ -66,13 +77,16 @@ pub fn list_ops_summary(conn: &Connection) -> Vec<Value> {
 fn page_op_rows(
     conn: &Connection,
     filter: &SqlFilter,
+    sort: &ListSort,
     page_size: i64,
     offset: i64,
 ) -> rusqlite::Result<Vec<Value>> {
+    let order = order_by_mapped_sql(sort, OP_SORT_MAPPING, "op_id");
     let sql = format!(
         "SELECT op_id,name,type,description,version,timeout_seconds,updated_at_ms \
-         FROM ops WHERE {} ORDER BY created_at_ms DESC, op_id DESC LIMIT ? OFFSET ?",
-        filter.where_sql()
+         FROM ops WHERE {} ORDER BY {} LIMIT ? OFFSET ?",
+        filter.where_sql(),
+        order
     );
     let mut st = conn.prepare(&sql)?;
     let mut params: Vec<rusqlite::types::Value> = filter.params.clone();
@@ -85,6 +99,7 @@ fn page_op_rows(
 pub fn list_ops_page(
     conn: &Connection,
     filter: &OpFilter,
+    sort: &ListSort,
     page_size: i64,
     offset: i64,
 ) -> Result<(Vec<Value>, i64), String> {
@@ -95,7 +110,7 @@ pub fn list_ops_page(
     let total: i64 = tx
         .query_row(&count_sql, params_from_iter(f.params.iter()), |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    let items = page_op_rows(&tx, &f, page_size, offset).map_err(|e| e.to_string())?;
+    let items = page_op_rows(&tx, &f, sort, page_size, offset).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok((items, total))
 }

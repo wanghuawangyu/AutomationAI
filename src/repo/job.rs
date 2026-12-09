@@ -1,10 +1,40 @@
 // jobs 表：Job 定义（执行载体）的 CRUD 与行结构
 use super::utils::{q_map, stx, txt};
 use super::workflow::wf_needs_update_light;
-use super::{parse_bool_param, SqlFilter};
+use super::{order_by_mapped_sql, parse_bool_param, parse_sort, ListSort, SqlFilter};
 use rusqlite::{params, params_from_iter, Connection, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+
+const JOB_SORT_MAPPING: &[(&str, &str)] = &[
+    ("createdAt", "created_at_ms"),
+    ("name", "name"),
+    ("lastRunAt", "last_run_at"),
+    ("updatedAt", "updated_at_ms"),
+];
+
+pub fn parse_job_sort(q: &HashMap<String, String>) -> Result<ListSort, String> {
+    parse_sort(
+        q,
+        &["createdAt", "name", "lastRunAt", "updatedAt"],
+        "createdAt",
+    )
+}
+
+fn enum_param(
+    q: &HashMap<String, String>,
+    name: &str,
+    allowed: &[&str],
+) -> Result<Option<String>, String> {
+    let value = q.get(name).map(String::as_str).unwrap_or("").trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if !allowed.contains(&value) {
+        return Err(format!("{} 非法: {}", name, value));
+    }
+    Ok(Some(value.to_string()))
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct JobFilter {
@@ -12,6 +42,10 @@ pub struct JobFilter {
     pub needs_update: Option<bool>,
     pub last_failed: Option<bool>,
     pub enabled: Option<bool>,
+    pub trigger_kind: Option<String>,
+    pub cron_keyword: Option<String>,
+    pub enabled_state: Option<String>,
+    pub last_status: Option<String>,
 }
 
 impl JobFilter {
@@ -28,6 +62,26 @@ impl JobFilter {
             } else {
                 None
             },
+            trigger_kind: enum_param(q, "triggerKind", &["schedule", "manual"])?,
+            cron_keyword: q
+                .get("cronKeyword")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            enabled_state: enum_param(q, "enabledState", &["yes", "no", "na"])?,
+            last_status: enum_param(
+                q,
+                "lastStatus",
+                &[
+                    "success",
+                    "abnormal",
+                    "failed",
+                    "timeout",
+                    "waiting",
+                    "running",
+                    "terminating",
+                    "cancelled",
+                ],
+            )?,
         })
     }
 
@@ -46,9 +100,46 @@ impl JobFilter {
         if let Some(v) = self.enabled {
             f.raw("enabled = ?", vec![rusqlite::types::Value::Integer(v as i64)]);
         }
+        if let Some(kind) = &self.trigger_kind {
+            f.raw(
+                "json_extract(trigger,'$.kind') = ?",
+                vec![rusqlite::types::Value::Text(kind.clone())],
+            );
+        }
+        if let Some(keyword) = &self.cron_keyword {
+            f.raw(
+                "json_extract(trigger,'$.kind')='schedule' \
+                 AND instr(lower(COALESCE(json_extract(trigger,'$.cron'),'')), lower(?))>0",
+                vec![rusqlite::types::Value::Text(keyword.clone())],
+            );
+        }
+        match self.enabled_state.as_deref() {
+            Some("yes") => f.raw(
+                "json_extract(trigger,'$.kind')='schedule' AND enabled=1",
+                Vec::new(),
+            ),
+            Some("no") => f.raw(
+                "json_extract(trigger,'$.kind')='schedule' AND enabled=0",
+                Vec::new(),
+            ),
+            Some("na") => f.raw("json_extract(trigger,'$.kind')='manual'", Vec::new()),
+            _ => {}
+        }
+        match self.last_status.as_deref() {
+            Some("abnormal") => f.raw(
+                "last_status IN ('failed','timeout','cancelled','terminating')",
+                Vec::new(),
+            ),
+            Some(status) => f.raw(
+                "last_status = ?",
+                vec![rusqlite::types::Value::Text(status.to_string())],
+            ),
+            None => {}
+        }
         f
     }
 }
+
 
 const JOB_CTE: &str = "WITH job_rows AS (
     SELECT j.*,
@@ -224,10 +315,12 @@ fn attach_last_runs(conn: &Connection, items: &mut [Value]) {
 pub fn list_jobs_page(
     conn: &Connection,
     filter: &JobFilter,
+    sort: &ListSort,
     page_size: i64,
     offset: i64,
 ) -> Result<(Vec<Value>, i64), String> {
     let f = filter.sql_filter();
+    let order = order_by_mapped_sql(sort, JOB_SORT_MAPPING, "job_id");
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)
         .map_err(|e| e.to_string())?;
     let count_sql = format!("{} SELECT COUNT(*) FROM job_rows WHERE {}", JOB_CTE, f.where_sql());
@@ -235,12 +328,17 @@ pub fn list_jobs_page(
         .query_row(&count_sql, params_from_iter(f.params.iter()), |r| r.get(0))
         .map_err(|e| e.to_string())?;
     let sql = format!(
-        "{} , page_rows AS (SELECT * FROM job_rows WHERE {} ORDER BY created_at_ms DESC, job_id DESC LIMIT ? OFFSET ?) \
+        "{} , job_page_rows AS (SELECT jr.*, \
+           (SELECT r.started_at_ms FROM job_runs r WHERE r.job_id=jr.job_id \
+            ORDER BY CAST(r.created_at_ms AS INTEGER) DESC, r.run_id DESC LIMIT 1) AS last_run_at \
+         FROM job_rows jr WHERE {} ORDER BY {} LIMIT ? OFFSET ?) \
          SELECT p.*, (SELECT r.run_id FROM job_runs r WHERE r.job_id=p.job_id \
                       ORDER BY CAST(r.created_at_ms AS INTEGER) DESC, r.run_id DESC LIMIT 1) AS last_run_id \
-         FROM page_rows p ORDER BY p.created_at_ms DESC, p.job_id DESC",
+         FROM job_page_rows p ORDER BY {}",
         JOB_CTE,
-        f.where_sql()
+        f.where_sql(),
+        order,
+        order
     );
     let mut st = tx.prepare(&sql).map_err(|e| e.to_string())?;
     let mut params: Vec<rusqlite::types::Value> = f.params.clone();

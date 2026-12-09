@@ -143,7 +143,9 @@ def test_history_job_page(page, ctx, history_seed):
     wait_for(lambda: '夜间构建' in page.content())
     headers = page.locator('#jobList thead th').all_inner_texts()
     assert 'Target' not in headers
-    assert headers.index('最近运行结果') + 1 == headers.index('最近运行时间')
+    def header_index(label):
+        return next(i for i, h in enumerate(headers) if h.startswith(label))
+    assert header_index('最近运行结果') + 1 == header_index('最近运行时间')
 
     row = page.locator('#jobList tbody tr', has_text='夜间构建').first
     assert '2026-12-05' in row.inner_text(), '最近运行时间应取 lastRun.startedAtMs'

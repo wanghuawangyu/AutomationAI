@@ -7,6 +7,7 @@
 <script src="api.js"></script>
 <script src="list-page.js"></script>
 <link rel="stylesheet" href="sidebar.css" />
+<link rel="stylesheet" href="list-page.css" />
 <script src="history-tabs.js"></script>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
@@ -206,8 +207,36 @@
             <button class="chip active" data-filter="all" onclick="selectJobChip(this)">全部</button>
             <button class="chip" data-filter="needs_update" onclick="selectJobChip(this)">需要更新</button>
             <button class="chip" data-filter="synced" onclick="selectJobChip(this)">已同步</button>
-            <button class="chip" data-filter="last_failed" onclick="selectJobChip(this)">最近执行失败</button>
           </div>
+        </div>
+        <div class="filters" id="jobAdvancedFilters">
+          <div class="combo" id="jobTriggerCombo">
+            <button type="button" class="combo-trigger" id="jobTriggerButton"
+                    aria-haspopup="listbox" aria-expanded="false" onclick="toggleJobTriggerPanel(event)">全部方式 ▾</button>
+            <div class="combo-panel" id="jobTriggerPanel" role="listbox" hidden>
+              <input class="combo-search" id="jobCronSearch" placeholder="搜索 cron 表达式" autocomplete="off" oninput="onJobCronInput()" />
+              <div class="combo-option" data-trigger="" role="option" aria-selected="true" onclick="selectJobTrigger('')">全部方式</div>
+              <div class="combo-option" data-trigger="schedule" role="option" aria-selected="false" onclick="selectJobTrigger('schedule')">cron</div>
+              <div class="combo-option" data-trigger="manual" role="option" aria-selected="false" onclick="selectJobTrigger('manual')">手动</div>
+            </div>
+          </div>
+          <select id="jobEnabledState" onchange="onJobEnabledStateChange(this.value)" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--text-2)">
+            <option value="">全部状态</option>
+            <option value="yes">是</option>
+            <option value="no">否</option>
+            <option value="na">-</option>
+          </select>
+          <select id="jobLastStatus" onchange="onJobLastStatusChange(this.value)" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--text-2)">
+            <option value="">全部状态</option>
+            <option value="success">成功</option>
+            <option value="abnormal">异常</option>
+            <option value="failed">失败</option>
+            <option value="timeout">超时</option>
+            <option value="waiting">等待中</option>
+            <option value="running">运行中</option>
+            <option value="terminating">终止中</option>
+            <option value="cancelled">已取消</option>
+          </select>
         </div>
 
         <div id="jobList"></div>
@@ -492,10 +521,15 @@
 
   /* ==================== 分页状态（ListPage 后端分页控制器） ==================== */
   var jobList = null;
-  var jobChipFilter = 'all';   // G12：Job 状态 chip（全部 / 需要更新 / 已同步 / 最近执行失败）
+  var jobChipFilter = 'all';   // G12：Job 状态 chip（全部 / 需要更新 / 已同步）
   var jobSearchTimer = null;
+  var jobTriggerKind = '';
+  var jobCronKeyword = '';
+  var jobCronTimer = null;
+  var jobEnabledState = '';
+  var jobLastStatus = '';
 
-  /* G12：搜索框 + chip 生效（后端按 keyword / needsUpdate / lastFailed 过滤） */
+  /* G12：搜索框 + chip 生效（后端按 keyword / needsUpdate / 高级筛选过滤） */
   function applyJobFilters() {
     if (jobSearchTimer) clearTimeout(jobSearchTimer);
     jobSearchTimer = setTimeout(function () {
@@ -503,12 +537,106 @@
       jobList.filterChanged();
     }, 300);
   }
+
   function selectJobChip(el) {
     document.querySelectorAll('#jobChips .chip').forEach(function (c) { c.classList.remove('active'); });
     el.classList.add('active');
     jobChipFilter = el.dataset.filter || 'all';
+    if (jobChipFilter === 'all') resetJobAdvancedFilters();
     jobList.filterChanged();
   }
+
+  function resetJobAdvancedFilters() {
+    jobTriggerKind = '';
+    jobCronKeyword = '';
+    jobEnabledState = '';
+    jobLastStatus = '';
+    var button = document.getElementById('jobTriggerButton');
+    if (button) button.textContent = '全部方式 ▾';
+    var search = document.getElementById('jobCronSearch');
+    if (search) {
+      search.value = '';
+      search.disabled = false;
+    }
+    var enabled = document.getElementById('jobEnabledState');
+    if (enabled) enabled.value = '';
+    var status = document.getElementById('jobLastStatus');
+    if (status) status.value = '';
+    document.querySelectorAll('#jobTriggerPanel .combo-option').forEach(function (o) {
+      o.setAttribute('aria-selected', o.dataset.trigger === '' ? 'true' : 'false');
+    });
+  }
+
+  function toggleJobTriggerPanel(e) {
+    if (e) e.stopPropagation();
+    var panel = document.getElementById('jobTriggerPanel');
+    var button = document.getElementById('jobTriggerButton');
+    if (!panel || !button) return;
+    var open = panel.hidden;
+    panel.hidden = !open;
+    button.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+      var search = document.getElementById('jobCronSearch');
+      if (search && !search.disabled) search.focus();
+    }
+  }
+
+  function closeJobTriggerPanel() {
+    var panel = document.getElementById('jobTriggerPanel');
+    var button = document.getElementById('jobTriggerButton');
+    if (panel) panel.hidden = true;
+    if (button) button.setAttribute('aria-expanded', 'false');
+  }
+
+  function selectJobTrigger(kind) {
+    jobTriggerKind = kind || '';
+    var label = jobTriggerKind === 'schedule' ? 'cron' : (jobTriggerKind === 'manual' ? '手动' : '全部方式');
+    document.getElementById('jobTriggerButton').textContent = label + ' ▾';
+    document.querySelectorAll('#jobTriggerPanel .combo-option').forEach(function (o) {
+      o.setAttribute('aria-selected', o.dataset.trigger === jobTriggerKind ? 'true' : 'false');
+    });
+    var search = document.getElementById('jobCronSearch');
+    if (jobTriggerKind === 'manual') {
+      jobCronKeyword = '';
+      if (search) {
+        search.value = '';
+        search.disabled = true;
+      }
+    } else if (search) {
+      search.disabled = false;
+    }
+    closeJobTriggerPanel();
+    jobList.filterChanged();
+  }
+
+  function onJobCronInput() {
+    if (jobTriggerKind === 'manual') return;
+    var search = document.getElementById('jobCronSearch');
+    jobCronKeyword = search ? (search.value || '').trim() : '';
+    if (jobCronTimer) clearTimeout(jobCronTimer);
+    jobCronTimer = setTimeout(function () {
+      jobCronTimer = null;
+      jobList.filterChanged();
+    }, 250);
+  }
+
+  function onJobEnabledStateChange(value) {
+    jobEnabledState = value || '';
+    applyJobFilters();
+  }
+
+  function onJobLastStatusChange(value) {
+    jobLastStatus = value || '';
+    applyJobFilters();
+  }
+
+  document.addEventListener('click', function (e) {
+    var combo = document.getElementById('jobTriggerCombo');
+    if (combo && !combo.contains(e.target)) closeJobTriggerPanel();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeJobTriggerPanel();
+  });
 
   /* M8：工作区选择器 = 手工输入 + [最近使用▾]（GET /api/workspaces 回填；proposal-01 §19.6） */
   function loadRecentWorkspaces() {
@@ -549,13 +677,13 @@
     var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">' +
       '<thead>' +
         '<tr style="border-bottom:2px solid var(--border)">' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%">名称</th>' +
+          ListPage.sortHeader(jobList, 'name', '名称', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%') +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">工作区</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:9%">触发方式</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:8%">是否启用</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">最近运行结果</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%">最近运行时间</th>' +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:12%">最后更新时间</th>' +
+          ListPage.sortHeader(jobList, 'lastRunAt', '最近运行时间', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%') +
+          ListPage.sortHeader(jobList, 'updatedAt', '最后更新时间', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:12%') +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:24%">操作</th>' +
         '</tr>' +
       '</thead>' +
@@ -640,11 +768,15 @@
       var p = { keyword: (document.getElementById('jobSearch').value || '').trim() };
       if (jobChipFilter === 'needs_update') p.needsUpdate = 'true';
       if (jobChipFilter === 'synced') p.needsUpdate = 'false';
-      if (jobChipFilter === 'last_failed') p.lastFailed = 'true';
+      if (jobTriggerKind) p.triggerKind = jobTriggerKind;
+      if (jobCronKeyword) p.cronKeyword = jobCronKeyword;
+      if (jobEnabledState) p.enabledState = jobEnabledState;
+      if (jobLastStatus) p.lastStatus = jobLastStatus;
       return p;
     },
     render: renderJobList
   });
+  ListPage.bindSort(document.getElementById('jobList'), jobList);
   jobList.reload({ resetPage: true });
 
   /* R6-S1：列表行一律用 data-* 传参 + 事件委托（name 允许任意 UTF-8 字符，不得拼进 onclick） */

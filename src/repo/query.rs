@@ -1,5 +1,89 @@
 // 轻量 SQL 过滤构造器：列表、options、Runs 导出共用同一套 WHERE 口径。
 use rusqlite::types::Value;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+
+impl SortDirection {
+    pub fn as_sql(self) -> &'static str {
+        match self {
+            Self::Asc => "ASC",
+            Self::Desc => "DESC",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListSort {
+    pub field: String,
+    pub direction: SortDirection,
+}
+
+impl ListSort {
+    pub fn default_for(field: &str) -> Self {
+        Self {
+            field: field.to_string(),
+            direction: SortDirection::Desc,
+        }
+    }
+}
+
+/// 通用排序参数解析；各 repo 模块只需固定自己的字段白名单与默认字段。
+pub fn parse_sort(
+    q: &HashMap<String, String>,
+    allowed: &[&str],
+    default_field: &str,
+) -> Result<ListSort, String> {
+    let raw_field = q.get("sortBy").map(String::as_str).unwrap_or("").trim();
+    let field = if raw_field.is_empty() { default_field } else { raw_field };
+    if !allowed.contains(&field) {
+        return Err(format!("sortBy 非法: {}", field));
+    }
+    let raw_order = q.get("sortOrder").map(String::as_str).unwrap_or("").trim();
+    let direction = match raw_order {
+        "" => SortDirection::Desc,
+        "asc" => SortDirection::Asc,
+        "desc" => SortDirection::Desc,
+        other => return Err(format!("sortOrder 必须为 asc/desc，收到: {}", other)),
+    };
+    Ok(ListSort {
+        field: field.to_string(),
+        direction: if raw_field.is_empty() { SortDirection::Desc } else { direction },
+    })
+}
+
+/// 生成稳定排序：空值最后，主排序方向与唯一键方向一致。
+pub fn order_by_sql(expr: &str, direction: SortDirection, tiebreak: &str) -> String {
+    let dir = direction.as_sql();
+    format!(
+        "CASE WHEN {} IS NULL THEN 1 ELSE 0 END ASC, {} {}, {} {}",
+        expr, expr, dir, tiebreak, dir
+    )
+}
+
+/// 非空列的排序：不带 NULL 兜底，便于命中对应表达式索引。
+pub fn order_by_non_null_sql(expr: &str, direction: SortDirection, tiebreak: &str) -> String {
+    let dir = direction.as_sql();
+    format!("{} {}, {} {}", expr, dir, tiebreak, dir)
+}
+
+/// 从固定字段映射生成排序 SQL；请求字段已在解析阶段校验。
+pub fn order_by_mapped_sql(
+    sort: &ListSort,
+    mapping: &[(&str, &str)],
+    tiebreak: &str,
+) -> String {
+    let expr = mapping
+        .iter()
+        .find(|(field, _)| *field == sort.field)
+        .map(|(_, expr)| *expr)
+        .unwrap_or_else(|| mapping.first().map(|(_, expr)| *expr).unwrap_or("1"));
+    order_by_sql(expr, sort.direction, tiebreak)
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct SqlFilter {

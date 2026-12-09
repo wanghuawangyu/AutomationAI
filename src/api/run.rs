@@ -29,9 +29,13 @@ pub async fn runs_list(
         Ok(v) => v,
         Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
     };
+    let sort = match repo::parse_run_sort(&q) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
     let offset = pq.offset().unwrap_or(0);
     let result = db(&app, |c| -> Result<(Vec<Value>, i64), String> {
-        let (mut items, total) = repo::list_runs_page(c, &filter, pq.page_size, offset)?;
+        let (mut items, total) = repo::list_runs_page(c, &filter, &sort, pq.page_size, offset)?;
         let ids: Vec<String> = items.iter().filter_map(|v| v["runId"].as_str().map(|s| s.to_string())).collect();
         let failed = repo::failed_steps_by_run_ids(c, &ids)?;
         let mut wf_ids: Vec<String> = items.iter()

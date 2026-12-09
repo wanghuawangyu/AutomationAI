@@ -1,5 +1,6 @@
 //! src/repo/run.rs 的单元测试。文档：src/tests/repo/UT-run.md
 use super::*;
+use crate::repo::SortDirection;
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -267,12 +268,12 @@ fn list_db() -> Connection {
 #[test]
 fn ut_list_001_list_runs_page_returns_current_page() {
     let conn = list_db();
-    let (items, total) = list_runs_page(&conn, &RunFilter::default(), 2, 0).unwrap();
+    let (items, total) = list_runs_page(&conn, &RunFilter::default(), &ListSort::default_for("createdAt"), 2, 0).unwrap();
     assert_eq!(total, 3);
     assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["runId"], json!("r3"), "按 started_at_ms 倒序");
+    assert_eq!(items[0]["runId"], json!("r3"), "按 created_at_ms 倒序");
     assert_eq!(items[1]["runId"], json!("r2"));
-    let (items, total) = list_runs_page(&conn, &RunFilter::default(), 2, 2).unwrap();
+    let (items, total) = list_runs_page(&conn, &RunFilter::default(), &ListSort::default_for("createdAt"), 2, 2).unwrap();
     assert_eq!(total, 3);
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["runId"], json!("r1"));
@@ -283,7 +284,7 @@ fn ut_list_001_list_runs_page_returns_current_page() {
 fn ut_list_002_list_runs_page_filters_and_omits_heavy_fields() {
     let conn = list_db();
     let filter = RunFilter { status: Some("failed".into()), ..Default::default() };
-    let (items, total) = list_runs_page(&conn, &filter, 10, 0).unwrap();
+    let (items, total) = list_runs_page(&conn, &filter, &ListSort::default_for("createdAt"), 10, 0).unwrap();
     assert_eq!(total, 1);
     assert_eq!(items[0]["runId"], json!("r1"));
     for key in ["inputs", "steps"] {
@@ -311,7 +312,7 @@ fn ut_list_004_list_runs_filtered_returns_all_matching() {
     assert!(items.iter().all(|v| v["status"] == json!("success")));
 }
 
-/// UT-RUN-LIST-005：列表排序使用 idx_runs_list_order，避免全表临时排序
+/// UT-RUN-LIST-005：导出旧排序使用 idx_runs_list_order，避免全表临时排序
 #[test]
 fn ut_list_005_list_order_uses_index() {
     let conn = list_db();
@@ -324,6 +325,45 @@ fn ut_list_005_list_order_uses_index() {
         .collect();
     let all = plan.join("\n");
     assert!(all.contains("idx_runs_list_order"), "plan={all}");
+    assert!(!all.contains("TEMP B-TREE"), "不应临时排序，plan={all}");
+}
+
+/// UT-RUN-LIST-007：名称/耗时排序；耗时为空排最后
+#[test]
+fn ut_list_007_list_runs_page_sorts_by_name_and_duration() {
+    let conn = list_db();
+    conn.execute_batch(
+        "UPDATE job_runs SET name='b', duration_ms=30 WHERE run_id='r1';
+         UPDATE job_runs SET name='a', duration_ms=10 WHERE run_id='r2';
+         UPDATE job_runs SET name='c', duration_ms=NULL WHERE run_id='r3';",
+    ).unwrap();
+
+    let name_asc = ListSort { field: "name".into(), direction: SortDirection::Asc };
+    let (items, _) = list_runs_page(&conn, &RunFilter::default(), &name_asc, 10, 0).unwrap();
+    assert_eq!(items[0]["runId"], json!("r2"));
+    assert_eq!(items[1]["runId"], json!("r1"));
+    assert_eq!(items[2]["runId"], json!("r3"));
+
+    let duration_asc = ListSort { field: "durationMs".into(), direction: SortDirection::Asc };
+    let (items, _) = list_runs_page(&conn, &RunFilter::default(), &duration_asc, 10, 0).unwrap();
+    assert_eq!(items[0]["runId"], json!("r2"));
+    assert_eq!(items[1]["runId"], json!("r1"));
+    assert_eq!(items[2]["runId"], json!("r3"), "空耗时排最后");
+}
+
+/// UT-RUN-LIST-008：默认创建时间排序命中 idx_runs_created
+#[test]
+fn ut_list_008_default_order_uses_created_index() {
+    let conn = list_db();
+    let plan: Vec<String> = conn
+        .prepare("EXPLAIN QUERY PLAN SELECT run_id FROM job_runs ORDER BY CAST(created_at_ms AS INTEGER) DESC, run_id DESC LIMIT 10 OFFSET 0")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(3))
+        .unwrap()
+        .filter_map(|x| x.ok())
+        .collect();
+    let all = plan.join("\n");
+    assert!(all.contains("idx_runs_created"), "plan={all}");
     assert!(!all.contains("TEMP B-TREE"), "不应临时排序，plan={all}");
 }
 

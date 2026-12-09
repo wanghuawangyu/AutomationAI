@@ -128,6 +128,7 @@ CREATE INDEX IF NOT EXISTS idx_runs_job_started ON job_runs(job_id, started_at_m
 CREATE INDEX IF NOT EXISTS idx_runs_triggered ON job_runs(triggered_by);
 CREATE INDEX IF NOT EXISTS idx_runs_updated ON job_runs(updated_at_ms);
 CREATE INDEX IF NOT EXISTS idx_runs_job_created ON job_runs(job_id, CAST(created_at_ms AS INTEGER) DESC, run_id DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_created ON job_runs(CAST(created_at_ms AS INTEGER) DESC, run_id DESC);
 CREATE INDEX IF NOT EXISTS idx_runs_list_order ON job_runs(
   COALESCE(CAST(started_at_ms AS INTEGER), CAST(created_at_ms AS INTEGER)) DESC,
   CAST(created_at_ms AS INTEGER) DESC,

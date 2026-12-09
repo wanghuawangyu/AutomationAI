@@ -1,10 +1,25 @@
 // job_runs / step_records 表：运行实例与步骤记录的读写与状态推进
 use super::utils::{q_map, stx};
-use super::SqlFilter;
+use super::{order_by_mapped_sql, order_by_non_null_sql, parse_sort, ListSort, SqlFilter};
 use crate::util::{now_ms, uuid32};
 use rusqlite::{params, params_from_iter, Connection, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+
+const RUN_SORT_MAPPING: &[(&str, &str)] = &[
+    ("createdAt", "CAST(created_at_ms AS INTEGER)"),
+    ("name", "name"),
+    ("targetName", "target_name"),
+    ("durationMs", "duration_ms"),
+];
+
+pub fn parse_run_sort(q: &HashMap<String, String>) -> Result<ListSort, String> {
+    parse_sort(
+        q,
+        &["createdAt", "name", "targetName", "durationMs"],
+        "createdAt",
+    )
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct RunFilter {
@@ -144,10 +159,18 @@ fn run_order() -> &'static str {
     "COALESCE(CAST(started_at_ms AS INTEGER), CAST(created_at_ms AS INTEGER)) DESC, CAST(created_at_ms AS INTEGER) DESC, run_id DESC"
 }
 
+fn run_sort_order(sort: &ListSort) -> String {
+    if sort.field == "createdAt" {
+        return order_by_non_null_sql("CAST(created_at_ms AS INTEGER)", sort.direction, "run_id");
+    }
+    order_by_mapped_sql(sort, RUN_SORT_MAPPING, "run_id")
+}
+
 /// 管理列表后端分页：COUNT 与当前页在同一读事务内完成，列表不返回 inputs/steps。
 pub fn list_runs_page(
     conn: &Connection,
     filter: &RunFilter,
+    sort: &ListSort,
     page_size: i64,
     offset: i64,
 ) -> Result<(Vec<Value>, i64), String> {
@@ -162,7 +185,7 @@ pub fn list_runs_page(
         "SELECT run_id,job_id,job_kind,job_version,job_name,triggered_by,target_kind,target_id,target_version,target_name,name,workspace,status,terminated_by,timeout_step_id,timeout_op_name,retry_from_run_id,retry_from_step_id,started_at_ms,finished_at_ms,duration_ms,created_at_ms,updated_at_ms \
          FROM job_runs WHERE {} ORDER BY {} LIMIT ? OFFSET ?",
         f.where_sql(),
-        run_order()
+        run_sort_order(sort)
     );
     let mut st = tx.prepare(&sql).map_err(|e| e.to_string())?;
     let mut params: Vec<rusqlite::types::Value> = f.params.clone();

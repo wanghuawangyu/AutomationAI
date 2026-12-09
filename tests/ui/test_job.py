@@ -210,8 +210,66 @@ def test_tc_j2_job_list(page, server, ctx):
         return len(rows_text(page))
     assert chip_count('需要更新') == 3
     assert chip_count('已同步') == 8
-    assert chip_count('最近执行失败') == 3
     assert chip_count('全部') == 11
+
+    # 4.3 表头三态与不整页刷新
+    page.evaluate("window.__sortMarker = 1")
+    header = page.locator('th[data-sort-field="name"]').first
+    header.click()
+    page.wait_for_timeout(800)
+    assert header.get_attribute('aria-sort') == 'descending'
+    header.click()
+    page.wait_for_timeout(800)
+    assert header.get_attribute('aria-sort') == 'ascending'
+    header.click()
+    page.wait_for_timeout(800)
+    assert header.get_attribute('aria-sort') == 'none'
+    assert page.evaluate("window.__sortMarker") == 1
+    page.reload()
+    page.wait_for_load_state('networkidle')
+    assert page.locator('th[data-sort-field="name"]').first.get_attribute('aria-sort') == 'none'
+    page.locator('#pageSize').first.select_option('50')
+    page.wait_for_timeout(800)
+
+    # 4.1 最近运行结果：异常覆盖 failed / timeout / cancelled / terminating
+    page.select_option('#jobLastStatus', 'abnormal')
+    page.wait_for_timeout(800)
+    assert len(rows_text(page)) == 3
+    page.select_option('#jobLastStatus', 'failed')
+    page.wait_for_timeout(800)
+    assert len(rows_text(page)) == 3
+    page.select_option('#jobLastStatus', '')
+    page.wait_for_timeout(800)
+    assert len(rows_text(page)) == 11
+
+    # 4.2 触发方式：schedule 5 个、manual 6 个；cron 搜索只匹配定时任务表达式
+    page.click('#jobTriggerButton')
+    page.click('#jobTriggerPanel .combo-option[data-trigger="schedule"]')
+    page.wait_for_timeout(800)
+    assert len(rows_text(page)) == 5
+    page.select_option('#jobEnabledState', 'yes')
+    page.wait_for_timeout(800)
+    assert len(rows_text(page)) == 5
+    page.select_option('#jobEnabledState', 'no')
+    page.wait_for_timeout(800)
+    assert len(rows_text(page)) == 0
+    page.select_option('#jobEnabledState', '')
+    page.wait_for_timeout(800)
+    assert len(rows_text(page)) == 5
+    page.click('#jobTriggerButton')
+    page.fill('#jobCronSearch', '0 4')
+    page.wait_for_timeout(800)
+    assert len(rows_text(page)) == 1
+    page.click('#jobTriggerPanel .combo-option[data-trigger="manual"]')
+    page.wait_for_timeout(800)
+    assert len(rows_text(page)) == 6
+    assert page.locator('#jobCronSearch').is_disabled()
+    page.click('#jobTriggerButton')
+    page.click('#jobTriggerPanel .combo-option[data-trigger=""]')
+    page.wait_for_timeout(800)
+    assert len(rows_text(page)) == 11
+    assert not page.locator('#jobCronSearch').is_disabled()
+
     chip_count('需要更新')
     page.fill('#jobSearch', 'deploy')
     page.dispatch_event('#jobSearch', 'input')

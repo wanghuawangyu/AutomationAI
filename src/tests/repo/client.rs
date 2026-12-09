@@ -33,11 +33,11 @@ fn ut_client_005_page_returns_current_page_and_total() {
     seed_client(&conn, "c2", "beta", "bash");
     seed_client(&conn, "c3", "gamma", "powershell");
     let filter = ClientFilter::default();
-    let (page1, total) = list_clients_page(&conn, &filter, 2, 0).unwrap();
+    let (page1, total) = list_clients_page(&conn, &filter, &ListSort::default_for("createdAt"), 2, 0).unwrap();
     assert_eq!(total, 3);
     assert_eq!(page1.len(), 2, "pageSize=2 只能返回 2 条");
     assert_eq!(page1[0]["clientId"], json!("c3"));
-    let (page2, total2) = list_clients_page(&conn, &filter, 2, 2).unwrap();
+    let (page2, total2) = list_clients_page(&conn, &filter, &ListSort::default_for("createdAt"), 2, 2).unwrap();
     assert_eq!(total2, 3);
     assert_eq!(page2.len(), 1);
     assert_eq!(page2[0]["clientId"], json!("c1"));
@@ -53,7 +53,7 @@ fn ut_client_006_filter_applies_before_paging() {
         keyword: Some("ALP".into()),
         client_type: Some("powershell".into()),
     };
-    let (items, total) = list_clients_page(&conn, &filter, 10, 0).unwrap();
+    let (items, total) = list_clients_page(&conn, &filter, &ListSort::default_for("createdAt"), 10, 0).unwrap();
     assert_eq!(total, 1);
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["name"], json!("alpine"));

@@ -21,7 +21,11 @@ pub async fn ops_list(
     };
     let offset = pq.offset().unwrap_or(0);
     let filter = repo::OpFilter::from_query(&q);
-    match db(&app, |c| repo::list_ops_page(c, &filter, pq.page_size, offset)) {
+    let sort = match repo::parse_op_sort(&q) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", e),
+    };
+    match db(&app, |c| repo::list_ops_page(c, &filter, &sort, pq.page_size, offset)) {
         Ok((items, total)) => ok(page_json(items, total, pq)),
         Err(e) => {
             log::error!("ops_list 失败: {}", e);

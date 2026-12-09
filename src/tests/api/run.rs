@@ -368,6 +368,50 @@ fn ut_rec_03_half_triplet_parse_error() {
     assert!(parse_output_query(&q).is_err());
 }
 
+const LIST_SCHEMA: &str = include_str!("../../../resource/schema.sql");
+
+fn list_app() -> Arc<App> {
+    let dir = std::env::temp_dir().join(format!("ai-api-run-sort-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    let db_path = dir.join("data").join("data.db");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(LIST_SCHEMA).unwrap();
+    drop(conn);
+    let manager = SqliteConnectionManager::file(&db_path);
+    let pool = r2d2::Pool::builder().max_size(2).build(manager).unwrap();
+    Arc::new(App {
+        db: pool,
+        settings: Mutex::new(crate::settings::Settings::load(&dir, 1)),
+        run_dir: dir.clone(),
+        static_dir: dir.clone(),
+        live: Mutex::new(HashMap::new()),
+        force_inflight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+        started_at: 0,
+        shutdown: tokio::sync::watch::channel(false).0,
+    })
+}
+
+#[tokio::test]
+async fn ut_run_list_sort_rejects_unknown_field_with_400() {
+    let app = list_app();
+    let q = HashMap::from([("sortBy".to_string(), "startedAt".to_string())]);
+    let (status, body) = runs_list(State(app), Query(q)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body.0["error"]["code"], "VALIDATION_ERROR");
+}
+
+#[tokio::test]
+async fn ut_run_list_accepts_duration_sort() {
+    let app = list_app();
+    let q = HashMap::from([
+        ("sortBy".to_string(), "durationMs".to_string()),
+        ("sortOrder".to_string(), "asc".to_string()),
+    ]);
+    let (status, body) = runs_list(State(app), Query(q)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.0["total"], 0);
+}
+
 #[test]
 fn ut_ft_parse_force_01_defaults_and_errors() {
     assert_eq!(parse_force(None), Ok(false));
