@@ -30,6 +30,25 @@ fn ut_cli_rejects_bad_page_size() {
 }
 
 #[test]
+fn ut_cli_latest_step_record() {
+    let run = json!({
+        "steps": [
+            {"stepId": "n1", "activationSeq": 1, "retrySeq": 2},
+            {"stepId": "n1", "activationSeq": 2, "retrySeq": 1},
+            {"stepId": "n2", "activationSeq": 9, "retrySeq": 9}
+        ]
+    });
+    let latest = super::commands::runs::latest_step_record(&run, "n1").unwrap();
+    assert_eq!(latest["activationSeq"], 2);
+    assert_eq!(latest["retrySeq"], 1);
+    assert!(super::commands::runs::latest_step_record(&run, "missing").is_none());
+
+    let single = json!({"steps": [{"stepId": "n3", "activationSeq": "3", "retrySeq": "4"}]});
+    let latest = super::commands::runs::latest_step_record(&single, "n3").unwrap();
+    assert_eq!(latest["activationSeq"], "3");
+}
+
+#[test]
 fn ut_cli_command_tree_and_conflicts() {
     for args in [
         vec!["ai-automation", "client", "list"],

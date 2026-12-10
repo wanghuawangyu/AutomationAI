@@ -447,3 +447,54 @@ waiting → running → success
 
 - 快照没有“过期”自动判定；只校验 `baseUrl`、版本和结构。
 - 消费命令不修改快照。
+
+## 补充（2026-12-10）
+
+### UC-CLI-20 查询 Node 结果（运行中/已完成）
+
+**前置**：Run 存在，`steps` 包含目标 `stepId`；该 Node 的最新记录可能处于 `waiting/running`，也可能已终态。
+
+**主流程**：
+
+1. 执行 `ai-automation runs get <runId|序号> --node <stepId>`。
+2. CLI 先取 Run 详情，校验 `stepId` 存在。
+3. 调用 `GET /api/runs/{runId}/steps/{stepId}`（step 记录查询接口）取当前记录与状态。
+4. 取该 `stepId` 下 `(activationSeq, retrySeq)` 最大的记录。
+5. 记录为 `waiting/running`，CLI 请求 `GET /api/runs/{runId}/steps/{stepId}/output`，显式带 `activationSeq`、`retrySeq`、`stdoutOffset=0`、`stderrOffset=0`。
+6. 接口返回 `200`，CLI 追加 `stdout/stderr`；`hasMore=true` 时用新 offset 继续读取，直到当前 EOF。
+7. 按统一结构输出：
+
+```json
+{
+  "runId": "...",
+  "step": "node-3",
+  "status": "running",
+  "activationSeq": 1,
+  "retrySeq": 1,
+  "result": "执行中已产生的输出",
+  "stderr": "",
+  "hasMore": false,
+  "records": []
+}
+```
+
+8. 记录已终态时，直接使用第 3 步 step 记录查询接口返回的结果；步骤结束后再次执行同一命令，`status` 为终态，`result` 为完整输出，`records` 为 step 记录。
+9. 用户只按 `status` 与 `result` 读取，不需要知道本次结果来自实时输出接口还是 step 记录查询接口。
+
+**异常**：
+
+- 实时接口返回 `404 OUTPUT_NOT_FOUND`：说明查询期间步骤已结束，CLI 再调 step 记录查询接口，不向用户暴露 404。
+- 实时接口返回 `200` 但 `status` 已终态：丢弃实时片段，再调 step 记录查询接口。
+- `stepId` 不存在：退出码 `7`。
+- 实时接口参数错误：退出码 `8`。
+- 实时接口 5xx：退出码 `1`。
+- `RUN_NOT_FOUND` / `STEP_NOT_FOUND`：保留后端错误码，退出码 `7`。
+- `--node` 不支持序号，仍只接受 `stepId`。
+
+**后置**：不修改 Run、StepRecord 或实时结果文件；只读查询。
+
+**与既有用例的关系**：
+
+- `UC-CLI-10` 的终态 Node 查询流程继续有效。
+- 本节补充运行中分支，并替代 `UC-CLI-10` 中“所有 Node 都直接查数据库”的旧口径。
+- CLI 全程通过 HTTP 接口查询，不直接读取 SQLite；输出不返回 `source` / `live`，数据来源对用户透明。

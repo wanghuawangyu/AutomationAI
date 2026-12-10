@@ -220,11 +220,76 @@ def test_cli_runs_node_and_name_rejected(server, cli, tmp_path):
     step_id = body["steps"][0]["stepId"]
     code, out, err = cli("runs", "get", "1", "--node", step_id)
     assert code == 0, (code, out, err)
-    assert "records" in json.loads(out)
+    body = json.loads(out)
+    assert body["status"] == "success" and "records" in body
+    assert "node-ok" in body["result"]
+    assert "source" not in body and "live" not in body
     code, _, _ = cli("runs", "get", "1", "--node", "no-such-node")
     assert code == 7
     code, _, err = cli("runs", "get", "deploy")
     assert code == 2 and "名称" in err
+
+
+def test_cli_runs_node_live_then_db(server, cli, tmp_path):
+    import_yaml(cli, tmp_path, "client_live", "client",
+                "name: cli-live\ntype: python\nbinaryPath: %s\n" % PY_PATH)
+    import_yaml(
+        cli, tmp_path, "op_live", "op",
+        "name: cli-live-op\ntype: python\n"
+        "content: \"import time\\nprint('live-start', flush=True)\\ntime.sleep(5)\\n"
+        "print('live-end', flush=True)\\n\"\n"
+        "timeoutSeconds: 30\n",
+    )
+    cli("client", "list")
+    cli("op", "list")
+    code, out, err = cli("op", "run", "1", "--client", "cli-live", "--workspace", "default")
+    assert code == 0, (code, out, err)
+    run_id = json.loads(out)["runId"]
+
+    step_id = None
+    for _ in range(30):
+        code, out, err = cli("runs", "get", run_id)
+        assert code == 0, (code, out, err)
+        steps = json.loads(out).get("steps") or []
+        if steps:
+            step_id = steps[0]["stepId"]
+            break
+        time.sleep(0.1)
+    assert step_id
+
+    live = None
+    for _ in range(30):
+        code, out, err = cli("runs", "get", run_id, "--node", step_id)
+        assert code == 0, (code, out, err)
+        body = json.loads(out)
+        if body.get("status") in ("waiting", "running") and "live-start" in body.get("result", ""):
+            live = body
+            break
+        time.sleep(0.1)
+    assert live is not None, "运行中未返回实时输出"
+    assert live["records"] == []
+    assert live["status"] in ("waiting", "running")
+    assert "source" not in live and "live" not in live
+
+    final = None
+    for _ in range(100):
+        code, out, err = cli("runs", "get", run_id)
+        assert code == 0, (code, out, err)
+        body = json.loads(out)
+        if body["status"] in ("success", "failed", "timeout", "cancelled"):
+            final = body
+            break
+        time.sleep(0.1)
+    assert final and final["status"] == "success"
+
+    code, out, err = cli("runs", "get", run_id, "--node", step_id)
+    assert code == 0, (code, out, err)
+    body = json.loads(out)
+    assert body["status"] == "success" and body["records"]
+    raw = body["records"][0].get("rawOutput") or ""
+    assert "live-start" in raw and "live-end" in raw
+    assert raw == body["result"]
+    assert "source" not in body and "live" not in body
 
 
 def test_cli_workflow_run_and_job_control(server, cli, tmp_path):

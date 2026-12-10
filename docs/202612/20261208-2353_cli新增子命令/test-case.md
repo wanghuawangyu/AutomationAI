@@ -307,3 +307,41 @@ New-Item -ItemType Directory -Force -Path $run | Out-Null
 | 5.15 Skill / 7.7 可执行文件 | SKILL-01～SKILL-05 |
 | 13 兼容性 | REG-01～REG-03 |
 | 8.3 不碰 DB | API-01、REG-04 |
+
+## 补充（2026-12-10）
+
+### 1. 增量用例
+
+| 编号 | 名称 | 类型 | 优先级 |
+| --- | --- | --- | --- |
+| RUN-16 | 运行中 Node 返回实时结果 | 查询 | P0 |
+| RUN-17 | Node 完成后查 step 记录 | 查询 | P0 |
+| RUN-18 | 最新 StepRecord 选择 | 单元 | P1 |
+
+### 2. 用例详述
+
+| 编号 | 前置 | 步骤 | 期望 |
+| --- | --- | --- | --- |
+| RUN-16 | OP 为 Python：先 `print('live-start', flush=True)`，再 `sleep(5)`，最后 `print('live-end', flush=True)`；`op run` 已投递且未结束 | 1. 用 `runs get <runId>` 取 `steps[0].stepId`；2. 在 sleep 期间执行 `runs get <runId> --node <stepId>` | 退出 0；`status` 为 `waiting/running`；`result` 含 `live-start`；`stderr` 为字符串；`records=[]`；输出不含 `source` / `live` |
+| RUN-17 | 同一 Run 已进入终态 | 再执行 `runs get <runId> --node <stepId>` | 退出 0；`status="success"`；`result` 含 `live-start` 与 `live-end`；`records` 非空；`records[0].rawOutput` 与 `result` 一致 |
+| RUN-18 | 构造 Run JSON：同一 stepId 有 `(1,2)`、`(2,1)` 两条记录 | 调用 `latest_step_record` | 返回 `(2,1)`；无匹配返回 `None`；单条返回该条 |
+
+### 3. 补充场景
+
+| 场景 | 步骤 | 期望 |
+| --- | --- | --- |
+| 查询期间步骤结束 | 在 `runs get --node` 前后并发终止或等待 OP 完成，使实时接口返回 `OUTPUT_NOT_FOUND` | CLI 再调 step 记录查询接口，最终 `status` 为终态、`result` 为完整输出，退出 0；stderr 不出现 `OUTPUT_NOT_FOUND` |
+| 实时接口返回终态 | 模拟实时接口 200 且 `status=success` | CLI 丢弃实时片段，再调 step 记录查询接口，输出终态 `status` 与完整 `result` |
+| 步骤结果统一 | 分别查询运行中与已完成 Node | 两种情况下都只按 `status`、`result` 读取；输出不出现 `source` / `live` |
+| 不存在的 stepId | `runs get <runId> --node no-such-node` | 退出 7；不请求实时接口 |
+| 实时接口 400 | 构造非法 `stepId` 或序列参数 | 退出 8；保留 `VALIDATION_ERROR` |
+| 实时接口 500 | 模拟读取失败 | 退出 1；保留 `INTERNAL_ERROR` |
+
+### 4. 追溯
+
+| 设计章节 | 用例 |
+| --- | --- |
+| 补充 2、3 | RUN-16 |
+| 补充 2、5 | RUN-17 |
+| 补充 3 | RUN-18 |
+| 补充 5 | 补充场景 |

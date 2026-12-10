@@ -620,3 +620,101 @@ Skill 内容要求：
 - 代码交付：CLI 子命令、HTTP 客户端封装、列表快照与文件锁、`daemon.json`、Windows 服务接入及测试。
 - Skill 交付：`skills/ai-automation-cli/SKILL.md`，说明 CLI 用法、可执行文件解析和常用示例。
 - `docs/SUMMARY.md` 索引新增本需求目录。
+
+## 补充（2026-12-10）
+
+### 1. 背景与问题
+
+`runs get --node` 已能查询 Node 的数据库执行记录，但当前实现固定调用 `GET /api/runs/{runId}/steps/{stepId}`，只返回 `step_records` 快照。运行中的 Node 尚未写最终 `rawOutput`，CLI 因此看不到正在产生的 stdout/stderr。
+
+这与 `20261208-1101_运行历史界面增强` 已采用的实时结果契约不一致：运行中先查执行结果，步骤结束后改查 step 记录查询接口。
+
+### 2. 补充范围
+
+- 仅调整 `runs get <runId|序号> --node <stepId>` 的数据来源与输出。
+- 复用现有 `GET /api/runs/{run_id}/steps/{step_id}/output`，不新增后端接口、数据库字段或前端页面改动。
+- 本节替代 `6.8.3` 中“运行中仍直接调用数据库记录接口”的旧口径；`6.8.3` 原文保留作历史记录，冲突时以本节为准。
+- 不新增 `--activation-seq` / `--retry-seq` 参数；默认定位该 `stepId` 下 `(activationSeq, retrySeq)` 最大的记录。
+- 不提供 `--follow` 持续跟随；一次查询读取到当前 EOF 即返回。
+
+### 3. 行为要求
+
+1. 先按 runId 或序号定位 Run，并在 `steps` 中校验 `stepId` 存在；不存在退出码 `7`。
+2. 调用 `GET /api/runs/{runId}/steps/{stepId}`（step 记录查询接口）取当前记录列表，并选取 `(activationSeq, retrySeq)` 最大的记录作为当前记录。
+3. 当前记录为 `waiting` 或 `running` 时，请求实时结果接口 `GET /api/runs/{runId}/steps/{stepId}/output`，并显式传入该记录的 `activationSeq`、`retrySeq`，避免查询期间切换记录。
+4. 实时结果接口返回 `200` 时，从 `stdoutOffset=0`、`stderrOffset=0` 开始读取；`hasMore=true` 时按返回的新 offset 继续读取，直到当前 EOF。
+5. 实时结果接口返回 `404 OUTPUT_NOT_FOUND`，或返回的 `status` 已不在 `waiting/running` 时，重新调用 step 记录查询接口取最终结果。
+6. 当前记录不是 `waiting/running` 时，直接使用第 2 步 step 记录查询接口返回的结果，不再请求实时结果接口。
+7. CLI 全程通过 HTTP 接口查询，不直接读取 SQLite；`RUN_NOT_FOUND` / `STEP_NOT_FOUND` 保留后端错误码并退出 `7`；`400` 仍映射 `8`，`5xx` 仍映射 `1`。
+8. 输出不暴露数据来源，不返回 `source`、`live` 等内部字段；统一按 Step 结果对象呈现。
+9. `--format json|yaml` 对两种来源均生效。
+
+### 4. 输出结构
+
+统一结构：
+
+```json
+{
+  "runId": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+  "step": "node-3",
+  "status": "running",
+  "activationSeq": 1,
+  "retrySeq": 1,
+  "result": "已产生的 stdout 文本",
+  "stderr": "",
+  "hasMore": false,
+  "records": []
+}
+```
+
+步骤结束后：
+
+```json
+{
+  "runId": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+  "step": "node-3",
+  "status": "success",
+  "activationSeq": 1,
+  "retrySeq": 1,
+  "result": "完整输出",
+  "stderr": null,
+  "hasMore": false,
+  "records": [
+    {
+      "activationSeq": 1,
+      "retrySeq": 1,
+      "status": "success",
+      "rawOutput": "完整输出"
+    }
+  ]
+}
+```
+
+- `status` 来自当前 StepRecord；`waiting/running` 表示尚未结束，其余为终态。
+- `result` 是统一结果字段：运行中取实时 stdout，已结束取该记录 `rawOutput`。
+- `stderr` 运行中取实时 stderr；已结束时数据库不单独保存 stderr，固定为 `null`，错误信息仍在 `records[].error`。
+- `records` 始终存在：运行中为空数组；已结束为按 `activationSeq/retrySeq` 倒序的完整记录。
+- `hasMore` 只表示本次实时读取是否因轮次上限被截断；步骤记录接口分支固定为 `false`。
+- 不返回 `source`、`live`、`stdoutOffset/stderrOffset` 等读取实现字段。
+
+### 5. 验收标准
+
+1. 运行中的 OP Node 执行 `runs get <runId> --node <stepId>`，`status` 为 `waiting/running`，`result` 包含执行中已产生的文本，退出码 `0`。
+2. 同一 Node 执行完成后再次查询，`status` 为终态，`result` 包含完整输出，`records[].rawOutput` 与 `result` 一致。
+3. 查询与步骤结束并发时，收到 `OUTPUT_NOT_FOUND` 后能再调 step 记录查询接口并成功输出终态结果，不把 404 暴露给用户。
+4. 输出中不存在 `source` / `live` 字段；用户只按 `status` 和 `result` 读取，不需要知道数据来自实时输出接口还是 step 记录查询接口。
+5. 已完成 Node 的 `records` 字段保留，既有消费方可继续读取详细记录。
+6. `stepId` 不存在仍退出 `7`；实时接口参数错误仍退出 `8`；服务端错误仍退出 `1`。
+7. 不新增后端接口、数据库字段、前端页面改动；Rust 测试与 CLI 集成测试通过。
+
+### 6. 本次不做
+
+- 不做实时输出落库。
+- 不做多记录批量合并输出。
+- 不做长时间跟随或断线重连。
+- 不改变 `runs get` 无 `--node` 的输出。
+- 不改变终止、重跑、导出行为。
+
+## 待确认（2026-12-10）
+
+无。输出统一为 `status + result + records`，不暴露数据来源；`--node` 不新增序列参数；实时读取为一次查询到当前 EOF。

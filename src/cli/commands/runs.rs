@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 
+const LIVE_READ_MAX_ROUNDS: usize = 1024;
+
 pub async fn dispatch(global: &GlobalArgs, cmd: RunsCmd) -> CliResult<()> {
     match cmd {
         RunsCmd::List(a) => list(global, a).await,
@@ -116,6 +118,135 @@ async fn list(global: &GlobalArgs, a: RunsListArgs) -> CliResult<()> {
     Ok(())
 }
 
+pub(crate) fn latest_step_record<'a>(run: &'a Value, step: &str) -> Option<&'a Value> {
+    run["steps"]
+        .as_array()?
+        .iter()
+        .filter(|s| s["stepId"].as_str() == Some(step))
+        .max_by_key(|s| (num(s, "activationSeq"), num(s, "retrySeq")))
+}
+
+fn offset_of(v: &Value, key: &str, fallback: u64) -> u64 {
+    v[key]
+        .as_u64()
+        .or_else(|| v[key].as_str().and_then(|s| s.parse().ok()))
+        .unwrap_or(fallback)
+}
+
+async fn read_live_output(
+    api: &ApiClient,
+    id: &str,
+    step: &str,
+    activation: i64,
+    retry: i64,
+) -> CliResult<Value> {
+    let path = format!("/api/runs/{}/steps/{}/output", id, step);
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut stdout_offset = 0u64;
+    let mut stderr_offset = 0u64;
+    let mut status = String::new();
+    let mut has_more = false;
+    for _ in 0..LIVE_READ_MAX_ROUNDS {
+        let chunk = api
+            .get_query(
+                &path,
+                &[
+                    ("activationSeq", activation.to_string()),
+                    ("retrySeq", retry.to_string()),
+                    ("stdoutOffset", stdout_offset.to_string()),
+                    ("stderrOffset", stderr_offset.to_string()),
+                ],
+            )
+            .await?;
+        if chunk["reset"].as_bool() == Some(true) {
+            stdout.clear();
+            stderr.clear();
+        }
+        stdout.push_str(chunk["stdout"].as_str().unwrap_or(""));
+        stderr.push_str(chunk["stderr"].as_str().unwrap_or(""));
+        stdout_offset = offset_of(&chunk, "stdoutOffset", stdout_offset);
+        stderr_offset = offset_of(&chunk, "stderrOffset", stderr_offset);
+        if let Some(s) = chunk["status"].as_str().filter(|s| !s.is_empty()) {
+            status = s.to_string();
+        }
+        has_more = chunk["hasMore"].as_bool() == Some(true);
+        if !has_more {
+            break;
+        }
+    }
+    Ok(json!({
+        "status": status,
+        "activationSeq": activation,
+        "retrySeq": retry,
+        "stdout": stdout,
+        "stderr": stderr,
+        "stdoutOffset": stdout_offset,
+        "stderrOffset": stderr_offset,
+        "hasMore": has_more,
+    }))
+}
+
+async fn fetch_step_records(api: &ApiClient, id: &str, step: &str) -> CliResult<Value> {
+    api.get(&format!("/api/runs/{}/steps/{}", id, step)).await
+}
+
+fn db_step_result(id: &str, step: &str, records: Value) -> Value {
+    let (status, activation, retry, result) = match records.as_array().and_then(|a| a.first()) {
+        Some(rec) => (
+            rec["status"].as_str().unwrap_or("").to_string(),
+            num(rec, "activationSeq"),
+            num(rec, "retrySeq"),
+            rec["rawOutput"].as_str().unwrap_or("").to_string(),
+        ),
+        None => (String::new(), 0, 0, String::new()),
+    };
+    json!({
+        "runId": id,
+        "step": step,
+        "status": status,
+        "activationSeq": activation,
+        "retrySeq": retry,
+        "result": result,
+        "stderr": Value::Null,
+        "hasMore": false,
+        "records": records,
+    })
+}
+
+async fn node_result(api: &ApiClient, id: &str, step: &str) -> CliResult<Value> {
+    // 先通过 step 记录查询接口取当前状态；运行中再读实时输出接口。
+    let records = fetch_step_records(api, id, step).await?;
+    let latest = records.as_array().and_then(|a| a.first());
+    let status = latest.and_then(|r| r["status"].as_str()).unwrap_or("");
+    let activation = latest.map(|r| num(r, "activationSeq")).unwrap_or(0);
+    let retry = latest.map(|r| num(r, "retrySeq")).unwrap_or(0);
+    if matches!(status, "waiting" | "running") && activation >= 1 && retry >= 1 {
+        match read_live_output(api, id, step, activation, retry).await {
+            Ok(live) if matches!(live["status"].as_str(), Some("waiting" | "running")) => {
+                return Ok(json!({
+                    "runId": id,
+                    "step": step,
+                    "status": live["status"],
+                    "activationSeq": activation,
+                    "retrySeq": retry,
+                    "result": live["stdout"],
+                    "stderr": live["stderr"],
+                    "hasMore": live["hasMore"],
+                    "records": [],
+                }));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind == "OUTPUT_NOT_FOUND" => {}
+            Err(e) => return Err(e),
+        }
+        // 实时接口 404，或返回时已终态：回到 step 记录查询接口取最终结果。
+        let records = fetch_step_records(api, id, step).await?;
+        return Ok(db_step_result(id, step, records));
+    }
+    Ok(db_step_result(id, step, records))
+}
+
 async fn get(global: &GlobalArgs, a: RunsGetArgs) -> CliResult<()> {
     let api = api(global)?;
     let id = resolve_run(&api, &super::super::run_dir(global), &a.id).await?;
@@ -123,15 +254,11 @@ async fn get(global: &GlobalArgs, a: RunsGetArgs) -> CliResult<()> {
     match a.node.as_deref().filter(|s| !s.is_empty()) {
         None => output::print_value(&run, Format::from(a.format)),
         Some(step) => {
-            let exists = run["steps"]
-                .as_array()
-                .map(|a| a.iter().any(|s| s["stepId"].as_str() == Some(step)))
-                .unwrap_or(false);
-            if !exists {
+            if latest_step_record(&run, step).is_none() {
                 return Err(CliError::not_found(format!("Run {} 不包含节点 {}", id, step)));
             }
-            let records = api.get(&format!("/api/runs/{}/steps/{}", id, step)).await?;
-            output::print_value(&json!({"runId": id, "step": step, "records": records}), Format::from(a.format))
+            let result = node_result(&api, &id, step).await?;
+            output::print_value(&result, Format::from(a.format))
         }
     }
 }

@@ -175,7 +175,10 @@ ai-automation
 ```
 
 - `runs get` 输出完整 Run，含 `steps` 摘要。
-- `--node <stepId>` 输出该 Node 的记录，按 `activationSeq/retrySeq` 倒序。
+- `--node <stepId>` 查询该 Node 的结果，统一返回 `{runId, step, status, activationSeq, retrySeq, result, stderr, hasMore, records}`，不暴露数据来源。
+- CLI 先调 step 记录查询接口取状态：`waiting/running` 时再读实时输出接口，`result` 是查询时已产生的 stdout 片段；已终态或实时接口返回 `404 OUTPUT_NOT_FOUND` 时，`result` 是 step 记录查询接口返回的 `rawOutput`。用户只需读 `status` 与 `result`，不用关心 CLI 内部走哪个接口。
+- 运行中结果不持续跟随；步骤结束后重新执行同一命令即可拿到完整结果。
+- `records` 字段始终存在：运行中为空数组，已结束时为按 `activationSeq/retrySeq` 倒序的完整记录；`stderr` 运行中为实时 stderr，已结束时为 `null`。
 - 普通终止对 `waiting` 直接取消，对 Workflow `running` 进入 `terminating`；OP 正在运行返回退出码 `8`，此时使用 `--force`。
 - `--force` 直接杀死在跑 OP 进程树并收敛。
 - 非交互 stdin 下普通终止必须传 `--yes`，否则退出 `2`。

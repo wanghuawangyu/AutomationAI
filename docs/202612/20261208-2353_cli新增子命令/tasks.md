@@ -503,3 +503,78 @@ M7: T7.1 -> T7.2a -> T7.2b -> T7.3 -> T7.4 -> T7.6 -> T7.5
 | M5 | 目标 5；验收 2、3、19 | 5.10、5.11、6.5、6.9、7.2.1 | UC-CLI-01、16、18 | DAEMON-01～08 |
 | M6 | 目标 6；验收 17 | 5.12、6.10、7.2.2、12.1 | UC-CLI-15、16、17 | SVC-01～06 |
 | M7 | 全部验收标准 | 14、16、5.15、7.7 | 全部 | 全部、SKILL-01～SKILL-05 |
+
+## 补充（2026-12-10）
+
+### 1. 增量里程碑
+
+| 编号 | 里程碑 | 目标 | 可交付成果 | 完成判据 |
+| --- | --- | --- | --- | --- |
+| M8 | 运行中 Node 查询对齐实时契约 | `runs get --node` 运行中查实时结果，终态查 step 记录接口 | `src/cli/commands/runs.rs`、测试、文档、Skill | 统一 `status/result` 输出；运行中含实时输出，完成后含完整结果；不暴露来源；回归全绿 |
+
+### 2. 增量任务
+
+#### T8.1 文档同步
+
+| 项 | 内容 |
+| --- | --- |
+| 任务 | 在 `proposal.md`、`design.md`、`use-case.md`、`test-case.md` 追加 2026-12-10 补充节；更新 `skills/ai-automation-cli/SKILL.md` 的 `runs get --node` 说明；新增 `validation.md` 留存校验结论 |
+| 涉及文件 | 本需求目录文档、`skills/ai-automation-cli/SKILL.md` |
+| 产出物 | 增量需求、设计、用例、测试、Skill 口径一致 |
+| 设计条目 | 补充 1～7 |
+| 完成判据 | 新增行为在五份文档均有落点；旧口径以“补充节替代”写明；无新增后端接口描述 |
+| 状态 | 已完成 |
+
+#### T8.2 CLI 运行中 Node 分支
+
+| 项 | 内容 |
+| --- | --- |
+| 任务 | 在 `src/cli/commands/runs.rs` 实现 `latest_step_record`、`read_live_output`、`node_result`；`runs get --node` 先调 step 记录查询接口取状态，再按状态选择实时输出接口或 step 记录查询接口；`OUTPUT_NOT_FOUND` 与终态竞态再调 step 记录查询接口 |
+| 涉及文件 | `src/cli/commands/runs.rs` |
+| 产出物 | 统一 Step 结果：`status/activationSeq/retrySeq/result/stderr/hasMore/records`；不返回 `source/live` |
+| 设计条目 | 补充 2～6 |
+| 完成判据 | 运行中 `result` 含实时 stdout；已完成 `result` 含 `rawOutput` 且 `records` 完整；数据来源不外露；参数错误/404/5xx 退出码不变；单函数不超过 120 行 |
+| 状态 | 已完成 |
+
+#### T8.3 测试
+
+| 项 | 内容 |
+| --- | --- |
+| 任务 | 在 `src/tests/cli.rs` 增加 `latest_step_record` 单测；在 `tests/ui/test_cli.py` 增加长任务运行中 `--node` 实时输出、完成后 step 记录回退用例 |
+| 涉及文件 | `src/tests/cli.rs`、`tests/ui/test_cli.py` |
+| 产出物 | 实时分支与步骤记录接口分支自动化用例 |
+| 设计条目 | 补充 7 |
+| 完成判据 | 运行中断言 `status=waiting/running` 且 `result` 含标记；完成后断言终态 `status`、`result` 含完整标记且 `records` 非空；输出无 `source/live`；不存在的 stepId 退出 7 |
+| 状态 | 已完成 |
+
+#### T8.4 回归与验证
+
+| 项 | 内容 |
+| --- | --- |
+| 任务 | 执行 `cargo check --all-targets`、`cargo test`、相关 CLI 集成测试；核对 `runs get` 无 `--node` 输出不变；回写任务状态与 `validation.md` |
+| 涉及文件 | `tasks.md`、`validation.md` |
+| 产出物 | 测试记录与增量校验结论 |
+| 设计条目 | 补充 7 |
+| 完成判据 | 编译通过；新增用例通过；既有 CLI/Rust 用例无回归；验证方式与结果写入 `validation.md` |
+| 状态 | 已完成 |
+
+#### T8.5 代码审查与修复
+
+| 项 | 内容 |
+| --- | --- |
+| 任务 | 按任务覆盖、文档一致、边界异常、兼容性、风格约束、用例可执行性逐项审查；修复阻断与建议项 |
+| 涉及文件 | 本次改动文件 |
+| 产出物 | 审查结论与修复记录 |
+| 设计条目 | 补充 2～7 |
+| 完成判据 | 无阻断项；建议项已修复或记录；审查结论写入 `validation.md` |
+| 状态 | 已完成 |
+
+### 3. 增量追溯
+
+| 需求条目 | 设计章节 | 用例 | 测试 |
+| --- | --- | --- | --- |
+| 运行中先查实时结果 | 补充 2、3 | UC-CLI-20 | RUN-16 |
+| 终态查 step 记录 | 补充 2、5 | UC-CLI-20 | RUN-17 |
+| 输出统一、不暴露来源 | 补充 4、6 | UC-CLI-20 | RUN-16、RUN-17 |
+| 错误码不变 | 补充 5 | UC-CLI-20 | RUN-09、ERR-01～ERR-03 |
+| Skill 说明同步 | 补充 1 | UC-CLI-19 | SKILL-05 |

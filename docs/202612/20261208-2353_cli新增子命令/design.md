@@ -1243,3 +1243,148 @@ Ctrl+C / SIGTERM / SCM Stop
 | 错误码 | 5.2、7.5、10 | UC-CLI-17 | ERR-01～ERR-08 |
 | 兼容性 | 13 | UC-CLI-18 | REG-01～REG-03 |
 | CLI 使用 Skill | 5.15、7.7 | UC-CLI-19 | SKILL-01～SKILL-05 |
+
+## 补充（2026-12-10）
+
+### 1. 适用范围与替代关系
+
+- 本节只调整 `src/cli/commands/runs.rs` 的 `runs get --node` 分支。
+- 替代 `5.8` 中“有 `--node`：先查 Run，再 `GET /api/runs/{id}/steps/{stepId}`”的旧流程，以及 `6.5` 的旧时序。
+- 复用 `src/cli/http.rs::ApiClient::get_query` 与现有实时结果接口，不修改后端 `src/api/run.rs`、数据库或前端页面。
+- `RunsGetArgs` 不新增字段；仍只有 `id`、`--node`、`--format`。
+
+### 2. 数据来源判定
+
+```text
+CLI runs get <runId|序号> --node <stepId>
+  → resolve_run
+  → GET /api/runs/{runId}                     # 仅校验 stepId 存在
+  → GET /api/runs/{runId}/steps/{stepId}      # 先查 step 状态与记录
+  → 取该 stepId 下 (activationSeq, retrySeq) 最大的记录
+      ├─ status = waiting / running
+      │    → GET /api/runs/{runId}/steps/{stepId}/output
+      │       ?activationSeq=<a>&retrySeq=<r>
+      │       &stdoutOffset=0&stderrOffset=0
+      │       ├─ 200 → 持续读取 hasMore，组装统一 Step 结果
+      │       ├─ 404 OUTPUT_NOT_FOUND → 再调 steps 记录接口，组装统一结果
+      │       └─ 200 但 status 已终态 → 再调 steps 记录接口，组装统一结果
+      └─ status = success / failed / timeout / cancelled
+           → 直接用第 2 次请求的记录组装统一 Step 结果
+```
+
+判定使用 step 记录查询接口返回的最新记录；数据来源只影响内部取值，不进入输出结构。CLI 全程走 HTTP 接口，不直接访问 SQLite。
+
+### 3. 实时读取
+
+新增内部函数：
+
+```rust
+pub(crate) fn latest_step_record<'a>(run: &'a Value, step: &str) -> Option<&'a Value>;
+
+async fn read_live_output(
+    api: &ApiClient,
+    run_id: &str,
+    step_id: &str,
+    activation: i64,
+    retry: i64,
+) -> CliResult<Value>;
+
+async fn node_result(
+    api: &ApiClient,
+    run_id: &str,
+    step_id: &str,
+) -> CliResult<Value>;
+```
+
+`read_live_output` 规则：
+
+1. 首轮传 `stdoutOffset=0`、`stderrOffset=0`，并显式传 `activationSeq/retrySeq`。
+2. 每轮把 `stdout`、`stderr` 追加到累计字符串；`reset=true` 时先清空累计内容。
+3. 用响应的 `stdoutOffset`、`stderrOffset` 作为下一轮 offset；缺失时保留上一轮值。
+4. `hasMore=true` 时立即续读；最多 `1024` 轮。
+5. 达到轮次上限时返回已读内容，并保留 `hasMore=true`。
+6. 返回内部对象字段：`status`、`activationSeq`、`retrySeq`、`stdout`、`stderr`、`stdoutOffset`、`stderrOffset`、`hasMore`。
+7. `get_query` 的 `OUTPUT_NOT_FOUND` 由 `node_result` 捕获并再调 step 记录查询接口；其他错误原样返回。
+
+`node_result` 先调用 step 记录查询接口取状态，再按状态分流，并把两种来源归一：
+
+- 实时分支：`status=response.status`，`result=累计 stdout`，`stderr=累计 stderr`，`hasMore=response.hasMore`，`records=[]`。
+- 步骤记录接口分支：取记录列表第一条（接口已按 `activationSeq/retrySeq` 倒序），`status=record.status`，`activationSeq/retrySeq` 取该记录，`result=record.rawOutput`，`stderr=null`，`hasMore=false`，`records=完整列表`。
+
+### 4. 输出结构
+
+统一结构：
+
+```json
+{
+  "runId": "...",
+  "step": "node-3",
+  "status": "running",
+  "activationSeq": 1,
+  "retrySeq": 1,
+  "result": "已产生的 stdout 文本",
+  "stderr": "",
+  "hasMore": false,
+  "records": []
+}
+```
+
+步骤结束后：
+
+```json
+{
+  "runId": "...",
+  "step": "node-3",
+  "status": "success",
+  "activationSeq": 1,
+  "retrySeq": 1,
+  "result": "完整输出",
+  "stderr": null,
+  "hasMore": false,
+  "records": [ ... ]
+}
+```
+
+- `status` 来自当前 StepRecord；`waiting/running` 表示尚未结束，其余为终态。
+- `result` 是统一结果字段：运行中取实时 stdout，已结束取最新记录 `rawOutput`。
+- `stderr` 运行中取实时 stderr；数据库不单独保存 stderr，已结束时固定 `null`，错误信息仍在 `records[].error`。
+- `records` 始终存在：运行中为空数组；已结束为完整记录列表。
+- `hasMore` 只表示实时读取是否因轮次上限被截断；步骤记录接口分支固定 `false`。
+- 不返回 `source`、`live`、`stdoutOffset/stderrOffset` 等读取实现字段。
+- 不把实时 stdout/stderr 写进合成 record，避免与 `rawOutput`、`exitCode` 等数据库字段混淆；统一结果只在根字段呈现。
+
+### 5. 错误与竞态
+
+| 场景 | 处理 |
+| --- | --- |
+| Run 不存在 | `resolve_run` 或 `GET /api/runs/{id}` 返回 404，退出 7 |
+| `stepId` 不在 `steps` | `CliError::not_found`，退出 7 |
+| 实时接口 `OUTPUT_NOT_FOUND` | 再调 step 记录查询接口 |
+| 实时接口 200 但 `status` 已终态 | 丢弃实时结果，再调 step 记录查询接口 |
+| 实时接口 `STEP_NOT_FOUND` / `RUN_NOT_FOUND` | 保留后端 code，退出 7 |
+| 实时接口 400 | 保留 `VALIDATION_ERROR`，退出 8 |
+| 实时接口 500 | 保留 `INTERNAL_ERROR`，退出 1 |
+| 再调 step 记录查询接口仍无记录 | 输出 `status=""`、`result=""`、空 `records`，保持既有空结果行为 |
+
+竞态处理：
+
+- 使用 step 记录查询接口返回的 `activationSeq/retrySeq` 固定记录，避免实时接口缺省取到另一条记录。
+- 如果读取过程中步骤结束，下一轮返回 `OUTPUT_NOT_FOUND`，`node_result` 捕获后再调 step 记录查询接口，用户只看到最终结果。
+- 如果实时接口首轮就返回 200 且 `status` 已终态，再调 step 记录查询接口，不输出可能不完整的片段。
+
+### 6. 兼容性
+
+- `runs get` 无 `--node` 完全不变。
+- `runs get --node` 的步骤记录接口分支保留 `{runId, step, records}`，新增 `status`、`activationSeq`、`retrySeq`、`result`、`stderr`、`hasMore`，属于向后兼容加字段。
+- 运行中分支由旧的 `records: []` 变为统一结果字段；`records` 仍为空数组。
+- 输出不出现 `source` / `live`；调用方只按 `status` 和 `result` 读取。
+- `--format json|yaml` 只影响序列化，不影响数据来源判定。
+
+### 7. 测试点
+
+- 单元：`latest_step_record` 在多个 `activationSeq/retrySeq` 中选最大；同 stepId 单条；无匹配。
+- 集成：长任务运行中 `runs get --node` 返回 `status=waiting/running`，`result` 含首段输出，`records=[]`。
+- 集成：任务完成后同一命令返回终态 `status`，`result` 与 `records[].rawOutput` 含完整输出。
+- 集成：输出对象不含 `source` / `live` 字段。
+- 集成：不存在的 `stepId` 仍退出 7。
+- 回归：`runs get` 无 `--node` 输出不变；`cargo test` 全绿。
