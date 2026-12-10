@@ -100,7 +100,7 @@
         <div class="cfg-note" id="cfgNote" style="display:none"></div>
         <div class="foot-actions">
           <button class="btn btn-primary" onclick="save()">保存</button>
-          <span class="save-tip" id="saveTip">✓ 已保存（配置即时生效；Worker 池大小于重启后生效）</span>
+          <span class="save-tip" id="saveTip">✓ 已保存（配置即时生效；日志配置与 Worker 池大小于重启后生效）</span>
         </div>
         <div class="src-info" id="srcInfo"></div>
       </div>
@@ -115,7 +115,7 @@
 // 注意：本页缓存变量用 CFG，**不可命名为 SETTINGS**，否则会覆盖 api.js 数据源的全局 SETTINGS（导致接口返回 null）
 // GROUPS 仅承载展示元数据（label / desc / unit / type / mode），不包含任何配置值 / 上限 / 枚举清单 ——
 // 上限与枚举可选值 = 接口 __meta.limits / __meta.enums（api.js 全局 SETTING_LIMITS / ENUM_OPTIONS），界面不硬编码
-// mode: dyn=即时生效  ro=只读（当前无 restart 项；Worker 池大小重启生效仅在 job_queue_running_max 的 desc 注明）
+// mode: dyn=即时生效  restart=重启后生效  ro=只读（日志级别/绕接与 Worker 池大小重启生效）
 var CFG = null;   // 由 mockFetch('/api/settings') 填充（当前配置快照）
 const GROUPS = [
   { id:'general', name:'通用', icon:'🛠', desc:'系统级基础配置，db_path / workspace_root 由 runDir（-c 运行目录）推导，只读展示', note:null,
@@ -168,8 +168,8 @@ const GROUPS = [
     ]},
   { id:'log', name:'日志', icon:'📄', desc:'日志配置（绕接为 zip，无保留天数，按最大文件数）', note:'日志绕接文件名规则：<code>{日志名}-{YYYYMMDDHHMMSS}{三位毫秒}.zip</code>',
     items:[
-      {key:'log_level', label:'应用日志级别', type:'enum', mode:'dyn', desc:'动态调整日志输出级别，无需重启。可选值 = 接口 __meta.enums（log.log_level）。'},
-      {key:'log_max_files', label:'最大绕接 zip 文件数', type:'num', mode:'dyn', desc:'应用日志绕接为 zip 后保留的最大文件数，超限删最旧。'}
+      {key:'log_level', label:'应用日志级别', type:'enum', mode:'restart', desc:'应用日志输出级别；启动时读取，修改后需重启进程。可选值 = 接口 __meta.enums（log.log_level）。'},
+      {key:'log_max_files', label:'最大绕接 zip 文件数', type:'num', mode:'restart', desc:'应用日志绕接为 zip 后保留的最大文件数；启动时读取，修改后需重启进程。'}
     ]}
 ];
 
@@ -177,7 +177,7 @@ let current = 'general';
 
 function badgeHtml(m){
   if(m==='dyn') return '<span class="cfg-badge badge-dyn">即时生效</span>';
-  if(m==='restart') return '<span class="cfg-badge badge-restart">🔄 重启后生效</span>';   // 预留分支：当前无 restart 项
+  if(m==='restart') return '<span class="cfg-badge badge-restart">🔄 重启后生效</span>';
   return '<span class="cfg-badge badge-ro">只读</span>';
 }
 function controlHtml(it, val, gid){

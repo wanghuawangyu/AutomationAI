@@ -85,13 +85,16 @@ pub fn cleanup_engine_events(conn: &Connection, retention_days: i64, now_ms: i64
     let soft = conn
         .execute(
             "UPDATE engine_events SET soft_deleted_at_ms=?2 \
-             WHERE processed=1 AND soft_deleted_at_ms IS NULL AND CAST(created_at_ms AS INTEGER) < ?1",
+             WHERE processed=1 AND soft_deleted_at_ms IS NULL AND CAST(created_at_ms AS INTEGER) < ?1 \
+               AND run_id IN (SELECT run_id FROM job_runs WHERE status IN ('success','failed','cancelled','timeout'))",
             params![soft_cutoff, now_ms],
         )
         .unwrap_or(0);
     let hard = conn
         .execute(
-            "DELETE FROM engine_events WHERE soft_deleted_at_ms IS NOT NULL AND CAST(created_at_ms AS INTEGER) < ?1",
+            "DELETE FROM engine_events \
+             WHERE soft_deleted_at_ms IS NOT NULL AND CAST(created_at_ms AS INTEGER) < ?1 \
+               AND run_id IN (SELECT run_id FROM job_runs WHERE status IN ('success','failed','cancelled','timeout'))",
             params![hard_cutoff],
         )
         .unwrap_or(0);

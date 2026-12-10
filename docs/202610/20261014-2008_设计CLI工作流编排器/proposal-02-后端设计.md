@@ -191,7 +191,7 @@ trait ClientRepo {
 | Run 日志 | `{run}/logs/runs/{runId}.log` | 每次执行的完整 stdout/stderr |
 | 操作审计 | DB 或日志文件 | CRUD 操作记录 |
 
-日志级别通过 `ai-automation.json` 的 `log_level` **动态调整**（无需重启）。
+日志级别与绕接保留数通过 `ai-automation.json` 的 `log_level` / `log_max_files` 在**启动时读取**，修改后需重启进程。
 应用日志绕接为 zip 后按**最大文件数**（`log_max_files`）保留，不设保留天数；绕接文件名：`{日志名}-{YYYYMMDDHHMMSS}{三位毫秒}.zip`。
 
 ---

@@ -155,6 +155,7 @@ impl Settings {
                     if let Some((_, max)) = LIMITS.iter().find(|(key, _)| key == &gk) {
                         match val.parse::<i64>() {
                             Ok(v) => {
+                                if v < 0 { errs.push(format!("{}={}（不能为负数）", gk, v)); continue; }
                                 let exempt = gk == "engine.max_loop_multiplier" && v == 0;
                                 if !exempt && v > *max { errs.push(format!("{}={}（上限 {}）", gk, v, max)); }
                             }
@@ -239,6 +240,7 @@ impl Settings {
         }
     }
     pub fn log_max_files(&self) -> usize { self.get_num("log.log_max_files").unwrap_or(10).max(1) as usize }
+    pub fn worker_pool_size(&self) -> usize { self.get_num("worker.worker_pool_size").unwrap_or(15).max(1) as usize }
     pub fn worker_max_concurrency(&self) -> usize { self.get_num("worker.worker_max_concurrency").unwrap_or(15).max(1) as usize }
 }
 

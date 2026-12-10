@@ -132,7 +132,7 @@ pub async fn op_execute(State(app): State<std::sync::Arc<App>>, Path(id): Path<S
     if waiting_full(&app) { return err(StatusCode::CONFLICT, "CONCURRENCY_CONFLICT", "全局 waiting 队列已达上限"); }
     let run_id = match engine::create_virtual_run(&app, "op", &op, &inputs, &ws, Some(&cid), "single_op") {
         Some(r) => r,
-        None => return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "创建运行失败"),
+        None => return err(StatusCode::CONFLICT, "CONCURRENCY_CONFLICT", "全局 waiting 队列已达上限"),
     };
     engine::spawn_run(app.clone(), run_id.clone());
     ok(json!({ "runId": run_id }))

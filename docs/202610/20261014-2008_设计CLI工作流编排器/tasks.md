@@ -141,7 +141,7 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 | T4.1 | `-c <run-dir>` 解析 + 默认 `~/.ai-automation` | proposal-02 §9 / crud-06 〇 | 未指定走默认 |
 | T4.2 | 路径展开：`~` → 家目录绝对路径，按平台分隔符；**后端统一拼路径** | crud-06 〇/3.3 | 接口下发即绝对路径 |
 | T4.3 | `tracing` + `tracing-subscriber` 结构化日志初始化 | proposal-02 §7 | `{run}/logs/app-{date}.log` |
-| T4.4 | 日志级别动态调整（消费 `log_level`，即时生效） | crud-06 一 | 改配置即时切换 |
+| T4.4 | 日志级别启动时读取（消费 `log_level`，重启生效） | crud-06 一 | 改配置后重启切换 |
 | T4.5 | 日志绕接为 zip，按 `log_max_files` 保留、超限删最旧 | crud-06「日志绕接」 | 文件名 `{日志名}-{YYYYMMDDHHMMSS}{三位毫秒}.zip` |
 | T4.6 | Run 日志 `{run}/logs/runs/{runId}.log`（不滚动、不参与 zip） | proposal-02 §7 / crud-06 | 每 Run 一份 |
 | T4.7 | Run 日志随运行历史清理（受 `history_max_*` 约束） | crud-06 | 记录删除同步删日志 |
@@ -168,7 +168,7 @@ docs/202610/20261014-2008_设计CLI工作流编排器/           # 本设计文�
 | T5.10 | `GET /api/system/status`（status/uptimeMs/activeRuns） | crud-06 3.1 | 恒 200 |
 | T5.11 | `GET /api/system/version`（`{version}`） | crud-06 3.2 | config/db 版本不在此 |
 | T5.12 | `GET /api/workspaces`（`job_runs.workspace` 去重 + 最近使用倒序，`limit/keyword`） | crud-06 3.6；D6 | - |
-| T5.13 | 动态生效分发（`log_level` 即时；`runner_*` 下次调度；`history_max_*` 下次清理等分档） | crud-06 一/四 | 明确即时效 vs 下次生效 |
+| T5.13 | 生效分发（`log_level` / `log_max_files` 重启；`runner_*` 下次扫描；`history_max_*` 下次清理等分档） | crud-06 一/四 | 明确重启 vs 下次生效 |
 
 ---
 

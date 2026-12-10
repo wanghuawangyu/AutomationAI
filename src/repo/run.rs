@@ -417,6 +417,31 @@ pub fn count_runs_status(conn: &Connection, statuses: &[&str]) -> i64 {
     let sql = format!("SELECT COUNT(*) FROM job_runs WHERE status IN ({})", placeholders.join(","));
     conn.query_row(&sql, rusqlite::params_from_iter(statuses.iter().copied()), |r| r.get(0)).unwrap_or(0)
 }
+
+/// Runner 单轮候选：按入队时间 FIFO 取 waiting Run；`limit=None` 表示取全部。
+pub fn waiting_run_ids(conn: &Connection, limit: Option<i64>) -> Vec<String> {
+    // 只恢复由 Engine 正常入队（有 engine_start 事件）的 Run；缺少入队事件的脏数据不调度。
+    let base = "SELECT r.run_id FROM job_runs r WHERE r.status='waiting' \
+                AND EXISTS (SELECT 1 FROM engine_events e WHERE e.run_id=r.run_id AND e.event_type='engine_start') \
+                ORDER BY CAST(r.created_at_ms AS INTEGER), r.run_id";
+    let sql = match limit {
+        Some(_) => format!("{} LIMIT ?1", base),
+        None => base.to_string(),
+    };
+    let mut st = match conn.prepare(&sql) { Ok(v) => v, Err(_) => return Vec::new() };
+    let rows: Vec<String> = if let Some(n) = limit {
+        match st.query_map(params![n], |r| r.get::<_, String>(0)) {
+            Ok(v) => v.filter_map(|x| x.ok()).collect(),
+            Err(_) => Vec::new(),
+        }
+    } else {
+        match st.query_map([], |r| r.get::<_, String>(0)) {
+            Ok(v) => v.filter_map(|x| x.ok()).collect(),
+            Err(_) => Vec::new(),
+        }
+    };
+    rows
+}
 pub fn job_has_active(conn: &Connection, job_id: &str) -> bool {
     conn.query_row("SELECT 1 FROM job_runs WHERE job_id=?1 AND status IN ('waiting','running','terminating') LIMIT 1",
         params![job_id], |_| Ok(())).is_ok()

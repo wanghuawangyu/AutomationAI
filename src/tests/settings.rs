@@ -179,6 +179,10 @@ fn ut_009_update_enforces_limits_with_multiplier_zero_exempt() {
         .update(&json!({"op": {"op_import_max_bytes": "999999999"}}))
         .unwrap_err();
     assert!(e.contains("上限"), "{}", e);
+    let e = s
+        .update(&json!({"history": {"job_queue_running_max": "-1"}}))
+        .unwrap_err();
+    assert!(e.contains("负数"), "{}", e);
     // multiplier=0（禁用回跳上限派生）为合法豁免值
     s.update(&json!({"engine": {"max_loop_multiplier": "0"}}))
         .unwrap();

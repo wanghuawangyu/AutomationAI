@@ -380,3 +380,25 @@ fn ut_list_006_failed_steps_by_run_ids() {
     assert_eq!(failed.get("r1").unwrap()["stepId"], json!("s1"));
     assert!(failed.get("r2").is_none());
 }
+
+/// Runner 单轮候选：只取 waiting，按 created_at_ms FIFO，LIMIT 生效
+#[test]
+fn ut_waiting_run_ids_fifo_and_limit() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE job_runs(run_id TEXT, status TEXT, created_at_ms TEXT);
+         CREATE TABLE engine_events(run_id TEXT, event_type TEXT);
+         INSERT INTO job_runs VALUES('r3','waiting','300');
+         INSERT INTO job_runs VALUES('r1','waiting','100');
+         INSERT INTO job_runs VALUES('r2','waiting','200');
+         INSERT INTO job_runs VALUES('r4','running','50');
+         INSERT INTO job_runs VALUES('r5','waiting','10');
+         INSERT INTO engine_events VALUES('r1','engine_start');
+         INSERT INTO engine_events VALUES('r2','engine_start');
+         INSERT INTO engine_events VALUES('r3','engine_start');
+         INSERT INTO engine_events VALUES('r4','engine_start');",
+    ).unwrap();
+    assert_eq!(waiting_run_ids(&conn, Some(2)), vec!["r1".to_string(), "r2".to_string()]);
+    assert_eq!(waiting_run_ids(&conn, None), vec!["r1".to_string(), "r2".to_string(), "r3".to_string()]);
+    assert!(waiting_run_ids(&conn, Some(0)).is_empty());
+}

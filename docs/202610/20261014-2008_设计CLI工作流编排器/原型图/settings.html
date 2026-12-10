@@ -202,7 +202,7 @@ const GROUPS = [
     ]},
   { id:'log', name:'日志', icon:'📄', desc:'日志配置（绕接为 zip，无保留天数，按最大文件数）', note:'日志绕接文件名规则：<code>{日志名}-{YYYYMMDDHHMMSS}{三位毫秒}.zip</code>',
     items:[
-      {key:'log_level', label:'应用日志级别', type:'enum', mode:'dyn', options:['debug','info','warn','error'], desc:'动态调整日志输出级别，无需重启。'},
+      {key:'log_level', label:'应用日志级别', type:'enum', mode:'restart', options:['debug','info','warn','error'], desc:'启动时读取，修改后需重启进程。'},
       {key:'log_max_files', label:'最大绕接 zip 文件数', type:'num', mode:'dyn', desc:'应用日志绕接为 zip 后保留的最大文件数，超限删最旧。'}
     ]}
 ];

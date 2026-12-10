@@ -10,8 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::RwLock;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, RwLock, Semaphore};
 use tokio::time::{sleep, Duration};
 use tokio_cron_scheduler::{Job, JobScheduler};
 use chrono::Local;
@@ -32,9 +31,11 @@ pub struct App {
     pub static_dir: PathBuf,
     pub live: Mutex<HashMap<String, Arc<LiveRun>>>,
     pub force_inflight: tokio::sync::Mutex<HashSet<String>>,
-    /// Task Runner 单轮并发准入：上限 = runner_batch_size（与 running_max 共同约束实际启动数）。
-    pub runner_gate: Arc<Semaphore>,
-    /// Worker 并发上限：同时执行的 OP 数 = worker_max_concurrency（启动时按配置初始化）。
+    /// Task Runner 唤醒信号：新建 waiting Run 后立即触发一轮扫描。
+    pub runner_notify: Arc<Notify>,
+    /// 已被 Runner 准入、尚未结束的 Run（含已准入但首个 step 尚未落库的极短窗口）。
+    pub runner_active: Mutex<HashSet<String>>,
+    /// Worker 并发上限：同时执行的 OP 数 = min(worker_pool_size, worker_max_concurrency)。
     pub worker_sem: Arc<Semaphore>,
     pub started_at: i64,
     pub shutdown: tokio::sync::watch::Sender<bool>,
@@ -115,46 +116,87 @@ where F: FnOnce(&rusqlite::Connection) -> T {
     f(&conn)
 }
 
-// ==================== Run 启动（Runner：并发配额 + waiting→running） ====================
-pub fn spawn_run(app: Arc<App>, run_id: String) {
-    tokio::spawn(async move {
-        // 单轮准入：受 runner_batch_size 限制；拿到槽位后按 running_max 等待容量，再交给执行循环。
-        let _batch = match app.runner_gate.clone().acquire_owned().await {
-            Ok(p) => p,
-            Err(_) => return,
-        };
-        loop {
-            let live = app.live_of(&run_id);
-            if live.cancel.load(Ordering::SeqCst) {
-                if live.force_pending.load(Ordering::SeqCst) {
-                    return;
-                }
-                engine_finalize(&app, &live, &run_id, "cancelled", Some("cancelled"), None, None).await;
-                app.live.lock().unwrap().remove(&run_id);
-                return;
-            }
-            let (running, rmax) = db(&app, |c| {
-                let n = repo::count_runs_status(c, &["running", "terminating"]);
-                (n, app.settings_snapshot().running_max())
-            });
-            if running < rmax {
-                break;   // run 保持 waiting；running 状态由首个 step 落库时翻转（running ⇒ step 已存在）
-            }
-            let poll = app.settings_snapshot().runner_poll_interval_ms();
-            sleep(Duration::from_millis(poll)).await;
+// ==================== Run 启动（Runner：per-round batch + running_max） ====================
+/// 新建 waiting Run 后仅唤醒 Runner；实际派发统一由 `spawn_runner` 的扫描循环完成，
+/// 这样 `runner_batch_size` 才能真实约束「单轮最多取多少条 waiting 候选」。
+pub fn spawn_run(app: Arc<App>, _run_id: String) {
+    app.runner_notify.notify_one();
+}
+
+struct RunnerSlot {
+    app: Arc<App>,
+    run_id: String,
+}
+
+impl Drop for RunnerSlot {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.app.runner_active.lock() {
+            active.remove(&self.run_id);
         }
-        drop(_batch);
-        let kind: String = db(&app, |c| {
-            c.query_row("SELECT target_kind FROM job_runs WHERE run_id=?1", rusqlite::params![run_id], |r| r.get(0)).unwrap_or_default()
-        });
-        if kind == "op" { drive_op(app.clone(), run_id.clone()).await; } else { drive_wf(app.clone(), run_id.clone()).await; }
-        let status: Option<String> = db(&app, |c| c.query_row(
-            "SELECT status FROM job_runs WHERE run_id=?1", rusqlite::params![run_id], |r| r.get(0)).ok());
-        let terminal = matches!(status.as_deref(), Some("success") | Some("failed") | Some("timeout") | Some("cancelled"));
-        if terminal || !app.force_pending(&run_id) {
-            app.live.lock().unwrap().remove(&run_id);
+        // 终态 Run 清理 live 表；force 未收敛的 Run 仍保留，供强制终止继续处理。
+        self.app.forget_live_if_terminal(&self.run_id);
+        self.app.runner_notify.notify_one();
+    }
+}
+
+/// Runner 常驻扫描：每轮按 created_at FIFO 取 `runner_batch_size` 条 waiting，
+/// 在 `job_queue_running_max` 配额内准入；空闲时按 `runner_poll_interval_ms` 轮询，新建 Run 会立即唤醒。
+pub fn spawn_runner(app: Arc<App>, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+    tokio::spawn(async move {
+        loop {
+            let poll = app.settings_snapshot().runner_poll_interval_ms();
+            tokio::select! {
+                _ = app.runner_notify.notified() => {}
+                _ = sleep(Duration::from_millis(poll)) => {}
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() { break; }
+                }
+            }
+            if *shutdown.borrow() { break; }
+            fill_runner(&app).await;
         }
     });
+}
+
+async fn fill_runner(app: &Arc<App>) {
+    let batch = app.settings_snapshot().runner_batch_size();
+    let mut admitted_total = 0usize;
+    loop {
+        let s = app.settings_snapshot();
+        let max = s.running_max().max(0) as usize;
+        if max == 0 { return; }
+        let active_count = app.runner_active.lock().map(|v| v.len()).unwrap_or(0);
+        if active_count >= max { return; }
+        let remaining = batch.saturating_sub(admitted_total);
+        let want = remaining.min(max - active_count);
+        if want == 0 { return; }
+        // active 中的 Run 仍可能是 waiting（首个 step 尚未落库）；多取一些避免它们占满窗口。
+        let fetch = want.saturating_add(active_count).min(10_000) as i64;
+        let candidates = db(app, |c| repo::waiting_run_ids(c, Some(fetch)));
+        if candidates.is_empty() { return; }
+        let mut started = 0usize;
+        for run_id in candidates {
+            if admitted_total >= batch { return; }
+            let mut active = match app.runner_active.lock() { Ok(v) => v, Err(_) => return };
+            if active.len() >= max { return; }
+            if !active.insert(run_id.clone()) { continue; }
+            drop(active);
+            let app2 = app.clone();
+            let id2 = run_id.clone();
+            tokio::spawn(async move {
+                let _slot = RunnerSlot { app: app2.clone(), run_id: id2.clone() };
+                let kind: String = db(&app2, |c| {
+                    c.query_row("SELECT target_kind FROM job_runs WHERE run_id=?1", rusqlite::params![id2], |r| r.get(0)).unwrap_or_default()
+                });
+                if kind == "op" { drive_op(app2.clone(), id2.clone()).await; }
+                else { drive_wf(app2.clone(), id2.clone()).await; }
+            });
+            started += 1;
+            admitted_total += 1;
+        }
+        // 本轮候选全是已被其它轮准入的 Run，或已无更多 waiting：交给下一轮唤醒。
+        if started < want || admitted_total >= batch { return; }
+    }
 }
 
 /// 所有 Engine 终态写入的唯一入口：与强制终止的写锁互斥，pending 时放弃。
@@ -164,7 +206,24 @@ async fn engine_finalize(app: &App, live: &LiveRun, run_id: &str, status: &str,
     if live.force_pending.load(Ordering::SeqCst) {
         return 0;
     }
-    db(app, |c| repo::finalize_run(c, run_id, status, terminated_by, timeout_step, timeout_op))
+    let n = db(app, |c| repo::finalize_run(c, run_id, status, terminated_by, timeout_step, timeout_op));
+    if n > 0 {
+        if status == "success" {
+            // 成功 Run 完成即物理删除本 Run 事件（crud-06）。
+            db(app, |c| repo::delete_engine_events_for_run(c, run_id));
+        } else {
+            db(app, |c| repo::record_engine_event(
+                c, run_id, "terminate", None, None,
+                &serde_json::json!({
+                    "status": status,
+                    "terminatedBy": terminated_by,
+                    "timeoutStepId": timeout_step,
+                    "timeoutOpName": timeout_op,
+                }),
+            ));
+        }
+    }
+    n
 }
 
 fn load_run(app: &App, run_id: &str) -> Option<Value> {
@@ -223,6 +282,8 @@ async fn drive_op(app: Arc<App>, run_id: String) {
             return;
         }
     }
+    db(&app, |c| repo::record_engine_event(c, &run_id, "dispatch_step", Some(&step_id), None,
+        &serde_json::json!({"activation": activation, "retry": retry})));
     let out = executor::execute(&client, &op, &run["inputs"], &workspace, timeout_ms, &ids).await;
     let n = {
         let _gate = live.dispatch_gate.read().await;
@@ -235,6 +296,8 @@ async fn drive_op(app: Arc<App>, run_id: String) {
     };
     if n > 0 {
         executor::cleanup_result_dir(&ids);
+        db(&app, |c| repo::record_engine_event(c, &run_id, "step_completed", Some(&step_id), Some(out.status),
+            &serde_json::json!({"exitCode": out.exit_code, "timedOut": out.timed_out})));
     }
     if n == 0 { return; }
     let (status, tby, ts, to) = match out.status {
@@ -482,6 +545,8 @@ async fn run_node_once(app: Arc<App>, run_id: String, node: Value) -> (String, S
             }
             rid
         };
+        db(&app, |c| repo::record_engine_event(c, &run_id, "dispatch_step", Some(&nid), None,
+            &serde_json::json!({"activation": activation, "retry": retry_seq})));
         let timeout_ms = op["timeoutSeconds"].as_i64().unwrap_or(60) * 1000;
         let ids = executor::ExecIds { run_id: &run_id, step_id: &nid, activation, retry: retry_seq };
         // 未绑定/不存在 Client：该步直接失败，绝不静默回退为 bash 执行
@@ -506,6 +571,8 @@ async fn run_node_once(app: Arc<App>, run_id: String, node: Value) -> (String, S
         // 强制终止或条件更新未命中时保留目录，交给强制终止处理器读取/清理。
         if n > 0 {
             executor::cleanup_result_dir(&ids);
+            db(&app, |c| repo::record_engine_event(c, &run_id, "step_completed", Some(&nid), Some(out.status),
+                &serde_json::json!({"activation": activation, "retry": retry_seq, "exitCode": out.exit_code, "timedOut": out.timed_out})));
         }
         if n == 0 {
             return (nid.clone(), "cancelled".into());
@@ -527,6 +594,8 @@ async fn run_node_once(app: Arc<App>, run_id: String, node: Value) -> (String, S
         let matched = (on == "failure" && out.status == "failed") || (on == "success" && out.status == "success");
         if matched && attempts_in_act < max_retry {
             let backoff = retry_backoff(&retry_cfg, attempts_in_act);
+            db(&app, |c| repo::record_engine_event(c, &run_id, "apply_retry", Some(&nid), Some(out.status),
+                &serde_json::json!({"activation": activation, "retry": retry_seq, "backoffMs": backoff})));
             sleep(Duration::from_millis(backoff.min(1200) as u64)).await;
             retry_seq += 1;
             continue;
@@ -778,13 +847,28 @@ pub fn create_run_for_job(app: &App, job: &Value, triggered_by: &str) -> Option<
     let jv = job["version"].as_i64();
     let inputs = serde_json::to_string(&job["inputs"]).unwrap_or("{}".into());
     let workspace = job["workspace"].as_str().unwrap_or("").to_string();
-    db(app, |c| {
-        c.execute(
-            "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,job_name,triggered_by,target_kind,target_id,target_version,target_name,name,inputs,workspace,status,created_at_ms,updated_at_ms)
-             VALUES(?1,?2,'persistent',?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'waiting',?13,?13)",
-            rusqlite::params![run_id, job_id, jv, name, triggered_by, target_kind, target_id, target_version, target_name, name, inputs, workspace, now],
-        ).unwrap();
+    let waiting_max = app.settings_snapshot().waiting_max();
+    let created = db(app, |c| {
+        // BEGIN IMMEDIATE 串行化 waiting 计数与插入，避免多连接 check-then-insert 竞态。
+        if c.execute_batch("BEGIN IMMEDIATE").is_err() { return false; }
+        let ok = repo::count_runs_status(c, &["waiting"]) < waiting_max
+            && c.execute(
+                "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,job_name,triggered_by,target_kind,target_id,target_version,target_name,name,inputs,workspace,status,created_at_ms,updated_at_ms)
+                 VALUES(?1,?2,'persistent',?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'waiting',?13,?13)",
+                rusqlite::params![run_id, job_id, jv, name, triggered_by, target_kind, target_id, target_version, target_name, name, inputs, workspace, now],
+            ).is_ok();
+        if ok {
+            let recorded = repo::record_engine_event(c, &run_id, "engine_start", None, None,
+                &serde_json::json!({"kind":"persistent","targetKind":target_kind,"triggeredBy":triggered_by}));
+            if !recorded {
+                let _ = c.execute_batch("ROLLBACK");
+                return false;
+            }
+        }
+        let _ = c.execute_batch(if ok { "COMMIT" } else { "ROLLBACK" });
+        ok
     });
+    if !created { return None; }
     // target=op：预置单条 waiting step（step_id = run_id，clientId 来自 target）；workflow 的步骤由引擎派发时创建
     if target_kind == "op" {
         if let Some(op) = db(app, |c| repo::op_by_id(c, &target_id)) {
@@ -811,14 +895,29 @@ pub fn create_virtual_run(app: &App, kind: &str, def: &Value, inputs: &Value, wo
     let target_kind = kind.to_string();
     let def_id = if kind == "op" { def["opId"].as_str().unwrap_or("") } else { def["workflowId"].as_str().unwrap_or("") };
     let version = def["version"].as_i64().unwrap_or(1);
-    db(app, |c| {
-        c.execute(
-            "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,job_name,triggered_by,target_kind,target_id,target_version,target_name,name,inputs,workspace,status,created_at_ms,updated_at_ms)
-             VALUES(?1,?2,'virtual',NULL,?3,?4,?5,?6,?7,?8,?8,?9,?10,'waiting',?11,?11)",
-            rusqlite::params![run_id, crate::util::uuid32(), job_name, triggered_by, target_kind, def_id, version, name,
-                serde_json::to_string(inputs).unwrap(), workspace, now],
-        ).unwrap();
+    let waiting_max = app.settings_snapshot().waiting_max();
+    let created = db(app, |c| {
+        // 与 persistent 一致：BEGIN IMMEDIATE 内完成 waiting 计数、插入与 engine_start 事件。
+        if c.execute_batch("BEGIN IMMEDIATE").is_err() { return false; }
+        let ok = repo::count_runs_status(c, &["waiting"]) < waiting_max
+            && c.execute(
+                "INSERT INTO job_runs(run_id,job_id,job_kind,job_version,job_name,triggered_by,target_kind,target_id,target_version,target_name,name,inputs,workspace,status,created_at_ms,updated_at_ms)
+                 VALUES(?1,?2,'virtual',NULL,?3,?4,?5,?6,?7,?8,?8,?9,?10,'waiting',?11,?11)",
+                rusqlite::params![run_id, crate::util::uuid32(), job_name, triggered_by, target_kind, def_id, version, name,
+                    serde_json::to_string(inputs).unwrap(), workspace, now],
+            ).is_ok();
+        if ok {
+            let recorded = repo::record_engine_event(c, &run_id, "engine_start", None, None,
+                &serde_json::json!({"kind":"virtual","targetKind":target_kind,"triggeredBy":triggered_by}));
+            if !recorded {
+                let _ = c.execute_batch("ROLLBACK");
+                return false;
+            }
+        }
+        let _ = c.execute_batch(if ok { "COMMIT" } else { "ROLLBACK" });
+        ok
     });
+    if !created { return None; }
     if kind == "op" {
         let op = def.clone();
         let inputs_v = inputs.clone();

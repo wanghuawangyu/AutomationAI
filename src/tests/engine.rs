@@ -32,7 +32,8 @@ fn test_app() -> App {
         static_dir: PathBuf::new(),
         live: Mutex::new(HashMap::new()),
         force_inflight: tokio::sync::Mutex::new(HashSet::new()),
-        runner_gate: std::sync::Arc::new(tokio::sync::Semaphore::new(16)),
+        runner_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+        runner_active: Mutex::new(std::collections::HashSet::new()),
         worker_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(64)),
         started_at: 1,
         shutdown: tokio::sync::watch::channel(false).0,
@@ -241,4 +242,20 @@ fn ut_012_retry_backoff_defaults_and_caps() {
     assert_eq!(big, 500 * 1024, "指数封顶 2^10");
     let lin = json!({"backoff": "linear"});
     assert_eq!(retry_backoff(&lin, 0), 500, "linear attempts 钳制 ≥1");
+}
+
+/// waiting 上限在 DB 锁内检查：达到上限后创建返回 None，不产生第二条 waiting
+#[test]
+fn ut_016_waiting_max_is_enforced_atomically() {
+    let app = test_app();
+    app.settings.lock().unwrap().value = json!({"history":{"job_queue_waiting_max":"1"}});
+    let op = json!({"opId":"op1","name":"OP1","version":1,"workspace":"ws","type":"bash"});
+    let first = create_virtual_run(&app, "op", &op, &json!({}), "ws", None, "single_op");
+    assert!(first.is_some());
+    let second = create_virtual_run(&app, "op", &op, &json!({}), "ws", None, "single_op");
+    assert!(second.is_none(), "waiting 已达上限应拒绝创建");
+    let waiting: i64 = app.db.get().unwrap()
+        .query_row("SELECT COUNT(*) FROM job_runs WHERE status='waiting'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(waiting, 1);
 }

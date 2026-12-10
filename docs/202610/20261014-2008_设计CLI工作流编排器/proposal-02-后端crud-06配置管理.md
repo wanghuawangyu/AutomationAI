@@ -41,8 +41,8 @@ CLI 入口通过 `-c` 指定运行目录；未指定时默认 `~/.ai-automation`
 PUT /api/settings ──► 校验 ──► 更新内存 ──┤──► 原子写回 ai-automation.json
                                           │      （写临时文件 + rename，防崩溃损坏）
                                           ▼
-                              动态配置 ──► 即时通知对应模块
-                              （如 log_level → 切换 logger）
+                              动态配置 ──► 下一次消费时读取
+                              （log_level / log_max_files 不在此列，重启生效）
 ```
 
 - 原子写：先写 `ai-automation.json.tmp`，成功后 `rename` 覆盖，避免写一半损坏。
@@ -53,13 +53,13 @@ PUT /api/settings ──► 校验 ──► 更新内存 ──┤──► 原
     2. 按默认配置**重建**一份新的 `ai-automation.json`（原子写）并加载；
     3. **启动时显式告警**（stderr + 应用日志 ERROR 级 + 启动 Banner 输出一次）：「检测到配置文件损坏，已备份为 `{run}/ai-automation.json.bak` 并按默认配置重建，请检查备份文件或重新配置」。**不静默**——用户必须能在启动日志里看到这一事件。
   - **存在且可解析，但缺少部分可配置项**（例如旧版本升级后新增字段）→ **不重建、不报错**：以内存默认值补齐缺失字段，本次启动不回写；下次 `PUT /api/settings` 或配置变更时随原子写一并落盘补齐（向前兼容，见 3.4）。
-- **生效语义**：当前版本**所有可配置项均为动态（修改后无需重启）**，无纯「静态（需重启）」可配置项；唯一的重启生效场景 = `job_queue_running_max` 派生的 **Worker 池大小**在下一次启动按新值重新初始化（界面于该项注明「🔄 池大小重启后生效」）。动态项内分两档：**即时生效**（`log_level`、`job_queue_running_max` 阈值等，改动即对运行中模块生效）与**下次使用生效**（`history_max_*`、`workflow_max_nodes` / `workflow_auto_layout`、`runner_batch_size` / `runner_poll_interval_ms`、`scheduler_max_jobs` 等，改动在消费方下次读取 / 下次调度 / 下次导入时生效）。
+- **生效语义**：`log_level` / `log_max_files` **启动时读取，修改后需重启进程**；`job_queue_running_max` 派生的 **Worker 池大小**也在下一次启动按新值重新初始化（界面注明「🔄 重启后生效」）。其余配置项为动态：即时生效（`job_queue_running_max` 阈值等）或下次使用生效（`history_max_*`、`workflow_max_nodes` / `workflow_auto_layout`、`runner_batch_size` / `runner_poll_interval_ms`、`scheduler_max_jobs` 等，改动在消费方下次读取 / 下次调度 / 下次导入时生效）。
 
 ---
 
 ## 一、配置分组与配置项
 
-按后端业务分组。字段说明：**生效方式** —— `动态`=修改即时生效无需重启（当前**全部可配置项均为动态，无纯静态项**）；`动态*`=限制即时生效、但派生的 Worker 池大小重启后生效；`只读`=由运行目录推导或派生值（不可修改）。
+按后端业务分组。字段说明：**生效方式** —— `动态`=修改后无需重启，在消费方下次读取时生效；`重启`=启动时读取，修改后需重启进程；`动态*`=限制即时生效、但派生的 Worker 池大小重启后生效；`只读`=由运行目录推导或派生值（不可修改）。
 
 | 分组 | 配置项 | 默认 | 动/静态 | 说明 |
 |-|-|-|-|-|
@@ -82,10 +82,10 @@ PUT /api/settings ──► 校验 ──► 更新内存 ──┤──► 原
 | **Worker** | `worker_pool_size` | =1.5×running | 只读派生 | Worker 池大小 = `ceil(job_queue_running_max × 1.5)`，只读展示；**数值派生自同一配置，语义与 Task Runner 并发阈值不同**（阈值为 running 的 JobRun 数上限，池大小为常驻执行体数） |
 | | `worker_max_concurrency` | =pool_size | 只读派生 | = `worker_pool_size`（单 Worker 单工作线程） |
 | **Task Runner** | `runner_poll_interval_ms` | 1000 | 动态 | **后端** Task Runner 调度轮询间隔（ms；区别于前端 `poll_interval_ms`） |
-| | `runner_batch_size` | 10 | 动态 | 单轮调度批数：每轮轮询 `SELECT ... FROM job_runs WHERE status='waiting' ORDER BY created_at_ms ASC LIMIT runner_batch_size`，FIFO 取候选后逐条派发；与并发阈值 `job_queue_running_max` 配合，每轮实际启动数 = `min(batch_size, running_max - running_count, waiting 总数)`；仅限制单轮扫描行数，不突破 running 总量闸门（消费逻辑见 crud-05 4.6） |
+| | `runner_batch_size` | 10 | 动态 | 单轮调度批数：每轮轮询在 `running_max - 当前 active` 配额内，按 `created_at_ms ASC` FIFO 取候选并派发；只恢复带 `engine_start` 事件（Engine 正常入队）的 waiting Run，单轮实际启动数不超过 `runner_batch_size`；与并发阈值 `job_queue_running_max` 配合（消费逻辑见 crud-05 4.6） |
 | **Scheduler** | `scheduler_max_jobs` | 100 | 动态 | 可加载定时任务上限（时区固定 Local） |
-| **日志** | `log_level` | info | 动态 | 应用日志级别 |
-| | `log_max_files` | 10 | 动态 | 最大绕接 zip 文件数（无保留天数） |
+| **日志** | `log_level` | info | 重启 | 应用日志级别；启动时读取，修改后需重启进程 |
+| | `log_max_files` | 10 | 重启 | 最大绕接 zip 文件数（无保留天数）；启动时读取，修改后需重启进程 |
 
 \* `job_queue_running_max`：运行中队列深度限制**即时生效**；其派生的 Worker 池大小在下次启动按新值初始化（界面标注「🔄 池大小重启后生效」）。**改小上限仅约束新调度**：存量 waiting 自然消化、存量 running 自然收敛（OP 不可 kill、不做强制清理），直到自然降到新阈值以下。
 
@@ -344,12 +344,12 @@ PUT /api/settings ──► 校验 ──► 更新内存 ──┤──► 原
 | `max_loop_multiplier` | Engine（crud-03 4.3.0） | 执行总次数上限 = `min(max×3, max_loop_multiplier)`，`0`=不限制 |
 | `job_queue_waiting_max` | 运行历史（原 crud-04 3.4.6） | 全局 waiting 队列深度上限（默认 20、可调、上限 1000）：`count(*) FROM job_runs WHERE status='waiting'` 达此值即拒新建 |
 | `job_queue_running_max` | 运行历史 / Worker | running 状态队列深度上限；派生 Worker 池 |
-| `history_max_*` | 运行历史清理任务（后台周期） | 三条件任一超限即清理；**触发机制**：随 `runner_poll_interval_ms` 复用同一常驻轮询线程，每次轮询顺带检查并清理（与 Engine 事件清理 `engine_event_retention_days` 为**同一清理任务**） |
+| `history_max_*` | 运行历史清理任务（后台周期） | 三条件任一超限即清理；**触发机制**：由 Scheduler 常驻循环每 60 秒顺带检查并清理（与 Engine 事件清理 `engine_event_retention_days` 为**同一清理任务**） |
 | `engine_event_retention_days` | Engine 事件清理（同运行历史清理任务） | 成功 run 完成即物理删本 run 事件；失败 run 最终不重试 → 1 天软删（置 `soft_deleted_at_ms`）/ 2 天硬删。清理对象为 `engine_events` 重放事件（可选 checkpoint 表 `run_edge_state` / `run_node_state` 同生命周期），不影响 `step_records` 明细 |
 | `workflow_max_nodes` | Workflow 管理（crud-03 3.3.3/3.3.4/3.3.9）+ WorkerPool 边界估算（crud-03 4.4） | 创建 / 更新 / 导入时校验节点数上限（超出 → 400 `VALIDATION_ERROR`）；另作为单 Run 并行 step 数上界 |
 | `client_import_max_bytes` / `op_import_max_bytes` | Client / OP 导入（crud-01 3.1.8、crud-02 3.2.8） | YAML 请求体字节数上限，超出 → 400 `VALIDATION_ERROR` |
-| `log_level` | 日志管理 | 动态切换 logger 级别 |
-| `log_max_files` | 日志滚动器 | 绕接 zip 超限删最旧 |
+| `log_level` | 日志管理 | 启动时初始化 logger 级别；修改后重启生效 |
+| `log_max_files` | 日志滚动器 | 启动时初始化绕接保留数；修改后重启生效 |
 
 ### Worker 队列失败语义（实现约束）
 

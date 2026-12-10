@@ -503,7 +503,10 @@ pub async fn run_rerun(State(app): State<std::sync::Arc<App>>, Path(id): Path<St
     };
     match run_id {
         Some(rid) => { engine::spawn_run(app.clone(), rid.clone()); ok(json!({ "runId": rid })) }
-        None => err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "重跑创建失败"),
+        None => {
+            if waiting_full(&app) { err(StatusCode::CONFLICT, "CONCURRENCY_CONFLICT", "全局 waiting 队列已达上限") }
+            else { err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "重跑创建失败") }
+        }
     }
 }
 
@@ -576,7 +579,11 @@ pub async fn run_retry(State(app): State<std::sync::Arc<App>>, Path(id): Path<St
         Some(j) if j["target"]["kind"].as_str() == Some("workflow") => engine::create_run_for_job(&app, j, "retry"),
         _ => engine::create_virtual_run(&app, "workflow", &wf, &run["inputs"], run["workspace"].as_str().unwrap_or(""), None, "retry"),
     };
-    let new_id = match new_id { Some(r) => r, None => return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "重试创建失败") };
+    let new_id = match new_id {
+        Some(r) => r,
+        None if waiting_full(&app) => return err(StatusCode::CONFLICT, "CONCURRENCY_CONFLICT", "全局 waiting 队列已达上限"),
+        None => return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "重试创建失败"),
+    };
     let fs = fail_step.clone();
     db(&app, |c| {
         c.execute("UPDATE job_runs SET retry_from_run_id=?2, retry_from_step_id=?3 WHERE run_id=?1",

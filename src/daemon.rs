@@ -96,8 +96,8 @@ async fn run_inner(
     log::info!("scripts_dir={}", scripts_dir.display());
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let runner_gate = std::sync::Arc::new(tokio::sync::Semaphore::new(st.runner_batch_size()));
-    let worker_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(st.worker_max_concurrency()));
+    let worker_limit = st.worker_pool_size().min(st.worker_max_concurrency());
+    let worker_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(worker_limit));
     let app = Arc::new(App {
         db: pool,
         settings: Mutex::new(st),
@@ -105,7 +105,8 @@ async fn run_inner(
         static_dir,
         live: Mutex::new(HashMap::new()),
         force_inflight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
-        runner_gate,
+        runner_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+        runner_active: Mutex::new(std::collections::HashSet::new()),
         worker_sem,
         started_at: util::now_ms(),
         shutdown: shutdown_tx.clone(),
@@ -116,6 +117,7 @@ async fn run_inner(
         .map_err(|e| CliError::start_failed(e.to_string()))?;
     crate::executor::cleanup_stale_result_dirs(&run_dir);
     crate::engine::cleanup_retention(&app);
+    crate::engine::spawn_runner(app.clone(), shutdown_rx.clone());
     crate::engine::spawn_scheduler(app.clone(), shutdown_rx.clone());
 
     let static_dir_used = app.static_dir.clone();

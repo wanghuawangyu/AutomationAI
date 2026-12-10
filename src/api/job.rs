@@ -171,7 +171,10 @@ pub async fn job_run(State(app): State<std::sync::Arc<App>>, Path(id): Path<Stri
     let run_id = engine::create_run_for_job(&app, &job, "manual");
     match run_id {
         Some(rid) => { engine::spawn_run(app.clone(), rid.clone()); ok(json!({ "runId": rid })) }
-        None => err(StatusCode::NOT_FOUND, "JOB_NOT_FOUND", "Job 不存在"),
+        None => {
+            if waiting_full(&app) { err(StatusCode::CONFLICT, "CONCURRENCY_CONFLICT", "全局 waiting 队列已达上限") }
+            else { err(StatusCode::NOT_FOUND, "JOB_NOT_FOUND", "Job 不存在") }
+        }
     }
 }
 
