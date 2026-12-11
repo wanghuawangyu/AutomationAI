@@ -345,3 +345,33 @@ T1 → T2 → T4 → T5 → T7 → T8 ┐
 | M2 | 目标 1：Job 列表字段调整；目标 2：三页双标签与执行历史 | §3、§4.1、§4.2、§5.1～§5.4、§7、§8 |
 | M3 | 目标 3：查看跳转 | §4.3、§8 |
 | M4 | 全部目标的质量保障 | §12、§13 |
+
+## 补充（2026-12-11）
+
+### T17 OP 编辑区正文固定高度
+
+- [新增] **任务描述**：OP 编辑界面的正文控件 `textarea#contentArea` 固定为 `540px` 高；内容不足时保持 `540px`，内容超出时控件内部纵向滚动；禁用纵向手动拖拽。
+- [新增] **涉及模块/文件**：`resource/ui/op.html`、`tests/ui/test_op_content_increment.py`
+- [新增] **产出物**：OP 编辑区固定高度与内部滚动。
+- [新增] **对应设计条目**：`design.md` 补充 1；`proposal.md` 补充 1
+- [新增] **完成判据**：
+  1. 打开新建或编辑 OP，`#contentArea` 计算高度为 `540px`；
+  2. 内容不足 `540px` 时不收缩，内容超过 `540px` 时 `scrollHeight > clientHeight` 且出现纵向滚动；
+  3. `#contentArea` 的 `resize` 为 `none`，不能通过拖拽改变高度；
+  4. `pytest tests/ui/test_op_content_increment.py -q` 通过。
+- [新增] **回退**：删除 `#contentArea` 固定高度样式；恢复 `.field textarea` 原有 `resize:vertical;min-height:70px` 行为。
+- [新增] **状态**：已完成（2026-12-11）
+
+### T18 脚本换行兼容 CRLF 与 LF
+
+- [新增] **任务描述**：新增前端换行归一化函数；OP 管理页展开详情正文与 OP 执行详情正文统一按 `pre-wrap` 展示；切换执行历史时同步刷新正文快照；“查看 vX 定义”弹窗同样归一化。
+- [新增] **涉及模块/文件**：`resource/ui/api.js`、`resource/ui/op.html`、`resource/ui/index.html`、`tests/ui/test_op_content_increment.py`
+- [新增] **产出物**：两处脚本正文对 CRLF/LF 的换行兼容，以及执行历史正文同步。
+- [新增] **对应设计条目**：`design.md` 补充 2；`proposal.md` 补充 2
+- [新增] **完成判据**：
+  1. OP 管理页展开详情正文对 CRLF、LF 脚本均按实际行显示，不折叠为一行；
+  2. OP 执行详情正文对 CRLF、LF `bodySnapshot` 均按实际行显示；
+  3. 切换“第 N 次执行”后正文与所选记录一致；
+  4. `pytest tests/ui/test_op_content_increment.py -q` 通过。
+- [新增] **回退**：还原 `api.js`、`op.html`、`index.html` 的换行归一化与样式；不涉及后端、接口和数据库。
+- [新增] **状态**：已完成（2026-12-11）

@@ -63,6 +63,7 @@
   .detail-table .dt-k{color:var(--text-3);width:80px;white-space:nowrap;font-weight:500}
   .detail-table .dt-v{color:var(--text)}
   .detail-table .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+  .detail-table .pre-wrap{white-space:pre-wrap;word-break:break-all}
   .sub-table{width:100%;border-collapse:collapse;font-size:12px}
   .sub-table td{padding:3px 8px;border-bottom:1px solid var(--border-soft)}
   .sub-table .st-name{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;width:180px}
@@ -95,6 +96,8 @@
   }
   .field input:focus,.field select:focus,.field textarea:focus{border-color:#b9cbfb;background:#fff;box-shadow:0 0 0 3px rgba(59,110,246,.09)}
   .field textarea{resize:vertical;min-height:70px}
+  /* OP 正文编辑区固定高度：短内容不收缩，超长内容在控件内滚动 */
+  #contentArea{height:540px;min-height:540px;max-height:540px;resize:none;overflow:auto}
   .field .hint{font-size:11.5px;color:var(--text-3);margin-top:4px}
   .radio-group{display:flex;gap:16px;flex-wrap:wrap;padding:4px 0}
   .radio-group label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;font-weight:400}
@@ -710,7 +713,7 @@
     html += '</td></tr>';
 
     // 正文
-    html += '<tr><td class="dt-k">正文</td><td class="dt-v mono" colspan="7">' + escText(data.content || '') + '</td></tr>';
+    html += '<tr><td class="dt-k">正文</td><td class="dt-v mono pre-wrap" colspan="7">' + escText(normalizeNewlines(data.content || '')) + '</td></tr>';
 
     html += '</table>';
     return html;

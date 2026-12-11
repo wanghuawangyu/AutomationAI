@@ -49,6 +49,10 @@ function escText(s) {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+/* 多行文本展示前统一换行符：CRLF/CR -> LF，避免 CR 残留导致换行异常 */
+function normalizeNewlines(s) {
+  return String(s == null ? '' : s).replace(/\r\n?/g, '\n');
+}
 function escJsStr(s) {
   var js = String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   return escText(js);

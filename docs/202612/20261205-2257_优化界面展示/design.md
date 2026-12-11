@@ -529,3 +529,40 @@ WHERE job_kind = 'virtual'
 | 6 | 三页列定义分散，后续新增列需改三处 | 维护成本 | 列定义集中在各页顶部配置区，公共渲染统一 | 前端 |
 
 无阻塞性待确认项；风险 1 已在设计中直接落地为 URL 参数扩展。
+
+## 补充（2026-12-11）
+
+### 补充 1：OP 编辑区正文固定高度
+
+- 控件定位：`resource/ui/op.html` 的 `.field` 内实际控件为 `textarea#contentArea`；本次不更换控件类型。
+- 样式规则：保留 `.field textarea` 通用样式，在 `op.html` 增加高优先级规则：
+
+```css
+#contentArea{height:540px;min-height:540px;max-height:540px;resize:none;overflow:auto}
+```
+
+- 全局 `*{box-sizing:border-box}` 已生效，`540px` 为包含 padding 与 border 的外框高度。
+- 不增加 JS 自动增高/自适应逻辑；`switchType()` 只更新 label、hint、placeholder，不修改 `#contentArea` 高度。
+- 内容超出时由 textarea 原生滚动，不改变 `.editor-card` 和页面滚动容器。
+
+### 补充 2：脚本换行归一化与执行历史同步
+
+- `resource/ui/api.js` 新增：
+
+```js
+function normalizeNewlines(s) {
+  return String(s == null ? '' : s).replace(/\r\n?/g, '\n');
+}
+```
+
+- 该函数只用于多行文本展示，不改变 `escText()` 的 HTML 转义职责。
+- OP 管理页：`op.html::buildDetailTable()` 的正文单元格使用 `escText(normalizeNewlines(data.content || ''))`，并增加 `pre-wrap` 类；`op.html` 样式增加 `.detail-table .pre-wrap{white-space:pre-wrap;word-break:break-all}`。
+- OP 执行详情：`index.html::openOpDetail()` 写入 `#opBodyBlock` 前调用 `normalizeNewlines(ctx.stepData.bodySnapshot)`；`.pre-block` 已具备 `white-space:pre-wrap` 和 `max-height:280px`，保持不变。
+- 执行历史：`index.html::buildOpHistoryItems()` 的每条记录增加 `bodySnapshot`；`switchOpHistory()` 在更新入参/出参的同时更新 `#opBodyBlock`，避免正文停留在首次打开的快照。
+- “查看 vX 定义”：`index.html::showOpDef()` 对 `op.content` 调用 `normalizeNewlines()` 后再拼入 `alert` 文本，不改变弹窗结构。
+- 兼容性：归一化在前端展示层完成，存量 `body_snapshot` 无论 CRLF 还是 LF 都无需迁移；后端 `src/repo/run.rs::insert_step` 的写入逻辑不变。
+
+### 补充 3：测试切入点
+
+- `tests/ui/test_op_content_increment.py`：检查 `#contentArea` 计算高度为 `540px`、`resize:none`、内容超出时 `scrollHeight > clientHeight`；检查 OP 列表详情正文的 `white-space` 为 `pre-wrap`，CRLF/LF 均产生可见换行。
+- `tests/ui/test_op_content_increment.py`：检查 OP 执行详情 `#opBodyBlock` 对 CRLF/LF 的换行；切换执行历史后正文随记录更新。

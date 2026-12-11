@@ -1170,6 +1170,7 @@
         exitCode: h.exitCode == null ? '' : String(h.exitCode),
         clientText: h.clientName ? h.clientName + '（快照）' : (h.clientId || '-'),
         inputs: h.inputs || {}, outputs: h.outputs || {},
+        bodySnapshot: normalizeNewlines(h.bodySnapshot || ''),
         activationSeq: h.activationSeq, retrySeq: h.retrySeq,
         label: '第 ' + h.retrySeq + ' 次 · (a' + h.activationSeq + '/r' + h.retrySeq + ') · ' + d
       };
@@ -1275,7 +1276,7 @@
     var ctx = resolveOpDetailContext(name, runId, nodeData, select);
     if (ctx.stepData) currentOpStepId = ctx.stepData.stepId;
     if (ctx.stepData && ctx.stepData.bodySnapshot) {
-      document.getElementById('opBodyBlock').textContent = ctx.stepData.bodySnapshot;
+      document.getElementById('opBodyBlock').textContent = normalizeNewlines(ctx.stepData.bodySnapshot);
     }
 
     renderOpDetailHead(name, execVer, curVer, currentOpFrom, ctx.runData);
@@ -1603,7 +1604,7 @@
       '入参: ' + ((op.inputs || []).map(function (i) { return i.name + '(' + i.type + (i.required ? ',必填' : '') + ')'; }).join(', ') || '无'),
       '出参: ' + ((op.outputs || []).map(function (o) { return o.name + '(' + o.type + ')'; }).join(', ') || '无'),
       '正文:',
-      op.content || ''
+      normalizeNewlines(op.content || '')
     ];
     alert(lines.join('\n'));
   }
@@ -1623,6 +1624,9 @@
     if (cliEl) cliEl.textContent = h.clientText || '-';
     // M15：切换执行记录时同步更新入参 / 出参（proposal-01 §12.5：入参、出参、输出一一对应）
     renderOpParamTables(h);
+    // 正文快照同步切到当前记录，避免停留在首次进入时的正文
+    var bodyEl = document.getElementById('opBodyBlock');
+    if (bodyEl) bodyEl.textContent = h.bodySnapshot || '-';
     // 当前展示记录同步到 URL；刷新后仍定位到该节点与第 N 次执行
     if (currentOpRunId && currentOpStepId) {
       replaceOpDetailQuery(currentOpRunId, currentOpStepId, h.activationSeq, h.retrySeq);
