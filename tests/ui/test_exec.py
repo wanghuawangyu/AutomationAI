@@ -313,3 +313,56 @@ def test_tc_x4c2_manual_wf_job(page, server, ctx):
     wait_for(lambda: page.locator('#view-wf-detail').is_visible())
     page.locator('#view-wf-detail .dag-node', has_text='op_prompt_review').click()
     wait_for(lambda: page.locator('#view-op-detail').is_visible())
+
+
+def test_tc_x5_workflow_exec_detail_high_node_not_clipped(page, server, ctx):
+    """执行详情画布按节点 y 增长；高节点可见，参数区不挤压画布"""
+    inputs = [{'name': 'in_%02d' % i, 'type': 'string', 'description': '参数说明 %02d' % i}
+              for i in range(1, 16)]
+    outputs = [{'name': 'out_%02d' % i, 'type': 'string', 'description': '输出说明 %02d' % i}
+               for i in range(1, 16)]
+    sid = 'b7' + '0' * 30
+    eid = 'b7' + '1' + '0' * 29
+    wf = create_workflow(ctx, 'wf_exec_high_node', [
+        node(sid, 'node_start', 'start', 20, 120),
+        node(eid, 'node_end', 'end', 500, 700),
+    ], [
+        {'from': sid, 'to': eid, 'condition': 'on_success'},
+    ], inputs=inputs, outputs=outputs)
+    st, run = ctx.api('/api/workflows/%s/execute' % wf['workflowId'], 'POST',
+                      {'inputs': {}, 'workspace': '/tmp'})
+    assert st == 200
+    wait_terminal(page.context, server.base, run['runId'])
+
+    page.goto(server.url('index.html?runId=%s' % run['runId']))
+    wait_for(lambda: page.locator('#view-wf-detail').is_visible(), desc='workflow exec detail')
+    canvas = page.locator('#execCanvas')
+    scroller = page.locator('.exec-dag-scroll')
+    assert canvas.evaluate('el => el.offsetHeight') >= 700 + 46
+    assert scroller.evaluate('el => el.clientHeight') == canvas.evaluate('el => el.offsetHeight')
+    assert scroller.evaluate('el => el.scrollHeight') == scroller.evaluate('el => el.clientHeight')
+    end_node = page.locator('.dag-node[data-node="%s"]' % eid)
+    assert end_node.is_visible()
+    sb = scroller.bounding_box()
+    nb = end_node.bounding_box()
+    assert nb['y'] + nb['height'] <= sb['y'] + sb['height'] + 1
+
+    dag = page.locator('.exec-dag')
+    before = dag.evaluate('el => el.offsetHeight')
+    page.evaluate("""() => {
+      const mk = (p) => Array.from({length: 15}, (_, i) =>
+        '<tr><td style="padding:6px 10px">' + p + '_' + (i + 1) + '</td>' +
+        '<td style="padding:6px 10px">参数说明 ' + (i + 1) + '</td></tr>').join('');
+      document.getElementById('wfDetailInputs').innerHTML = mk('in');
+      document.getElementById('wfDetailOutputs').innerHTML = mk('out');
+      const sec = document.getElementById('wfInputSection');
+      sec.classList.remove('is-collapsed');
+      const icon = document.getElementById('wfInputToggleIcon');
+      if (icon) icon.textContent = '▼';
+      sec.querySelector('.section-title').setAttribute('aria-expanded', 'true');
+    }""")
+    page.wait_for_timeout(200)
+    assert page.locator('#wfInputSection').evaluate('el => el.offsetHeight') > 400
+    assert page.locator('#wfOutputSection').evaluate('el => el.offsetHeight') > 400
+    assert dag.evaluate('el => el.offsetHeight') == before
+    assert canvas.evaluate('el => el.offsetHeight') >= 700 + 46

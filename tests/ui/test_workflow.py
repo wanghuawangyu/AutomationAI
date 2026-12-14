@@ -132,13 +132,50 @@ def test_tc_w4_workflow_canvas_op_title_and_dynamic_size(page, server, ctx):
     assert canvas.evaluate('el => el.offsetHeight') >= 760 + 46
 
     box = page.locator('.detail-row:visible .detail-canvas')
-    assert box.evaluate('el => el.offsetHeight') == 400
+    body = page.locator('.detail-row:visible .dc-body')
+    assert body.evaluate('el => el.offsetHeight') == 480
+    assert box.evaluate('el => el.offsetHeight') > 480
     left = page.locator('.detail-row:visible .dc-scroll')
     assert left.evaluate('el => el.scrollHeight') > left.evaluate('el => el.clientHeight')
     assert page.locator('.detail-row:visible .dc-vbar').is_visible()
     right = page.locator('.detail-row:visible .dc-right')
     assert right.evaluate('el => el.offsetWidth') == 260
     assert left.bounding_box()['x'] + left.bounding_box()['width'] <= right.bounding_box()['x']
+
+
+def test_tc_w4d_workflow_detail_dense_params_keep_canvas(page, server, ctx):
+    """15 组入参/出参时，参数区自然撑高，画布可视区仍固定 480px"""
+    inputs = [{'name': 'in_%02d' % i, 'type': 'string', 'description': '参数说明 %02d' % i}
+              for i in range(1, 16)]
+    outputs = [{'name': 'out_%02d' % i, 'type': 'string', 'description': '输出说明 %02d' % i}
+               for i in range(1, 16)]
+    sid = 'a6' + '0' * 30
+    eid = 'a6' + '1' + '0' * 29
+    create_workflow(ctx, 'wf_dense_params', [
+        node(sid, 'node_start', 'start', 20, 120),
+        node(eid, 'node_end', 'end', 500, 120),
+    ], [
+        {'from': sid, 'to': eid, 'condition': 'on_success'},
+    ], inputs=inputs, outputs=outputs)
+
+    page.goto(server.url('workflow.html'))
+    page.locator('#pageSize').first.select_option('50')
+    page.wait_for_timeout(800)
+    page.locator('tbody tr', has_text='wf_dense_params').first.locator('td').first.click()
+    wait_for(lambda: page.locator('.detail-row:visible .dag-node').count() == 2, desc='dense params canvas nodes')
+
+    box = page.locator('.detail-row:visible .detail-canvas')
+    body = page.locator('.detail-row:visible .dc-body')
+    top = box.evaluate('el => el.firstElementChild.offsetHeight')
+    assert top > 400
+    assert body.evaluate('el => el.offsetHeight') == 480
+    assert body.evaluate('el => el.offsetWidth') > 0
+    assert box.evaluate('el => el.offsetHeight') >= top + 480
+    left = page.locator('.detail-row:visible .dc-scroll')
+    assert left.evaluate('el => el.offsetHeight') == 480
+    assert page.locator('.detail-row:visible .dc-right').evaluate('el => el.offsetHeight') == 480
+    assert page.locator('.detail-row:visible .dc-right').evaluate('el => el.offsetWidth') == 260
+    assert page.evaluate('document.documentElement.scrollHeight') > 950
 
 
 def test_tc_w4b_workflow_detail_canvas_horizontal_scroll(page, server, ctx):

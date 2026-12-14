@@ -53,3 +53,86 @@
 - 阻断项：无。
 - 建议项：无。
 - 通过项：T17/T18 均有文档落点；固定高度、CRLF/LF 换行、执行历史正文同步均有自动化覆盖；未引入外部依赖或后端契约变更。
+
+### 7. 增量 2：Workflow 画布高度（文档校验）
+
+- 校验范围：`proposal.md` 补充 4/5/6、`design.md` 补充 4/5/6、`tasks.md` T19/T20/T21、`use-case.md` UC-16/UC-17、`test-case.md` TC-WFC-013～TC-WFC-017 与 TC-EXEC-001～TC-EXEC-004。
+- 对应需求：列表行内查看画布固定 `480px`、外层动态高度；执行详情画布随节点高度增长，修复高节点裁切。
+
+#### 7.1 五维校验
+
+| 维度 | 结论 | 说明 |
+|---|---|---|
+| 完整性 | 通过 | 两个新增点均在 `proposal`、`design`、`tasks`、`use-case`、`test-case` 有落点 |
+| 一致性 | 通过 | 列表行内查看统一为 `480px` 可视区；执行详情统一为 `max(400, maxY + NODE_H + 24)`；两者不混用 |
+| 无矛盾 | 通过 | 旧 T15、UC-13、TC-WFC-003/004/005 的 `400px` 原文保留，补充节明确其为历史口径，本次以新口径为准 |
+| 无越界 | 通过 | 未改编辑界面 600/832、未改横向滚动、未改右侧面板、未新增后端接口或依赖 |
+| 不倒退 | 通过 | OP 编辑区 540px、OP 正文 280px、执行详情正文 CRLF/LF、输出区 420px 等既有结论保持原样 |
+
+#### 7.2 逐条追溯
+
+| 新增点 | proposal | design | tasks | use-case | test-case |
+|---|---|---|---|---|---|
+| 列表行内查看画布可视区 480px、外层动态高度 | 补充 4 | 补充 4 | T19 | UC-16 | TC-WFC-013、TC-WFC-014、TC-WFC-017 |
+| 列表行内查看高节点内部纵向滚动 | 补充 4 | 补充 4 | T19 | UC-16 | TC-WFC-015、TC-WFC-016 |
+| 执行详情画布按节点最大 y 增长 | 补充 5 | 补充 5 | T20 | UC-17 | TC-EXEC-001、TC-EXEC-003 |
+| 执行详情参数区不挤压画布 | 补充 5 | 补充 5 | T20 | UC-17 | TC-EXEC-002 |
+| 横向滚动、右侧面板、编辑页不回退 | 补充 6 | 补充 6 | T19、T20、T21 | UC-16、UC-17 | TC-WFC-016、TC-EXEC-004 |
+
+#### 7.3 校验中修复
+
+- `use-case.md` 在 UC-16 增加“取代 UC-13 第 5 条历史 400px 口径”的说明，避免新旧场景冲突。
+- `design.md` 补充 4 增加“取代 §4.6 历史 400px 口径”的说明，保留原文不覆盖。
+- `test-case.md` 在补充表后增加旧 TC-WFC-003/004/005 与新 480px 用例的关系说明。
+- `tasks.md` T19 明确 T15 第 3 条 400px 为历史记录，避免实现时误按旧判据。
+
+#### 7.4 未决与风险
+
+- 无阻塞性未决项。
+- 风险：执行详情大图会让页面整体变高，这是本次明确选择的行为，不新增内部纵向滚动条。
+- 风险：旧文档仍保留 400px 文本，后续检索时可能误读；已在提案、设计、用例、测试任务和测试用例五处标注历史口径。
+- 文档校验时 T19/T20/T21 尚未开始，代码与自动化测试未改动；实现与回归结论见 8。
+
+### 8. 增量 2：实现、审查与回归
+
+#### 8.1 实现清单
+
+| 文件 | 改动 |
+|---|---|
+| `resource/ui/workflow.html` | `.detail-canvas` 改为自适应高度；`.dc-body` 固定 `480px`；`dcCanvasSize()` 下限改为 `480` |
+| `resource/ui/index.html` | `layoutExecNodes()` 增加 `maxY` 和 `height`；`renderExecCanvas()` 传入 `height` |
+| `tests/ui/test_workflow.py` | 更新 400px 断言；新增 15 组参数不挤压画布用例 |
+| `tests/ui/test_exec.py` | 新增执行详情高节点与参数区不挤压画布用例 |
+
+#### 8.2 实测结果
+
+| 场景 | 结果 |
+|---|---|
+| 列表行内查看，2 组入参/出参 | `.dc-body=480`，参数区 `136`，卡片 `618` |
+| 列表行内查看，5 组入参/出参 | `.dc-body=480`，参数区 `211`，卡片 `693` |
+| 列表行内查看，15 组入参/出参 | `.dc-body=480`，参数区 `461`，卡片 `943` |
+| 执行详情，End 节点 `y=700` | 画布 `770`，`.exec-dag-scroll` 可视高度 `770`、`scrollHeight=770`，End 节点完整可见 |
+
+#### 8.3 回归命令与结果
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 新增/调整用例 | `pytest tests/ui/test_workflow.py::test_tc_w4_workflow_canvas_op_title_and_dynamic_size tests/ui/test_workflow.py::test_tc_w4d_workflow_detail_dense_params_keep_canvas -q` | 2 passed |
+| 执行详情新增用例 | `pytest tests/ui/test_exec.py::test_tc_x5_workflow_exec_detail_high_node_not_clipped -q` | 1 passed |
+| Workflow + 执行详情全量 | `pytest tests/ui/test_workflow.py tests/ui/test_exec.py -q` | 21 passed |
+| 执行历史回归 | `pytest tests/ui/test_history.py -q` | 11 passed；结束时出现一次测试进程 `Popen.__del__` 的 `WinError 6` 清理告警，不影响用例结果 |
+| 空白检查 | `git diff --check` | 通过 |
+| 换行检查 | 六份需求文档逐个检查 | 通过，均为 LF |
+
+#### 8.4 代码审查结论
+
+- 阻断项：无。
+- 建议项：无。
+- 通过项：列表行内查看的 480px 可视区与卡片自适应高度均已落地；执行详情画布高度按节点边界计算，高节点不再被裁切；参数区与画布解耦；编辑页 600/832、横向滚动、右侧面板行为未变。
+- 覆盖缺口：未执行 `cargo test` 和 `tests/ui` 全量；本次只改前端静态页面与 UI 测试，已覆盖 `test_workflow.py`、`test_exec.py`、`test_history.py`。
+
+#### 8.5 最终结论
+
+- 本次增量 T19/T20/T21 全部完成。
+- 文档、代码、测试口径一致；旧 400px 口径已明确标注为历史记录。
+- 无阻塞性未决项。

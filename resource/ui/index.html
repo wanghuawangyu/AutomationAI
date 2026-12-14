@@ -1949,6 +1949,7 @@
     var ids = Object.keys(currentWfNodes);
     var layout = {};
     var maxRight = 0;
+    var maxY = 0;
 
     ids.forEach(function (id) {
       var n = currentWfNodes[id];
@@ -1959,10 +1960,12 @@
         ? WFCanvas.measureNodeWidth(execNodeTitle(id, n) || '')
         : WFCanvas.NODE_W;
       maxRight = Math.max(maxRight, n.position.x + nodeW);
+      maxY = Math.max(maxY, n.position.y);
     });
 
     var width = Math.max(Number(containerWidth) || 0, Math.ceil(maxRight) + 24);
-    return { nodes: layout, width: Math.max(1, width) };
+    var height = Math.max(400, maxY + WFCanvas.NODE_H + 24);
+    return { nodes: layout, width: Math.max(1, width), height: height };
   }
 
   var EXEC_STATUS_MAP = {
@@ -2017,6 +2020,7 @@
 
     WFCanvas.render(canvas, layoutNodes, currentWfEdges, Object.assign({
       width: width,
+      height: layout.height,
       highlightId: currentWfHighlightId
     }, execCanvasStatusOpts()));
     requestAnimationFrame(syncExecHScroll);

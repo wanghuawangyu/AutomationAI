@@ -1,5 +1,8 @@
 # 优化界面展示 —— 技术设计
 
+> 关联说明（2026-12-11）：本文的画布/详情界面改动由 `20261211-1751_Workflow重试锚点语义` 继续扩展（重试锚点标记与多锚点弹窗），不改变本文已确定的固定高度、滚动与换行结论。
+
+
 - 需求目录：`docs/202612/20261205-2257_优化界面展示/`
 - 需求文档：`proposal.md`
 - 编写日期：2026-12-06
@@ -566,3 +569,59 @@ function normalizeNewlines(s) {
 
 - `tests/ui/test_op_content_increment.py`：检查 `#contentArea` 计算高度为 `540px`、`resize:none`、内容超出时 `scrollHeight > clientHeight`；检查 OP 列表详情正文的 `white-space` 为 `pre-wrap`，CRLF/LF 均产生可见换行。
 - `tests/ui/test_op_content_increment.py`：检查 OP 执行详情 `#opBodyBlock` 对 CRLF/LF 的换行；切换执行历史后正文随记录更新。
+
+### 补充 4：Workflow 查看详情画布高度
+
+- 本节取代 `design.md` §4.6 中“行内查看详情容器 400px”的历史口径；§4.6 原文保留，本次以本节为准。
+- 布局结构：`.detail-canvas` 仍为纵向 flex 容器，顶部第一个子元素是默认工作区、入参、出参表格，随后是 `.dc-body`。本次只把 `.dc-body` 的高度与卡片高度解耦：
+
+```css
+.detail-canvas{height:auto}
+.detail-canvas .dc-body{height:480px;min-height:480px;flex:0 0 480px}
+```
+
+- 顶部参数表格不设固定高度，按实际行数撑高；`.detail-canvas` 的 `height:auto` 使其总高度为“参数区实际高度 + 480px + 边框”。
+- `.dc-body` 固定 `480px` 后，左侧 `.dc-left`、`.dc-scroll` 和右侧 `.dc-right` 都以 480px 为可视高度，不再参与 `flex:1` 的收缩分配。
+- `dcCanvasSize()` 的最小高度由 `400` 调整为 `480`：
+  \[
+  canvasHeight = \max(480,\ maxY + NODE\_H + 24)
+  \]
+  稀疏节点时画布仍填满 480px 可视区；高节点时画布继续增长，由 `.dc-scroll` 内部滚动。
+- `.dc-vbar` 继续挂在 `.dc-left` 内，高度随 480px 可视区计算；画布内容超过 480px 时显示，不改变现有拖拽同步逻辑。
+- 影响面仅限 `.detail-canvas` 相关规则；`.detail-panel`、页面 `.content` 保持自然高度，参数过多时由整页滚动。
+- 测试同步：`test_tc_w4_workflow_canvas_op_title_and_dynamic_size` 不再断言 `.detail-canvas == 400`，改为断言 `.dc-body == 480` 且卡片高度大于 480；新增多参数场景用例。
+
+### 补充 5：Workflow 执行详情高节点
+
+- `layoutExecNodes()` 在现有宽度计算之外增加 `maxY`：
+
+```js
+var maxY = 0;
+maxY = Math.max(maxY, n.position.y || 0);
+return {
+  nodes: layout,
+  width: Math.max(1, width),
+  height: Math.max(400, maxY + WFCanvas.NODE_H + 24)
+};
+```
+
+- `renderExecCanvas()` 把 `layout.height` 传给 `WFCanvas.render()`：
+
+```js
+WFCanvas.render(canvas, layoutNodes, currentWfEdges, Object.assign({
+  width: width,
+  height: layout.height,
+  highlightId: currentWfHighlightId
+}, execCanvasStatusOpts()));
+```
+
+- `WFCanvas.render()` 会把 `#execCanvas` 的内联高度设为传入值；`.exec-dag-scroll` 未设固定高度，会随画布高度自然撑开，`.exec-dag` 由 `min-height:420px` 继续向下增长。
+- `.exec-dag-scroll` 的 `overflow-y:hidden` 保持不变：画布高度已经覆盖全部节点，纵向不再有被裁切内容；不新增纵向滚动条。
+- 高度下限仍为 `400px`，与现有执行详情画布尺寸兼容；只有节点边界超过 400px 时才增长。
+- 横向滚动、`syncExecHScroll()`、`.exec-dag-hbar` 和节点点击逻辑不变。
+
+### 补充 6：测试切入点
+
+- `tests/ui/test_workflow.py`：检查列表行内查看在 2 组和 15 组入参/出参下，`.dc-body` 始终为 `480px`，`.detail-canvas` 随参数区增高；高节点场景 `.dc-scroll` 可纵向滚动到最下节点。
+- `tests/ui/test_exec.py`：创建 End 节点 `y=700` 的 Workflow 并执行，检查 `#execCanvas` 高度不小于 `746`、`.exec-dag-scroll` 高度与画布一致、End 节点完整可见。
+- `tests/ui/test_exec.py`：检查执行详情 15 行入参 + 15 行出参时，`.exec-dag` 高度不因参数区变化而缩小；横向滚动仍可用。

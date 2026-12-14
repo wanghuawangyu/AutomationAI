@@ -375,3 +375,52 @@ T1 → T2 → T4 → T5 → T7 → T8 ┐
   4. `pytest tests/ui/test_op_content_increment.py -q` 通过。
 - [新增] **回退**：还原 `api.js`、`op.html`、`index.html` 的换行归一化与样式；不涉及后端、接口和数据库。
 - [新增] **状态**：已完成（2026-12-11）
+
+### T19 Workflow 行内查看画布固定 480px 与外层动态高度
+
+- [新增] **任务描述**：把 `workflow.html` 行内查看详情的画布可视区固定为 `480px`；入参/出参表格自然撑高；`.detail-canvas` 改为自适应高度，避免参数多时画布被压缩。T15 第 3 条的 400px 口径为历史记录，本次以 480px 为准。
+- [新增] **涉及模块/文件**：`resource/ui/workflow.html`、`tests/ui/test_workflow.py`
+- [新增] **产出物**：列表行内查看的 480px 画布、动态卡片高度和内部纵向滚动。
+- [新增] **对应设计条目**：`design.md` 补充 4；`proposal.md` 补充 4
+- [新增] **完成判据**：
+  1. 2 组入参/出参时，`.dc-body` 高度为 `480px`，`.detail-canvas` 高度大于 `480px`；
+  2. 15 组入参/出参时，`.dc-body` 仍为 `480px`，`.detail-canvas` 随参数区增高，画布不被压缩；
+  3. End 节点 `y=700` 时，`.dc-scroll` 可纵向滚动到最下节点，右侧面板仍为 `260px`；
+  4. 编辑界面 `.dag-card` 600px、画布 832px、双滚动条行为不变；
+  5. `pytest tests/ui/test_workflow.py -q` 通过。
+- [新增] **回退**：恢复 `.detail-canvas{height:400px}`、`.dc-body{flex:1}` 和 `dcCanvasSize()` 的 400 下限；还原 `test_workflow.py` 中 480px 断言。
+- [新增] **状态**：已完成（2026-12-11）
+- [新增] **完成说明**：2/5/15 组参数实测 `.dc-body` 均为 `480px`，卡片高度分别为 `618/693/943px`；`test_workflow.py` 全量通过。
+
+### T20 Workflow 执行详情画布随节点高度增长
+
+- [新增] **任务描述**：`index.html` 执行详情按节点最大 `y` 计算画布高度，修复高节点被固定 400px 画布和 `overflow-y:hidden` 裁切的问题。
+- [新增] **涉及模块/文件**：`resource/ui/index.html`、`tests/ui/test_exec.py`
+- [新增] **产出物**：执行详情画布高度计算、容器自然撑高和高节点可见性。
+- [新增] **对应设计条目**：`design.md` 补充 5；`proposal.md` 补充 5
+- [新增] **完成判据**：
+  1. `layoutExecNodes()` 返回 `height = max(400, maxY + NODE_H + 24)`；
+  2. `renderExecCanvas()` 把该高度传给 `WFCanvas.render()`；
+  3. End 节点 `y=700` 时，`#execCanvas` 高度不小于 `746`，`.exec-dag-scroll` 高度同步，End 节点完整可见；
+  4. 15 行入参 + 15 行出参时，`.exec-dag` 高度不因参数区变化而缩小；
+  5. 横向滚动、节点点击进入 OP 执行详情不变；
+  6. `pytest tests/ui/test_exec.py -q` 通过。
+- [新增] **回退**：移除 `layoutExecNodes()` 的高度返回值，`renderExecCanvas()` 不再传 `height`，恢复画布默认 400px。
+- [新增] **状态**：已完成（2026-12-11）
+- [新增] **完成说明**：End 节点 `y=700` 时画布高度 `770px`，`.exec-dag-scroll` 可视高度 `770px`、`scrollHeight` 同为 `770px`，End 节点完整可见；`test_exec.py` 全量通过。
+
+### T21 增量回归与手工冒烟
+
+- [新增] **任务描述**：完成 T19、T20 后执行 Workflow 查看、执行详情及相关历史页面回归，记录 2/5/15 组参数和高节点场景结果。
+- [新增] **涉及模块/文件**：无（仅验证）
+- [新增] **产出物**：增量回归结果摘要。
+- [新增] **对应设计条目**：`design.md` 补充 6；`test-case.md` 第 10 节
+- [新增] **完成判据**：
+  1. `pytest tests/ui/test_workflow.py tests/ui/test_exec.py tests/ui/test_history.py -q` 通过；
+  2. 手工检查列表行内查看 2/5/15 组参数，画布均不低于 480px；
+  3. 手工检查执行详情 End 节点 `y=700`，节点可完整显示；
+  4. 手工检查编辑界面 600/832、横向滚动、右侧面板无回归；
+  5. 记录执行命令、通过数量和失败项（如有）。
+- [新增] **回退**：不涉及代码。
+- [新增] **状态**：已完成（2026-12-11）
+- [新增] **完成说明**：`test_workflow.py + test_exec.py` 21 passed，`test_history.py` 11 passed；手工复测 2/5/15 组参数及高节点场景通过。`test_history.py` 结束时出现一次测试进程 `Popen.__del__` 的 `WinError 6` 清理告警，不影响用例结果。
