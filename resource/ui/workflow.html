@@ -1882,7 +1882,9 @@
     if (kind === 'node_output') {
       editingDraft.bindings[pname] = { kind: 'node_output', workflowNodeId: b.workflowNodeId || '', outputName: b.outputName || '' };
     } else if (kind === 'workflow_input') {
-      editingDraft.bindings[pname] = { kind: 'workflow_input', inputName: b.inputName || '' };
+      /* W6：下拉视觉上默认选中第一项但数据未提交——切换 kind 时同步带入第一个可用入参，避免保存时空 inputName 被清洗回落字面量 */
+      var firstInput = (b.inputName || draftWfInputNames()[0] || '');
+      editingDraft.bindings[pname] = { kind: 'workflow_input', inputName: firstInput };
     } else {
       editingDraft.bindings[pname] = { kind: 'literal', value: b.value || '' };
     }

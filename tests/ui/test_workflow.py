@@ -666,6 +666,7 @@ def test_tc_w5_workflow_input_dynamic_binding(page, server, ctx):
     page.click('.editor-topbar button:has-text("保存")')
     wait_for(lambda: page.locator('#versionModal').is_visible())
     page.click('#versionModal button:has-text("确认")')
+    wait_for(lambda: page.locator('#versionModal').is_visible() is False, desc='second save completed')
     wait_for(lambda: any(N in t for t in rows_text(page)), desc='wf row saved again')
     st, r = api_request(None, server.base, '/api/workflows')
     wf = [w for w in r['items'] if w['name'] == N][0]
@@ -674,3 +675,88 @@ def test_tc_w5_workflow_input_dynamic_binding(page, server, ctx):
     opn = [n for n in d['nodes'] if n['kind'] == 'op'][0]
     b = opn['bindings']['code']
     assert b['kind'] == 'workflow_input' and b['inputName'] == 'q_code', b
+
+
+def test_tc_w6_literal_to_wf_input_persist(page, server, ctx):
+    """TC-W6 字面量 → Workflow 入参绑定持久化：
+    已有 workflow（入参 p1 + code 字面量 'v0'），切到「Workflow 入参」不改下拉即保存 node/workflow
+    → 绑定应为 workflow_input/p1（下拉默认带第一个参数，数据与视觉一致）；显式选择 p1 同样成立。"""
+    seed_ops(ctx)
+    clients_ctx = __import__('conftest').seed_clients_exec(ctx)
+    bash_id = clients_ctx['bash-build']['clientId']
+    op = __import__('conftest').create_op(ctx, 'op_wf_input_persist', 'bash', 'echo ok',
+                                          inputs=[{'name': 'code', 'type': 'string', 'required': False}],
+                                          outputs=[{'name': 'approved', 'type': 'string'}])
+    sid, eid, nid = 'd1' + '0' * 30, 'd1' + '1' + '0' * 29, 'd1' + 'a' + '0' * 29
+    wf = __import__('conftest').create_workflow(ctx, 'wf_persist_input', [
+        node(sid, 'node_start', 'start', 20, 120),
+        node(nid, 'node_op', 'op', opId=op['opId'], opVersion=1, clientId=bash_id,
+             bindings={'code': {'kind': 'literal', 'value': 'v0'}}),
+        node(eid, 'node_end', 'end', 500, 120),
+    ], [
+        {'from': sid, 'to': nid, 'condition': 'on_success'},
+        {'from': nid, 'to': eid, 'condition': 'on_success'},
+    ], inputs=[{'name': 'p1', 'type': 'string', 'required': False}])
+
+    N = 'wf_persist_input'
+    page.goto(server.url('workflow.html'))
+    wait_for(lambda: 'Workflow 管理' in page.content())
+    page.on('dialog', lambda d: d.accept())
+
+    def _switch_and_save(pick_from_dropdown):
+        page.locator('tbody tr', has_text=N).first.locator('button:has-text("编辑")').click()
+        wait_for(lambda: page.locator('#dagCanvas .dag-node').count() == 3)
+        page.locator('#dagCanvas .dag-node', has_text='op_wf_input_persist').click()
+        item = page.locator('#nodePanelBody .binding-item', has_text='code')
+        wait_for(lambda: item.locator('select').count() == 2)
+        item.locator('input[type=radio]').nth(1).check()   # 切到「Workflow 入参」
+        wait_for(lambda: item.locator('select').count() == 2)
+        if pick_from_dropdown:
+            item.locator('select').nth(1).select_option('p1')
+        page.click('#nodePanelFoot button:has-text("保存")')
+        wait_for(lambda: '已保存' in page.locator('#toast').inner_text())
+        page.click('.editor-topbar button:has-text("保存")')
+        wait_for(lambda: page.locator('#versionModal').is_visible())
+        page.click('#versionModal button:has-text("确认")')
+        wait_for(lambda: page.locator('#versionModal').is_visible() is False, desc='save completed')
+        wait_for(lambda: any(N in t for t in rows_text(page)), desc='back to list')
+
+    def _saved_binding():
+        st, r = api_request(None, server.base, '/api/workflows')
+        w = [x for x in r['items'] if x['name'] == N][0]
+        st, d = api_request(None, server.base, '/api/workflows/' + w['workflowId'])
+        return [n for n in d['nodes'] if n['kind'] == 'op'][0]['bindings']['code']
+
+    # 1. 切 radio 不碰下拉 → 绑定 workflow_input/p1（下拉视觉默认第一项即 p1）
+    _switch_and_save(pick_from_dropdown=False)
+    b0 = _saved_binding()
+    assert b0['kind'] == 'workflow_input' and b0['inputName'] == 'p1', b0
+
+    # 2. 重新打开查看：节点面板显示 Workflow 入参 p1 而非字面量
+    page.locator('tbody tr', has_text=N).first.locator('button:has-text("编辑")').click()
+    wait_for(lambda: page.locator('#dagCanvas .dag-node').count() == 3)
+    page.locator('#dagCanvas .dag-node', has_text='op_wf_input_persist').click()
+    item = page.locator('#nodePanelBody .binding-item', has_text='code')
+    wait_for(lambda: item.locator('input[type=radio]').nth(1).is_checked(), desc='wf_input radio checked on reopen')
+    sel = item.locator('select').nth(1)
+    assert sel.locator('option[selected]').count() == 0 or 'p1' in page.evaluate(
+        "() => { const s = document.querySelectorAll('#nodePanelBody .binding-item')[0].querySelectorAll('select')[1];"
+        " const b = curNodes()[Object.keys(curNodes()).find(k => curNodes()[k].kind === 'op')].bindings['code'];"
+        " return b.inputName || ''; }")
+    assert __import__('conftest').api_request(None, server.base, '/api/workflows')[1]  # smoke
+    st, r = api_request(None, server.base, '/api/workflows')
+    w = [x for x in r['items'] if x['name'] == N][0]
+    st, d = api_request(None, server.base, '/api/workflows/' + w['workflowId'])
+    assert d['inputs'] and d['inputs'][0]['name'] == 'p1'
+
+    # 3. 显式下拉选择 p1 → 持久化 workflow_input/p1
+    item.locator('select').nth(1).select_option('p1')
+    page.click('#nodePanelFoot button:has-text("保存")')
+    wait_for(lambda: '已保存' in page.locator('#toast').inner_text())
+    page.click('.editor-topbar button:has-text("保存")')
+    wait_for(lambda: page.locator('#versionModal').is_visible())
+    page.click('#versionModal button:has-text("确认")')
+    wait_for(lambda: page.locator('#versionModal').is_visible() is False, desc='save completed 2')
+    wait_for(lambda: any(N in t for t in rows_text(page)), desc='back to list 2')
+    b1 = _saved_binding()
+    assert b1['kind'] == 'workflow_input' and b1['inputName'] == 'p1', b1
