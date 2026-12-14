@@ -11,6 +11,17 @@
 - [排查结论] Workflow 执行详情无此问题：`refreshWfRunStatus → applyWfRunDiff` 在状态变化时调 `renderWfRunStatus` 重渲染按钮区，分支完整（running→终止 / terminating→强制终止 / 终态→重试+重跑 / 其余→'-'）。
 - [测试] `tests/ui/test_exec.py::test_tc_x6_detail_terminate_button_clears_on_terminal`：真实执行 sleep 3s bash OP——running 时终止按钮存在 → 终态后按钮区清空且徽标更新为成功；同法验证 WF 详情终止按钮消失并切换为终态动作。回归 `test_exec + test_runs + test_history + test_force_terminate` 45/45。
 
+### 修订二（2026-12-14 原子级口径）：终止按钮跟随当前执行记录状态
+
+- [缺陷记录·二次] 上述「终态清除」口径不完整：wf run 仍有后续节点在跑时 `run.status` 保持 `running`，`refreshOpAfterTerminal` 按 Run 级快照渲染又会把终止按钮画回**已完成节点**的原子详情（用户实测：node 运行中点入其 OP 详情、等待该 node 完成后按钮残留）；而 op 类型 run 的 node 完成 = Run 完成 → 终态 → 清空，两入口行为不一致。
+- [修订] `renderOpActionButtons(runData)` 改为 `renderOpActionButtons(status)`——跟随**当前查看的执行记录状态**（原子详情口径）：
+  - `switchOpHistory(idx)`：按当前记录 `h.status` 渲染；
+  - `refreshOpAfterTerminal`：按最新记录 `h.status` 渲染；
+  - `renderOpDetailHead`：仅作无执行记录时的 Run 级初值兜底（waiting 且无记录场景）。
+- [不变] 终止/强制终止的操作目标仍为整个 Run（`currentOpRunId`）；`terminating` 渲染强制终止、`running` 渲染终止的分支不变。
+- [测试·扩展] TC-X6 补充场景：wf 链 `start → A(sleep 3) → B(sleep 3) → end`，A 运行中点入其原子详情（终止按钮存在）→ A 完成、wf run 因 B 仍在跑保持 `running` → 原子详情终止按钮消失、状态徽标更新为成功。回归 `test_exec + test_runs + test_history + test_force_terminate + test_clipboard` 48/48。
+- [实施注意·测试] 画布测试节点必须显式传 `x/y`（默认同坐标会重叠，点击被上层节点 subtree 拦截）；后续节点须耗时（echo 秒完会让 wf run 瞬间终态，竞争窗口过小造成假绿）。
+
 
 ## 1. 设计目标与约束
 

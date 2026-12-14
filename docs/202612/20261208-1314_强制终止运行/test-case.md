@@ -712,5 +712,6 @@
 
 - [新增] UI-FT-01（代码用例 `tests/ui/test_exec.py::test_tc_x6_detail_terminate_button_clears_on_terminal`）：OP 执行详情 running 时渲染「终止」，自动刷新到终态后按钮清空、状态徽标更新；Workflow 执行详情同法验证「终止」消失并切换为终态动作（重试/重跑）。设计见 `design.md` 补充（2026-12-14）。
 - [新增] 回归口径：`test_exec.py + test_runs.py + test_history.py + test_force_terminate.py` 45/45 通过。
+- [修订·二次 2026-12-14] UI-FT-01 扩展（原子级口径）：wf 链 `start → A(sleep 3) → B(sleep 3) → end`，A 运行中点入其原子详情（终止按钮存在）→ A 完成、wf run 因 B 仍在跑保持 `running` → 原子详情终止按钮消失、状态徽标更新为成功；即终止按钮跟随**当前查看执行记录的状态**，不随 Run 级快照残留。回归 `test_exec.py + test_runs.py + test_history.py + test_force_terminate.py + test_clipboard.py` 48/48 通过。设计见 `design.md` 修订二（2026-12-14）。
 
 待确认：无。
