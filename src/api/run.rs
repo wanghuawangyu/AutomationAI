@@ -37,7 +37,7 @@ pub async fn runs_list(
     let result = db(&app, |c| -> Result<(Vec<Value>, i64), String> {
         let (mut items, total) = repo::list_runs_page(c, &filter, &sort, pq.page_size, offset)?;
         let ids: Vec<String> = items.iter().filter_map(|v| v["runId"].as_str().map(|s| s.to_string())).collect();
-        let failed = repo::failed_steps_by_run_ids(c, &ids)?;
+        let anchors = repo::retry_anchors_by_run_ids(c, &ids)?;
         let mut wf_ids: Vec<String> = items.iter()
             .filter_map(|v| v["target"]["workflowId"].as_str().map(|s| s.to_string()))
             .collect::<HashSet<_>>().into_iter().collect();
@@ -49,17 +49,20 @@ pub async fn runs_list(
         let (wfs, jobs) = repo::retry_context_by_ids(c, &wf_ids, &job_ids);
         for run in items.iter_mut() {
             let rid = run["runId"].as_str().unwrap_or("").to_string();
-            let failed_step = failed.get(&rid).cloned().unwrap_or(Value::Null);
-            let has_failed = !failed_step.is_null();
+            let anchors = anchors.get(&rid).cloned().unwrap_or_default();
             let wid = run["target"]["workflowId"].as_str().unwrap_or("");
             let jid = run["jobId"].as_str().unwrap_or("");
             let (can, reason) = can_retry_check_with(
                 run,
                 wfs.get(wid),
                 if jid.is_empty() { None } else { jobs.get(jid) },
-                has_failed,
+                &anchors,
             );
-            run["failedStep"] = failed_step;
+            run["retryAnchors"] = json!(anchors);
+            run["retryStepIds"] = json!(anchors.iter().filter_map(|a| a["stepId"].as_str()).collect::<Vec<_>>());
+            run["failedStep"] = anchors.iter()
+                .find(|a| matches!(a["status"].as_str(), Some("failed" | "timeout")))
+                .cloned().unwrap_or(Value::Null);
             run["canRetry"] = json!(can);
             run["canRetryReason"] = json!(reason);
         }
@@ -75,7 +78,21 @@ pub async fn runs_list(
 }
 
 pub async fn run_get(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
-    match db(&app, |c| repo::run_by_id(c, &id)) { Some(v) => ok(v), None => err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在") }
+    let v = db(&app, |c| {
+        let mut v = repo::run_by_id(c, &id)?;
+        let anchors = repo::retry_anchors(c, &id);
+        let wid = v["target"]["workflowId"].as_str().unwrap_or("").to_string();
+        let jid = v["jobId"].as_str().unwrap_or("").to_string();
+        let wf = if wid.is_empty() { None } else { repo::wf_by_id(c, &wid) };
+        let job = if jid.is_empty() { None } else { repo::job_by_id(c, &jid) };
+        let (can, reason) = can_retry_check_with(&v, wf.as_ref(), job.as_ref(), &anchors);
+        v["retryAnchors"] = json!(anchors);
+        v["retryStepIds"] = json!(anchor_step_ids(&anchors));
+        v["canRetry"] = json!(can);
+        v["canRetryReason"] = json!(reason);
+        Some(v)
+    });
+    match v { Some(v) => ok(v), None => err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在") }
 }
 
 pub async fn run_status(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
@@ -399,7 +416,9 @@ async fn force_terminate(app: Arc<App>, id: String) -> Resp {
         return force_failed(failed);
     }
 
-    let cancelled = db(&app, |c| repo::cancel_run_immediately(c, &id, "强制终止", &outputs));
+    let killed_step_ids: Vec<String> = killed.iter().map(|v| v.1.clone()).collect();
+    let anchors = db(&app, |c| crate::retry::anchors_for_force(c, &id, &killed_step_ids).unwrap_or_default());
+    let cancelled = db(&app, |c| repo::cancel_run_immediately(c, &id, "强制终止", &outputs, "force", &anchors));
     let result = match cancelled {
         Err(e) => {
             drop(gate);
@@ -457,12 +476,29 @@ pub async fn run_terminate(State(app): State<std::sync::Arc<App>>, Path(id): Pat
         return err(StatusCode::CONFLICT, "RUN_NOT_TERMINABLE", "终止失败：OP 正在运行，不可终止");
     }
     if status == "waiting" {
-        db(&app, |c| repo::finalize_run(c, &id, "cancelled", Some("cancelled"), None, None));
+        if let Err(e) = db(&app, |c| {
+            let anchors = if run["target"]["kind"].as_str() == Some("workflow") {
+                crate::retry::anchors_for_terminal(c, &id, "cancelled", &[]).unwrap_or_default()
+            } else { Vec::new() };
+            repo::finalize_run(c, &id, "cancelled", Some("cancelled"), None, None, Some("graceful"), &anchors)
+        }) {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e);
+        }
         app.forget_live_if_terminal(&id);
         return ok(json!({"ok": true}));
     }
     // running：Workflow → 停派发 + 取消 waiting + 等在跑 OP 收敛（terminating 中间态）
     let has_running = run["steps"].as_array().cloned().unwrap_or_default().iter().any(|s| s["status"].as_str() == Some("running"));
+    if has_running {
+        if let Err(e) = db(&app, |c| repo::mark_cancel_requested(c, &id)) {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e);
+        }
+    }
+    {
+        let snapshot = app.snapshot_cancel_frontier(&id);
+        let live = app.live_of(&id);
+        *live.cancel_frontier.lock().unwrap() = snapshot;
+    }
     app.cancel(&id, "user");
     if terminate_via_terminating(run["target"]["kind"].as_str().unwrap_or(""), has_running) {
         db(&app, |c| {
@@ -470,7 +506,14 @@ pub async fn run_terminate(State(app): State<std::sync::Arc<App>>, Path(id): Pat
             c.execute("UPDATE step_records SET status='cancelled' WHERE run_id=?1 AND status='waiting'", params![id]).unwrap();
         });
     } else {
-        db(&app, |c| repo::finalize_run(c, &id, "cancelled", Some("cancelled"), None, None));
+        if let Err(e) = db(&app, |c| {
+            let anchors = if run["target"]["kind"].as_str() == Some("workflow") {
+                crate::retry::anchors_for_terminal(c, &id, "cancelled", &[]).unwrap_or_default()
+            } else { Vec::new() };
+            repo::finalize_run(c, &id, "cancelled", Some("cancelled"), None, None, Some("graceful"), &anchors)
+        }) {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e);
+        }
         app.forget_live_if_terminal(&id);
     }
     ok(json!({"ok": true}))
@@ -510,24 +553,13 @@ pub async fn run_rerun(State(app): State<std::sync::Arc<App>>, Path(id): Path<St
     }
 }
 
-/// can-retry 五条件（crud-05 3.5.9 / 4.8）；Workflow / Job 由调用方按需提供。
-/// `has_failed` 由列表的 failedStep 或详情的 steps 预先判定。
-fn can_retry_check_with(run: &Value, wf: Option<&Value>, job: Option<&Value>, has_failed: bool) -> (bool, Option<String>) {
-    let status = run["status"].as_str().unwrap_or("");
-    if !matches!(status, "success" | "failed" | "timeout" | "cancelled") {
-        return (false, Some("Run 未结束，无法重试。".into()));
-    }
-    if run["target"]["kind"].as_str() != Some("workflow") { return (false, Some("仅 Workflow 支持重试。".into())); }
-    let wf = match wf { Some(w) => w, None => return (false, Some("版本已更新，无法重试。请使用 [重跑]。".into())) };
-    if wf["needsUpdate"].as_bool().unwrap_or(false) { return (false, Some("Workflow 或 Job 需要更新，无法重试。".into())); }
-    if let Some(job) = job {
-        if job["needsUpdate"].as_bool().unwrap_or(false) { return (false, Some("Workflow 或 Job 需要更新，无法重试。".into())); }
-    }
-    if wf["version"].as_i64().unwrap_or(-1) != run["target"]["workflowVersion"].as_i64().unwrap_or(-2) {
-        return (false, Some("版本已更新，无法重试。请使用 [重跑]。".into()));
-    }
-    if !has_failed { return (false, Some("不存在失败或超时的 step。".into())); }
-    (true, None)
+/// 重试资格：只允许最终 failed/cancelled 的 Workflow Run，且存在锚点。
+fn anchor_step_ids(anchors: &[Value]) -> Vec<String> {
+    anchors.iter().filter_map(|a| a["stepId"].as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()).collect()
+}
+
+fn can_retry_check_with(run: &Value, wf: Option<&Value>, job: Option<&Value>, anchors: &[Value]) -> (bool, Option<String>) {
+    crate::retry::can_retry(run, wf, job, anchors)
 }
 
 fn can_retry_check(app: &App, run: &Value) -> (bool, Option<String>) {
@@ -535,23 +567,28 @@ fn can_retry_check(app: &App, run: &Value) -> (bool, Option<String>) {
     let wf = if wid.is_empty() { None } else { db(app, |c| repo::wf_by_id(c, &wid)) };
     let jid = run["jobId"].as_str().unwrap_or("").to_string();
     let job = if jid.is_empty() { None } else { db(app, |c| repo::job_by_id(c, &jid)) };
-    let has_failed = run["steps"].as_array().cloned().unwrap_or_default().iter()
-        .any(|s| s["status"].as_str() == Some("failed") || s["status"].as_str() == Some("timeout"));
-    can_retry_check_with(run, wf.as_ref(), job.as_ref(), has_failed)
+    let anchors = run["retryAnchors"].as_array().cloned().unwrap_or_default();
+    can_retry_check_with(run, wf.as_ref(), job.as_ref(), &anchors)
 }
 
 pub async fn run_can_retry(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
     let run = match db(&app, |c| repo::run_by_id(c, &id)) { Some(v) => v, None => return err(StatusCode::NOT_FOUND, "RUN_NOT_FOUND", "Run 不存在") };
     let (can, reason) = can_retry_check(&app, &run);
-    ok(json!({ "canRetry": can, "reason": reason }))
+    let anchors = run["retryAnchors"].as_array().cloned().unwrap_or_default();
+    ok(json!({
+        "canRetry": can,
+        "reason": reason,
+        "retryAnchors": run["retryAnchors"].clone(),
+        "retryStepIds": anchor_step_ids(&anchors),
+    }))
 }
 
-fn copy_success_steps(conn: &rusqlite::Connection, src_run: &str, dst_run: &str, exclude_step: Option<&str>) {
+fn copy_success_steps(conn: &rusqlite::Connection, src_run: &str, dst_run: &str, exclude_steps: &HashSet<String>) -> Result<(), String> {
     let recs: Vec<Value> = repo::run_steps(conn, src_run);
     for s in recs {
         if s["status"].as_str() != Some("success") { continue; }
         let step_id = s["stepId"].as_str().unwrap_or("");
-        if Some(step_id) == exclude_step { continue; }
+        if exclude_steps.contains(step_id) { continue; }
         conn.execute(
             "INSERT OR IGNORE INTO step_records(record_id,run_id,step_id,activation_seq,retry_seq,op_id,op_version,op_name,client_id,source,status,inputs,body_snapshot,workspace,outputs,raw_output,exit_code,error,timeout_ms,timed_out,created_at_ms,started_at_ms,finished_at_ms,duration_ms)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'success',?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
@@ -559,8 +596,10 @@ fn copy_success_steps(conn: &rusqlite::Connection, src_run: &str, dst_run: &str,
                 repo::stx(&s["opId"]), s["opVersion"].as_i64().unwrap_or(1), repo::stx(&s["opName"]), repo::txt(&s["clientId"]), repo::stx(&s["source"]),
                 serde_json::to_string(&s["inputs"]).unwrap(), repo::txt(&s["bodySnapshot"]), repo::stx(&s["workspace"]),
                 serde_json::to_string(&s["outputs"]).unwrap(), repo::txt(&s["rawOutput"]), s["exitCode"].as_i64(), repo::txt(&s["error"]), s["timeoutMs"].as_i64(), s["timedOut"].as_bool().unwrap_or(false) as i64,
-                s["createdAtMs"].as_str().unwrap_or(""), repo::txt(&s["startedAtMs"]), repo::txt(&s["finishedAtMs"]), s["durationMs"].as_i64()]).unwrap();
+                s["createdAtMs"].as_str().unwrap_or(""), repo::txt(&s["startedAtMs"]), repo::txt(&s["finishedAtMs"]), s["durationMs"].as_i64()])
+            .map_err(|e| format!("复制 success step {} 失败: {}", step_id, e))?;
     }
+    Ok(())
 }
 
 pub async fn run_retry(State(app): State<std::sync::Arc<App>>, Path(id): Path<String>) -> Resp {
@@ -568,13 +607,12 @@ pub async fn run_retry(State(app): State<std::sync::Arc<App>>, Path(id): Path<St
     let (can, reason) = can_retry_check(&app, &run);
     if !can { return err(StatusCode::CONFLICT, "RETRY_NOT_ALLOWED", reason.unwrap_or_default()); }
     if waiting_full(&app) { return err(StatusCode::CONFLICT, "CONCURRENCY_CONFLICT", "全局 waiting 队列已达上限"); }
-    let fail_step = run["steps"].as_array().cloned().unwrap_or_default().iter()
-        .filter(|s| s["status"].as_str() == Some("failed") || s["status"].as_str() == Some("timeout"))
-        .last().map(|s| s["stepId"].as_str().unwrap_or("").to_string());
     let wid = run["target"]["workflowId"].as_str().unwrap_or("").to_string();
     let wf = db(&app, |c| repo::wf_by_id(c, &wid));
     let wf = match wf { Some(w) => w, None => return err(StatusCode::CONFLICT, "RETRY_NOT_ALLOWED", "Workflow 不存在") };
     let job = run["jobId"].as_str().and_then(|jid| db(&app, |c| repo::job_by_id(c, jid)));
+    let anchors = db(&app, |c| repo::retry_anchor_records(c, &id));
+    let step_ids = crate::retry::retry_step_ids(&anchors);
     let new_id = match &job {
         Some(j) if j["target"]["kind"].as_str() == Some("workflow") => engine::create_run_for_job(&app, j, "retry"),
         _ => engine::create_virtual_run(&app, "workflow", &wf, &run["inputs"], run["workspace"].as_str().unwrap_or(""), None, "retry"),
@@ -584,12 +622,22 @@ pub async fn run_retry(State(app): State<std::sync::Arc<App>>, Path(id): Path<St
         None if waiting_full(&app) => return err(StatusCode::CONFLICT, "CONCURRENCY_CONFLICT", "全局 waiting 队列已达上限"),
         None => return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "重试创建失败"),
     };
-    let fs = fail_step.clone();
-    db(&app, |c| {
-        c.execute("UPDATE job_runs SET retry_from_run_id=?2, retry_from_step_id=?3 WHERE run_id=?1",
-            rusqlite::params![new_id, id, fs.clone().unwrap_or_default()]).unwrap();
-        copy_success_steps(c, &id, &new_id, fs.as_deref());
+    let step_ids_json = serde_json::to_string(&step_ids).unwrap_or_else(|_| "[]".into());
+    let first_step = step_ids.first().cloned().unwrap_or_default();
+    let tx_result = db(&app, |c| -> Result<(), String> {
+        let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| format!("开启重试事务失败: {}", e))?;
+        let scope = crate::retry::downstream_scope(c, &id, &anchors)?;
+        tx.execute("UPDATE job_runs SET retry_from_run_id=?2, retry_from_step_id=?3, retry_from_step_ids=?4 WHERE run_id=?1",
+            rusqlite::params![new_id, id, first_step, step_ids_json]).map_err(|e| e.to_string())?;
+        copy_success_steps(&tx, &id, &new_id, &scope)?;
+        tx.commit().map_err(|e| format!("提交重试事务失败: {}", e))
     });
+    if let Err(e) = tx_result {
+        log::error!("创建重试 Run {} 失败: {}", new_id, e);
+        let _ = db(&app, |c| repo::finalize_run(c, &new_id, "cancelled", Some("error"), None, None, None, &[]));
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "重试创建失败");
+    }
     engine::spawn_run(app.clone(), new_id.clone());
     ok(json!({ "runId": new_id }))
 }

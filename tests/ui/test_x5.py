@@ -284,11 +284,14 @@ def test_tc_x5e_retry(page, server, ctx, variant, op_updated):
     # 重试
     st, cr = ctx.api('/api/runs/%s/can-retry' % old['runId'])
     assert cr['canRetry'] is True, cr
+    assert cr['retryAnchors'] and cr['retryAnchors'][0]['reason'] == 'failed_no_outgoing', cr
+    assert cr['retryStepIds'] == [cr['retryAnchors'][0]['stepId']], cr
     st, r = ctx.api('/api/runs/%s/retry' % old['runId'], 'POST')
     assert st == 200, (st, r)
     new = wait_terminal(page.context, server.base, r['runId'])
     assert new['triggeredBy'] == 'retry'
     assert new['retryFromRunId'] == old['runId']
+    assert new['retryFromStepIds'] == cr['retryStepIds']
     # 已成功节点不重复执行：node_ok 仅旧 run 的 1 条
     st, d = ctx.api('/api/runs/%s' % r['runId'])
     ok_recs = [s for s in d['steps'] if s['stepId'] == _node_ok_id(d, wf)]

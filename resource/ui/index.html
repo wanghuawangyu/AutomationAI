@@ -188,6 +188,11 @@
   .summary .v{color:var(--text)}
 
   .option-list{display:flex;flex-direction:column;gap:10px}
+  .retry-anchor-list{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto}
+  .retry-anchor-item{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid #e2e9f7;border-radius:8px;background:#fbfcff;font-size:12.5px}
+  .retry-anchor-item .tag{flex:0 0 auto;font-size:11px;padding:1px 6px;border-radius:4px;background:#eef3ff;color:#3a63b8}
+  .retry-anchor-item .name{font-weight:600;color:var(--text)}
+  .retry-anchor-item .why{color:var(--text-3);margin-left:auto}
   .option-item{display:flex;align-items:flex-start;gap:9px;padding:11px 13px;border:1px solid var(--border);border-radius:9px;cursor:pointer;transition:border-color .15s,background .15s}
   .option-item:hover{border-color:#c9d3e5}
   .option-item.selected{border-color:#b9cbfb;background:#f5f8ff}
@@ -437,19 +442,10 @@
     <div class="modal-body">
       <div class="summary">
         <div><span class="k">执行时间:</span><span class="v" id="retryExecTime">2 小时前</span></div>
-        <div><span class="k">失败节点:</span><span class="v" id="retryFailedNode">deploy (step 3/5)</span></div>
-        <div><span class="k">失败原因:</span><span class="v" id="retryReason">exit code 1</span></div>
+        <div><span class="k">重试起点:</span><span class="v" id="retryAnchorSummary">deploy</span></div>
       </div>
-      <div style="margin-top:16px;font-size:13px;color:var(--text-2);margin-bottom:8px">重试方式</div>
-      <div class="option-list">
-        <label class="option-item selected">
-          <input type="radio" name="retryMode" checked />
-          <div>
-            <div class="opt-title">从失败节点开始重试</div>
-            <div class="opt-desc">固定方式</div>
-          </div>
-        </label>
-      </div>
+      <div style="margin-top:16px;font-size:13px;color:var(--text-2);margin-bottom:8px">将重新执行的节点</div>
+      <div id="retryAnchorList" class="retry-anchor-list"></div>
       <div style="margin-top:16px;font-size:13px;color:var(--text-2);margin-bottom:8px">版本使用</div>
       <div class="option-list">
         <label class="option-item selected">
@@ -676,12 +672,21 @@
     if (!r || !r.runId) return { ok: false, reason: 'Run 不存在' };
     // 运行列表已随 GET /api/runs 返回权威判定，避免每个 Run 再单独请求 can-retry
     if (r.canRetry !== undefined) return { ok: !!r.canRetry, reason: r.canRetryReason || null };
-    if (canRetryCache[r.runId]) return canRetryCache[r.runId];
+    if (canRetryCache[r.runId]) {
+      var cached = canRetryCache[r.runId];
+      if (r && !retryAnchorsOf(r).length && cached.retryAnchors) r.retryAnchors = cached.retryAnchors;
+      return cached;
+    }
     if (!canRetryPending[r.runId]) {
       canRetryPending[r.runId] = true;
       var rid = r.runId;
       mockFetch('/api/runs/' + rid + '/can-retry').then(function (res) {
-        canRetryCache[rid] = { ok: !!(res && res.canRetry), reason: (res && res.reason) || null };
+        canRetryCache[rid] = {
+          ok: !!(res && res.canRetry),
+          reason: (res && res.reason) || null,
+          retryAnchors: (res && res.retryAnchors) || [],
+          retryStepIds: (res && res.retryStepIds) || []
+        };
         delete canRetryPending[rid];
         patchRunRowById(rid, true);
       });
@@ -872,6 +877,8 @@
   }
 
   function failedNodeText(r) {
+    var anchors = retryAnchorsOf(r);
+    if (anchors.length) return anchors.map(function (a) { return a.opName || a.stepId; }).join('、');
     var fs = failedStepOf(r);
     return fs ? (fs.opName || fs.stepId) : '-';
   }
@@ -1003,7 +1010,7 @@
         '<tr style="border-bottom:2px solid var(--border)">' +
           ListPage.sortHeader(runsList, 'name', '名称', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:16%') +
           ListPage.sortHeader(runsList, 'targetName', 'Target', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:15%') +
-          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">失败节点</th>' +
+          '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">重试起点</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:10%">工作区</th>' +
           '<th style="text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%">触发方式</th>' +
           ListPage.sortHeader(runsList, 'durationMs', '结果 / 耗时', 'text-align:left;padding:10px 8px;color:var(--text-dim);font-weight:500;width:11%') +
@@ -1703,10 +1710,15 @@
 
   function createWfNodes(wf, run) {
     var nodes = {};
+    var anchorMap = {};
+    (run.retryAnchors || []).forEach(function (a) { if (a && a.stepId) anchorMap[a.stepId] = a; });
     (wf.nodes || []).forEach(function (n) {
       var workflowNodeId = n.workflowNodeId;
       var node = Object.assign({}, n);
       node.noRecord = false;
+      var anchor = anchorMap[workflowNodeId];
+      node.isRetryAnchor = !!anchor;
+      node.retryAnchorReason = anchor ? anchor.reason : null;
       if (n.kind === 'start') {
         node.status = 'success';
       } else if (n.kind === 'end') {
@@ -1721,7 +1733,7 @@
           node.inputs = matched.inputs;
           node.outputs = matched.outputs;
         } else {
-          node.status = 'waiting';
+          node.status = (anchor && anchor.synthetic) ? 'cancelled' : 'waiting';
         }
       }
       nodes[workflowNodeId] = node;
@@ -1787,7 +1799,16 @@
 
     var failBar = document.getElementById('wfFailBar');
     var timeoutBar = document.getElementById('wfTimeoutBar');
-    if (run.status === 'failed' && failedStepOf(run)) {
+    if (run.status === 'failed' && retryAnchorsOf(run).length) {
+      var anchors = retryAnchorsOf(run);
+      var names = anchors.map(function (a) {
+        var fop = OP_BY_ID[a.opId];
+        return fop ? fop.name : (a.opName || a.stepId);
+      }).join('、');
+      failBar.innerHTML = '✗ 该 Workflow 无法继续执行。重试起点: ' + escText(names);
+      failBar.style.display = 'inline-flex';
+      timeoutBar.style.display = 'none';
+    } else if (run.status === 'failed' && failedStepOf(run)) {
       var fstep = failedStepOf(run);
       var fop = OP_BY_ID[fstep.opId];
       var failedOp = fop ? fop.name : (fstep.opName || fstep.stepId);
@@ -1833,12 +1854,16 @@
 
   function applyWfNodeStates(run) {
     var changed = [];
+    var anchorMap = {};
+    (run.retryAnchors || []).forEach(function (a) { if (a && a.stepId) anchorMap[a.stepId] = a; });
     Object.keys(currentWfNodes).forEach(function (id) {
       var n = currentWfNodes[id];
       if (!n) return;
       var nextStatus;
       var nextNoRecord = false;
       var matched = null;
+      var anchor = anchorMap[id];
+      var nextAnchor = !!anchor;
       if (n.kind === 'start') {
         nextStatus = 'success';
       } else if (n.kind === 'end') {
@@ -1846,19 +1871,22 @@
       } else {
         matched = lastRecordOf(run, id);
         nextNoRecord = !matched;
-        nextStatus = matched ? matched.status : 'waiting';
+        nextStatus = matched ? matched.status : ((anchor && anchor.synthetic) ? 'cancelled' : 'waiting');
       }
       var statusChanged = n.status !== nextStatus;
       var recordChanged = !!n.noRecord !== nextNoRecord;
+      var anchorChanged = !!n.isRetryAnchor !== nextAnchor;
       n.status = nextStatus;
       n.noRecord = nextNoRecord;
+      n.isRetryAnchor = nextAnchor;
+      n.retryAnchorReason = anchor ? anchor.reason : null;
       if (matched) {
         n.exitCode = matched.exitCode;
         n.error = matched.error;
         n.inputs = matched.inputs;
         n.outputs = matched.outputs;
       }
-      if (statusChanged || recordChanged) changed.push(id);
+      if (statusChanged || recordChanged || anchorChanged) changed.push(id);
     });
     return changed;
   }
@@ -1973,6 +2001,7 @@
     failed:   { cls: 'st-failed',   text: '✗ 失败' },
     timeout:  { cls: 'st-timeout',  text: '⏱ 超时' },
     running:  { cls: 'st-running',  text: '● 运行中' },
+    cancelled:{ cls: 'st-cancel',   text: '⊘ 已取消' },
     waiting:  { cls: 'st-wait',     text: '◌ 等待中' }
   };
 
@@ -1984,6 +2013,13 @@
         }
         if (n.kind === 'end') {
           return n.status === 'success' ? { cls: 'st-success', text: '已到达' } : { cls: 'st-wait', text: '未到达' };
+        }
+        if (n.isRetryAnchor) {
+          if (n.retryAnchorReason === 'success_no_outgoing') return { cls: 'st-success', text: '✓ 成功（无后续）' };
+          if (n.retryAnchorReason === 'failed_no_outgoing') return { cls: 'st-failed', text: '✗ 失败（无后续）' };
+          if (n.retryAnchorReason === 'timeout_no_outgoing') return { cls: 'st-timeout', text: '⏱ 超时（无后续）' };
+          if (n.retryAnchorReason === 'cancelled_running') return { cls: 'st-cancel', text: '⊘ 取消时运行中' };
+          if (n.retryAnchorReason === 'cancelled_successor') return { cls: 'st-cancel', text: '⊘ 取消后待执行' };
         }
         return EXEC_STATUS_MAP[n.status] || EXEC_STATUS_MAP.waiting;
       },
@@ -2119,15 +2155,25 @@
     if (!info.ok) { alert('不可重试：' + info.reason); return; }
     currentActionRunId = runId;
     document.getElementById('retryJobName').textContent = (run && run.name) || runId;
-    // G8：「失败信息」按**所选 Run 动态生成**（§12.8.4）—— 失败节点 = 该 Run 最后一条 failed/timeout step 的 opName
-    var fstep = failedStepOf(run);
-    var steps = (run && run.steps) || [];
-    var stepPos = fstep ? (steps.indexOf(fstep) + 1) : 0;
-    document.getElementById('retryFailedNode').textContent = fstep
-      ? ((fstep.opName || fstep.stepId) + (stepPos ? ' (step ' + stepPos + '/' + steps.length + ')' : ''))
+    var anchors = retryAnchorsOf(run);
+    var reasonText = {
+      failed_no_outgoing: '失败且无后续',
+      timeout_no_outgoing: '超时且无后续',
+      success_no_outgoing: '成功但无后续',
+      cancelled_running: '取消时运行中',
+      cancelled_successor: '取消后待执行'
+    };
+    document.getElementById('retryAnchorSummary').textContent = anchors.length
+      ? anchors.map(function (a) { return a.opName || a.stepId; }).join('、')
       : '-';
-    document.getElementById('retryReason').textContent = fstep ? (fstep.error || '（无错误信息）') : '-';
-    document.getElementById('retryExecTime').textContent = relativeTimeText(fstep ? fstep.startedAtMs : (run && run.startedAtMs));
+    document.getElementById('retryAnchorList').innerHTML = anchors.map(function (a) {
+      return '<div class="retry-anchor-item">' +
+        '<span class="tag">' + escText(a.status === 'success' ? '成功' : (a.status === 'cancelled' ? '已取消' : a.status)) + '</span>' +
+        '<span class="name">' + escText(a.opName || a.stepId) + '</span>' +
+        '<span class="why">' + escText(reasonText[a.reason] || a.reason || '') + '</span>' +
+        '</div>';
+    }).join('');
+    document.getElementById('retryExecTime').textContent = relativeTimeText(run && run.startedAtMs);
     openModal('retryModal');
   }
 

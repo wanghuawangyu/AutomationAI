@@ -368,9 +368,15 @@ function outdatedNodesOf(wf) {
   return outs;
 }
 
-/** 「失败节点」列：列表摘要用后端 failedStep；详情用 steps 末条 failed/timeout（N14） */
+/** 「失败节点/重试起点」列：优先后端锚点，其次兼容旧 failedStep */
+function retryAnchorsOf(run) {
+  return (run && run.retryAnchors) || [];
+}
+
 function failedStepOf(run) {
   if (!run) return null;
+  var anchors = retryAnchorsOf(run);
+  if (anchors.length) return anchors[0];
   if (run.failedStep !== undefined) return run.failedStep;
   if (!run.steps) return null;
   if (run.status === 'success') return null;
@@ -425,10 +431,13 @@ function canRerunOf(run) {
   return { ok: true, reason: null };
 }
 
-/** can-retry 五条件（本地等价判定占位；权威结果经 GET /api/runs/{id}/can-retry） */
+/** 重试资格：后端 canRetry 为权威；本地占位改用锚点，不再用 failed/timeout step 判断。 */
 function canRetryOf(run) {
   if (!run) return { ok: false, reason: 'Run 不存在' };
+  if (run.canRetry !== undefined) return { ok: !!run.canRetry, reason: run.canRetryReason || null };
   if (!TERMINAL_STATUS[run.status]) return { ok: false, reason: 'Run 未结束，无法重试。' };
+  if (run.status === 'success') return { ok: false, reason: 'Workflow 已成功，不存在可重试的阻塞节点。' };
+  if (run.status === 'timeout') return { ok: false, reason: '存量 timeout Run 不可重试。' };
   if (!(run.target && run.target.kind === 'workflow')) return { ok: false, reason: '仅 Workflow 支持重试。' };
   if (!__optionsLoaded.workflows) return { ok: false, reason: '正在检查重试条件…' };
   var wf = WORKFLOW_BY_ID[run.target.workflowId];
@@ -437,8 +446,7 @@ function canRetryOf(run) {
   var job = run.jobId ? JOB_BY_ID[run.jobId] : null;
   if (job && needsUpdateOfJob(job)) return { ok: false, reason: 'Workflow 或 Job 需要更新，无法重试。' };
   if (run.target.workflowVersion !== wf.version) return { ok: false, reason: '版本已更新，无法重试。请使用 [重跑]。' };
-  var hasFailStep = (run.steps || []).some(function (s) { return s.status === 'failed' || s.status === 'timeout'; });
-  if (!hasFailStep) return { ok: false, reason: '不存在失败或超时的 step。' };
+  if (!retryAnchorsOf(run).length) return { ok: false, reason: '没有可重试的阻塞节点。' };
   return { ok: true, reason: null };
 }
 

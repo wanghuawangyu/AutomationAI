@@ -20,6 +20,12 @@ pub struct LiveRun {
     pub reason: Mutex<Option<&'static str>>,   // "timeout" | "user" | "force"
     pub force_pending: AtomicBool,
     pub dispatch_gate: RwLock<()>,
+    /// 当前批次正在执行的节点；取消发生时用于标记 cancel_requested。
+    pub active_nodes: Mutex<HashSet<String>>,
+    /// 最近一轮就绪但尚未派发的节点；取消时作为合成锚点候选。
+    pub frontier_nodes: Mutex<Vec<String>>,
+    /// 取消时冻结的快照，供终态锚点计算使用。
+    pub cancel_frontier: Mutex<Vec<String>>,
 }
 
 pub type DbPool = r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>;
@@ -48,6 +54,9 @@ impl App {
             reason: Mutex::new(None),
             force_pending: AtomicBool::new(false),
             dispatch_gate: RwLock::new(()),
+            active_nodes: Mutex::new(HashSet::new()),
+            frontier_nodes: Mutex::new(Vec::new()),
+            cancel_frontier: Mutex::new(Vec::new()),
         })).clone()
     }
     pub fn settings_snapshot(&self) -> crate::settings::Settings {
@@ -58,6 +67,17 @@ impl App {
         let live = self.live_of(run_id);
         live.cancel.store(true, Ordering::SeqCst);
         *live.reason.lock().unwrap() = Some(reason);
+    }
+    /// 取消前快照：运行中节点 + 当前 ready 前沿；终态锚点计算只认这份快照。
+    pub fn snapshot_cancel_frontier(&self, run_id: &str) -> Vec<String> {
+        let live = self.live_of(run_id);
+        let mut out: Vec<String> = live.active_nodes.lock().unwrap().iter().cloned().collect();
+        for id in live.frontier_nodes.lock().unwrap().iter() {
+            if !out.contains(id) {
+                out.push(id.clone());
+            }
+        }
+        out
     }
     pub async fn begin_force(&self, run_id: &str) -> bool {
         self.force_inflight.lock().await.insert(run_id.to_string())
@@ -206,7 +226,25 @@ async fn engine_finalize(app: &App, live: &LiveRun, run_id: &str, status: &str,
     if live.force_pending.load(Ordering::SeqCst) {
         return 0;
     }
-    let n = db(app, |c| repo::finalize_run(c, run_id, status, terminated_by, timeout_step, timeout_op));
+    let is_wf = db(app, |c| repo::run_by_id(c, run_id))
+        .map(|r| r["target"]["kind"].as_str() == Some("workflow"))
+        .unwrap_or(false);
+    let anchors = if is_wf && matches!(status, "failed" | "cancelled") {
+        let frontier = live.cancel_frontier.lock().unwrap().clone();
+        match db(app, |c| crate::retry::anchors_for_terminal(c, run_id, status, &frontier)) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[engine] 计算重试锚点失败 {}: {}", run_id, e);
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let cancel_mode = if status == "cancelled" { Some("graceful") } else { None };
+    let n = db(app, |c| repo::finalize_run(
+        c, run_id, status, terminated_by, timeout_step, timeout_op, cancel_mode, &anchors,
+    ).unwrap_or(0));
     if n > 0 {
         if status == "success" {
             // 成功 Run 完成即物理删除本 Run 事件（crud-06）。
@@ -219,6 +257,8 @@ async fn engine_finalize(app: &App, live: &LiveRun, run_id: &str, status: &str,
                     "terminatedBy": terminated_by,
                     "timeoutStepId": timeout_step,
                     "timeoutOpName": timeout_op,
+                    "retryAnchorCount": anchors.len(),
+                    "retryStepIds": anchors.iter().map(|a| a.step_id.clone()).collect::<Vec<_>>(),
                 }),
             ));
         }
@@ -336,34 +376,64 @@ async fn drive_wf(app: Arc<App>, run_id: String) {
     let end_in: Vec<(String, String, String)> = end_id.as_ref()
         .and_then(|e| in_edges.get(e).cloned()).unwrap_or_default();
 
-    // Start 出边恒 activated（Start 无失败语义）→ 触发直接后继
-    if let Some(sid) = &start_id {
-        for (f, t, _) in out_edges.get(sid).cloned().unwrap_or_default() {
-            st.insert(format!("{}>{}", f, t), "activated");
-            triggers.insert(t);
+    // 重试场景：从多个锚点恢复；锚点入边视为已激活（复用已复制的上游上下文）。
+    let resume_nodes: HashSet<String> = crate::retry::parse_retry_step_ids(&run).into_iter().collect();
+    if resume_nodes.is_empty() {
+        // Start 出边恒 activated（Start 无失败语义）→ 触发直接后继
+        if let Some(sid) = &start_id {
+            for (f, t, _) in out_edges.get(sid).cloned().unwrap_or_default() {
+                st.insert(format!("{}>{}", f, t), "activated");
+                triggers.insert(t);
+            }
+        }
+    } else {
+        for rn in &resume_nodes {
+            for (f, t, _) in in_edges.get(rn).cloned().unwrap_or_default() {
+                st.insert(format!("{}>{}", f, t), "activated");
+            }
         }
     }
-
-    // 重试场景：从失败 step 开始（已成功节点保留不重复执行）——该节点入边视为已激活（复用上下文）
-    let resume_node: Option<String> = run["retryFromStepId"].as_str().filter(|s| !s.is_empty()).map(|s| s.to_string());
-    if let Some(rn) = &resume_node {
-        for (f, t, _) in in_edges.get(rn).cloned().unwrap_or_default() {
-            st.insert(format!("{}>{}", f, t), "activated");
+    let retry_scope: Option<HashSet<String>> = if resume_nodes.is_empty() {
+        None
+    } else {
+        let src = run["retryFromRunId"].as_str().unwrap_or("").to_string();
+        if src.is_empty() {
+            Some(resume_nodes.clone())
+        } else {
+            db(&app, |c| {
+                let anchors = repo::retry_anchor_records(c, &src);
+                crate::retry::downstream_scope(c, &src, &anchors)
+            }).ok().map(|s| if s.is_empty() { resume_nodes.clone() } else { s })
+        }
+    };
+    // 复制到新 Run 的 success 记录没有 walk_edge 过程，重建其出边状态，否则汇合节点会被 AND-join 卡住。
+    if !resume_nodes.is_empty() {
+        for s in run["steps"].as_array().cloned().unwrap_or_default() {
+            if s["status"].as_str() != Some("success") { continue; }
+            let sid = s["stepId"].as_str().unwrap_or("");
+            for (f, t, cond) in out_edges.get(sid).cloned().unwrap_or_default() {
+                let act = if cond == "on_failure" { "dropped" } else { "activated" };
+                st.insert(format!("{}>{}", f, t), act);
+                if act == "activated" { triggers.insert(t); }
+            }
         }
     }
 
     loop {
-        // 终止检查（用户终止 / 超时 / 强制终止）：强制终止由处理器负责终态。
+        // 终止检查：Workflow 只有用户取消（graceful/force）；强制终止由处理器负责终态。
         if live.cancel.load(Ordering::SeqCst) {
             if live.force_pending.load(Ordering::SeqCst) { return; }
-            let reason = *live.reason.lock().unwrap();
-            let status = if reason == Some("timeout") { "timeout" } else { "cancelled" };
-            let tby = if reason == Some("timeout") { "timeout" } else { "cancelled" };
-            let (ts, to) = if reason == Some("timeout") {
-                let r = load_run(&app, &run_id).unwrap_or(Value::Null);
-                (Some(r["timeoutStepId"].as_str().unwrap_or("").to_string()), Some(r["timeoutOpName"].as_str().unwrap_or("").to_string()))
-            } else { (None, None) };
-            engine_finalize(&app, &live, &run_id, status, Some(tby), ts.as_deref(), to.as_deref()).await;
+            {
+                let mut cf = live.cancel_frontier.lock().unwrap();
+                if cf.is_empty() {
+                    *cf = app.snapshot_cancel_frontier(&run_id);
+                }
+            }
+            engine_finalize(&app, &live, &run_id, "cancelled", Some("cancelled"), None, None).await;
+            return;
+        }
+        if run_failed {
+            engine_finalize(&app, &live, &run_id, "failed", Some("error"), None, None).await;
             return;
         }
 
@@ -376,8 +446,11 @@ async fn drive_wf(app: Arc<App>, run_id: String) {
         let mut progressed = false;
         for nid in node_map.keys() {
             if running.contains(nid) { continue; }
-            // 重试场景：已成功的节点不重复执行（仅失败节点重跑）
-            if resume_node.is_some() && resume_node.as_deref() != Some(nid.as_str())
+            if let Some(scope) = &retry_scope {
+                if !scope.contains(nid) { continue; }
+            }
+            // 重试场景：仅锚点及下游重新执行；已复制的 success 记录不重复执行。
+            if !resume_nodes.is_empty() && !resume_nodes.contains(nid)
                 && db(&app, |c| node_has_records(c, &run_id, nid)) { continue; }
             let ins = in_edges.get(nid).cloned().unwrap_or_default();
             if ins.is_empty() { continue; }
@@ -400,6 +473,7 @@ async fn drive_wf(app: Arc<App>, run_id: String) {
                 }
             }
         }
+        *live.frontier_nodes.lock().unwrap() = ready.clone();
         if progressed { continue; }
 
         if ready.is_empty() {
@@ -415,6 +489,8 @@ async fn drive_wf(app: Arc<App>, run_id: String) {
 
         // 并发执行本轮就绪节点；join 后统一 walk_edge（同一节点多次 activation 串行：轮间收敛保证）
         let mut tasks = Vec::new();
+        *live.active_nodes.lock().unwrap() = ready.iter().cloned().collect();
+        live.frontier_nodes.lock().unwrap().clear();
         for nid in &ready {
             triggers.remove(nid);
         }
@@ -428,9 +504,9 @@ async fn drive_wf(app: Arc<App>, run_id: String) {
         for t in tasks {
             if let Ok(r) = t.await { results.push(r); }
         }
+        live.active_nodes.lock().unwrap().clear();
 
-        // walk_edge：按结果决定出边（V11-B / 超时终止 / 循环上限）
-        let mut timeout_hit = false;
+        // walk_edge：按结果决定出边（V11-B / 循环上限）
         for (nid, status) in &results {
             match status.as_str() {
                 "cancelled" => { continue; }   // 终止分支在下一轮收敛
@@ -447,18 +523,12 @@ async fn drive_wf(app: Arc<App>, run_id: String) {
                     triggers.insert(t);   // 本轮 walk_edge 再触发目标节点（回跳/重入）
                 }
             }
-            if status == "failed" {
-                let any_act = out_edges.get(nid).cloned().unwrap_or_default().iter()
-                    .any(|(f, t, _)| st.get(&format!("{}>{}", f, t)) == Some(&"activated"));
-                if !any_act { run_failed = true; }   // V11-B：未接住的失败 → 整个 Run failed
+            let any_act = out_edges.get(nid).cloned().unwrap_or_default().iter()
+                .any(|(f, t, _)| st.get(&format!("{}>{}", f, t)) == Some(&"activated"));
+            // 节点自身状态不是锚点判据：执行后 Workflow 是否还能沿边继续才是。
+            if !any_act {
+                run_failed = true;
             }
-            if status == "timeout" { timeout_hit = true; }
-        }
-
-        if timeout_hit {
-            live.cancel.store(true, Ordering::SeqCst);
-            *live.reason.lock().unwrap() = Some("timeout");
-            continue;   // 下一轮进入终止分支（本轮已 join，无在飞）
         }
     }
 }
@@ -579,13 +649,8 @@ async fn run_node_once(app: Arc<App>, run_id: String, node: Value) -> (String, S
         }
 
         if out.status == "timeout" {
-            // 超时是终止信号：不走边、不重试、不回跳；立即终止整个 Run
-            db(&app, |c| {
-                c.execute("UPDATE job_runs SET timeout_step_id=?2, timeout_op_name=?3 WHERE run_id=?1",
-                    rusqlite::params![run_id, nid, op["name"].as_str().unwrap_or("")]).unwrap();
-            });
-            live.cancel.store(true, Ordering::SeqCst);
-            *live.reason.lock().unwrap() = Some("timeout");
+            // Workflow 内 op 节点超时按失败处理：不走边、不重试、不回跳；由 drive_wf 按失败出边规则收敛。
+            // 独立 OP Run 的超时仍由 drive_op 终态化，不在此处改 Run 状态。
             return (nid.clone(), "timeout".into());
         }
 
@@ -648,7 +713,7 @@ pub async fn recover_stale_runs(app: &App) -> Result<(), String> {
     let runs = db(app, |c| repo::active_runs(c));
     let mut runs_cancelled = 0;
     for run_id in &runs {
-        match db(app, |c| repo::cancel_run_immediately(c, run_id, "服务重启自动终止", &HashMap::new())) {
+        match db(app, |c| repo::cancel_run_immediately(c, run_id, "服务重启自动终止", &HashMap::new(), "force", &[])) {
             Ok(true) => runs_cancelled += 1,
             Ok(false) => {}
             Err(e) => return Err(format!("启动恢复取消 Run {} 失败: {}", run_id, e)),

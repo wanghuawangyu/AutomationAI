@@ -1,14 +1,15 @@
 //! src/repo/run.rs 的单元测试。文档：src/tests/repo/UT-run.md
 use super::*;
-use crate::repo::SortDirection;
+use crate::repo::{ensure_column, SortDirection};
 use serde_json::json;
 use std::collections::HashMap;
 
 fn run_db(status: &str) -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(&format!(
-        "CREATE TABLE job_runs(run_id TEXT PRIMARY KEY, status TEXT, started_at_ms TEXT, updated_at_ms TEXT, terminated_by TEXT, timeout_step_id TEXT, timeout_op_name TEXT, finished_at_ms TEXT, duration_ms INTEGER);
-         CREATE TABLE step_records(record_id TEXT PRIMARY KEY, run_id TEXT, status TEXT);
+        "CREATE TABLE job_runs(run_id TEXT PRIMARY KEY, status TEXT, started_at_ms TEXT, updated_at_ms TEXT, terminated_by TEXT, timeout_step_id TEXT, timeout_op_name TEXT, finished_at_ms TEXT, duration_ms INTEGER, retry_from_step_ids TEXT NOT NULL DEFAULT '[]', cancel_mode TEXT, created_at_ms TEXT);
+         CREATE TABLE step_records(record_id TEXT PRIMARY KEY, run_id TEXT, status TEXT, started_at_ms TEXT, created_at_ms TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0, raw_output TEXT, error TEXT, finished_at_ms TEXT, duration_ms INTEGER, timed_out INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE run_retry_anchors(run_id TEXT, step_id TEXT, op_id TEXT, op_version INTEGER, op_name TEXT, status TEXT, reason TEXT, synthetic INTEGER, activation_seq INTEGER, retry_seq INTEGER, sort_order INTEGER, created_at_ms TEXT, PRIMARY KEY(run_id,step_id));
          INSERT INTO job_runs(run_id, status) VALUES('r1', '{}');
          INSERT INTO step_records(record_id, run_id, status) VALUES('s1', 'r1', 'waiting');",
         status.replace('\'', "''")
@@ -71,7 +72,7 @@ fn ut_003_flip_run_running_never_overrides_terminal_or_terminating() {
 fn ut_004_flip_run_running_then_finalize_yields_cancelled() {
     let conn = run_db("waiting");
     flip_run_running(&conn, "r1", "1000");
-    finalize_run(&conn, "r1", "cancelled", Some("cancelled"), None, None);
+    let _ = finalize_run(&conn, "r1", "cancelled", Some("cancelled"), None, None, Some("graceful"), &[]);
     let st: String = conn
         .query_row("SELECT status FROM job_runs WHERE run_id='r1'", [], |r| {
             r.get(0)
@@ -210,7 +211,7 @@ fn ut_ft_cancel_run_01_cancels_steps_and_run() {
     conn.execute("UPDATE step_records SET status='running', started_at_ms='1000' WHERE record_id='s1'", []).unwrap();
     conn.execute("INSERT INTO step_records(record_id,run_id,step_id,activation_seq,retry_seq,op_id,op_version,op_name,source,status,created_at_ms)
                   VALUES('s2','r1','n2',1,1,'op1',1,'OP1','step','waiting','1000')", []).unwrap();
-    assert!(cancel_run_immediately(&conn, "r1", "强制终止", &HashMap::new()).unwrap());
+    assert!(cancel_run_immediately(&conn, "r1", "强制终止", &HashMap::new(), "force", &[]).unwrap());
     let (rs, tby, ts): (String, String, Option<String>) = conn.query_row(
         "SELECT status, terminated_by, timeout_step_id FROM job_runs WHERE run_id='r1'",
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2).ok()))).unwrap();
@@ -221,7 +222,7 @@ fn ut_ft_cancel_run_01_cancels_steps_and_run() {
         "SELECT status, error FROM step_records WHERE record_id='s2'", [], |r| Ok((r.get(0)?, r.get(1).ok()))).unwrap();
     assert_eq!((s1.as_str(), e1.as_deref()), ("cancelled", Some("强制终止")));
     assert_eq!((s2.as_str(), e2), ("cancelled", None));
-    assert!(!cancel_run_immediately(&conn, "r1", "强制终止", &HashMap::new()).unwrap());
+    assert!(!cancel_run_immediately(&conn, "r1", "强制终止", &HashMap::new(), "force", &[]).unwrap());
 }
 
 /// cancel_run_immediately：有 CancelOutput 时回写 raw_output/error，未命中时保留空输出
@@ -237,7 +238,7 @@ fn ut_ft_cancel_run_02_writes_partial_output() {
         raw_output: Some("hello".to_string()),
         error: "warn\n强制终止".to_string(),
     });
-    assert!(cancel_run_immediately(&conn, "r1", "强制终止", &outputs).unwrap());
+    assert!(cancel_run_immediately(&conn, "r1", "强制终止", &outputs, "force", &[]).unwrap());
     let (raw, err): (Option<String>, Option<String>) = conn.query_row(
         "SELECT raw_output, error FROM step_records WHERE record_id='s1'", [], |r| Ok((r.get(0).ok(), r.get(1).ok()))).unwrap();
     assert_eq!(raw.as_deref(), Some("hello"));
@@ -401,4 +402,172 @@ fn ut_waiting_run_ids_fifo_and_limit() {
     assert_eq!(waiting_run_ids(&conn, Some(2)), vec!["r1".to_string(), "r2".to_string()]);
     assert_eq!(waiting_run_ids(&conn, None), vec!["r1".to_string(), "r2".to_string(), "r3".to_string()]);
     assert!(waiting_run_ids(&conn, Some(0)).is_empty());
+}
+
+fn anchor(step: &str, reason: &str) -> RetryAnchor {
+    RetryAnchor {
+        step_id: step.into(), op_id: format!("op-{step}"), op_version: 1, op_name: format!("OP-{step}"),
+        status: "failed".into(), reason: reason.into(), synthetic: false,
+        activation_seq: Some(1), retry_seq: Some(1), sort_order: 0,
+    }
+}
+
+/// RT-003：锚点替换与读取
+#[test]
+fn rt_003_replace_and_read_anchors() {
+    let conn = run_db("failed");
+    replace_retry_anchors(&conn, "r1", &[anchor("b", "failed_no_outgoing")]).unwrap();
+    let got = retry_anchors(&conn, "r1");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0]["stepId"], json!("b"));
+    replace_retry_anchors(&conn, "r1", &[anchor("c", "success_no_outgoing"), anchor("b", "failed_no_outgoing")]).unwrap();
+    let got = retry_anchors(&conn, "r1");
+    assert_eq!(got.len(), 2, "替换必须删除旧锚点");
+    assert!(got.iter().any(|a| a["stepId"] == json!("b")));
+    assert!(got.iter().any(|a| a["stepId"] == json!("c")));
+}
+
+/// RT-004：finalize 事务写入 Run 终态与锚点
+#[test]
+fn rt_004_finalize_writes_anchors() {
+    let conn = run_db("running");
+    let n = finalize_run(&conn, "r1", "failed", Some("error"), None, None, None, &[anchor("b", "failed_no_outgoing")]).unwrap();
+    assert_eq!(n, 1);
+    let (st, step): (String, String) = conn.query_row(
+        "SELECT j.status, s.status FROM job_runs j JOIN step_records s ON s.run_id=j.run_id WHERE j.run_id='r1'",
+        [], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).unwrap();
+    assert_eq!((st.as_str(), step.as_str()), ("failed", "cancelled"));
+    assert_eq!(retry_anchors(&conn, "r1").len(), 1);
+}
+
+/// RT-005：强制取消写入 cancel_mode 与锚点
+#[test]
+fn rt_005_cancel_run_immediately_writes_mode_and_anchors() {
+    let conn = run_db("running");
+    conn.execute("INSERT INTO step_records(record_id,run_id,status,started_at_ms,created_at_ms) VALUES('s2','r1','running','1','1')", []).unwrap();
+    let ok = cancel_run_immediately(&conn, "r1", "强制终止", &HashMap::new(), "force", &[anchor("b", "cancelled_running")]).unwrap();
+    assert!(ok);
+    let (st, mode): (String, String) = conn.query_row("SELECT status,cancel_mode FROM job_runs WHERE run_id='r1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((st.as_str(), mode.as_str()), ("cancelled", "force"));
+    let step: String = conn.query_row("SELECT status FROM step_records WHERE record_id='s2'", [], |r| r.get(0)).unwrap();
+    assert_eq!(step, "cancelled");
+    assert_eq!(retry_anchors(&conn, "r1")[0]["reason"], json!("cancelled_running"));
+}
+
+/// RT-006：批量锚点查询一次返回多 Run
+#[test]
+fn rt_006_batch_anchor_query() {
+    let conn = run_db("failed");
+    conn.execute("INSERT INTO job_runs(run_id,status) VALUES('r2','failed')", []).unwrap();
+    replace_retry_anchors(&conn, "r1", &[anchor("b", "failed_no_outgoing")]).unwrap();
+    replace_retry_anchors(&conn, "r2", &[anchor("c", "success_no_outgoing")]).unwrap();
+    let map = retry_anchors_by_run_ids(&conn, &["r1".into(), "r2".into()]).unwrap();
+    assert_eq!(map["r1"][0]["stepId"], json!("b"));
+    assert_eq!(map["r2"][0]["stepId"], json!("c"));
+}
+
+/// RT-007：retry_from_step_ids 新数组优先、旧单值兼容
+#[test]
+fn rt_007_parse_retry_step_ids_compat() {
+    assert_eq!(parse_retry_step_ids_value(&json!("[\"b\",\"c\"]"), &json!("b")), json!(["b", "c"]));
+    assert_eq!(parse_retry_step_ids_value(&json!("[]"), &json!("b")), json!(["b"]));
+    assert_eq!(parse_retry_step_ids_value(&json!("[]"), &json!("")), json!([]));
+}
+
+/// RT-008：普通取消标记 running step 的 cancel_requested
+#[test]
+fn rt_008_mark_cancel_requested() {
+    let conn = run_db("running");
+    conn.execute("INSERT INTO step_records(record_id,run_id,status) VALUES('s2','r1','running')", []).unwrap();
+    assert_eq!(mark_cancel_requested(&conn, "r1").unwrap(), 1);
+    let n: i64 = conn.query_row("SELECT cancel_requested FROM step_records WHERE record_id='s2'", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1);
+    let w: i64 = conn.query_row("SELECT cancel_requested FROM step_records WHERE record_id='s1'", [], |r| r.get(0)).unwrap();
+    assert_eq!(w, 0);
+}
+
+/// RT-014：启动孤儿锚点清理只删无 Run 的锚点
+#[test]
+fn rt_014_cleanup_orphan_anchors() {
+    let conn = run_db("failed");
+    replace_retry_anchors(&conn, "r1", &[anchor("b", "failed_no_outgoing")]).unwrap();
+    replace_retry_anchors(&conn, "lost", &[anchor("c", "failed_no_outgoing")]).unwrap();
+    assert_eq!(cleanup_orphan_retry_anchors(&conn).unwrap(), 1);
+    assert_eq!(retry_anchors(&conn, "r1").len(), 1);
+    assert!(retry_anchors(&conn, "lost").is_empty());
+}
+
+/// RT-001：新库 schema 包含锚点表、索引与所有迁移列
+#[test]
+fn rt_001_schema_has_anchor_table_and_columns() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!("../../../resource/schema.sql")).unwrap();
+    let table: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='run_retry_anchors'", [], |r| r.get(0),
+    ).unwrap();
+    let index: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_retry_anchors_run'", [], |r| r.get(0),
+    ).unwrap();
+    assert_eq!((table, index), (1, 1));
+    let cols = |table: &str| -> Vec<String> {
+        conn.prepare(&format!("PRAGMA table_info({})", table)).unwrap()
+            .query_map([], |r| r.get::<_, String>(1)).unwrap().filter_map(|x| x.ok()).collect()
+    };
+    for c in ["retry_from_step_ids", "cancel_mode"] { assert!(cols("job_runs").contains(&c.to_string()), "job_runs 缺 {c}"); }
+    assert!(cols("step_records").contains(&"cancel_requested".to_string()));
+    for c in ["run_id", "step_id", "op_id", "op_version", "op_name", "status", "reason", "synthetic", "sort_order"] {
+        assert!(cols("run_retry_anchors").contains(&c.to_string()), "锚点表缺 {c}");
+    }
+}
+
+/// RT-002：旧库连续迁移两次补齐默认值且不破坏数据
+#[test]
+fn rt_002_old_shape_migration_idempotent() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE job_runs(run_id TEXT PRIMARY KEY, status TEXT);
+         CREATE TABLE step_records(record_id TEXT PRIMARY KEY, run_id TEXT, status TEXT);
+         INSERT INTO job_runs(run_id,status) VALUES('r1','failed');
+         INSERT INTO step_records(record_id,run_id,status) VALUES('s1','r1','success');",
+    ).unwrap();
+    for _ in 0..2 {
+        ensure_column(&conn, "job_runs", "retry_from_step_ids", "TEXT NOT NULL DEFAULT '[]'");
+        ensure_column(&conn, "job_runs", "cancel_mode", "TEXT");
+        ensure_column(&conn, "step_records", "cancel_requested", "INTEGER NOT NULL DEFAULT 0");
+    }
+    let (ids, mode, cancel): (String, Option<String>, i64) = conn.query_row(
+        "SELECT j.retry_from_step_ids,j.cancel_mode,s.cancel_requested FROM job_runs j JOIN step_records s ON s.run_id=j.run_id WHERE j.run_id='r1'",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).unwrap();
+    assert_eq!((ids.as_str(), mode, cancel), ("[]", None, 0));
+    let status: String = conn.query_row("SELECT status FROM step_records WHERE record_id='s1'", [], |r| r.get(0)).unwrap();
+    assert_eq!(status, "success", "迁移不得破坏旧数据");
+}
+
+/// RT-009：删除 Run 时锚点由外键级联删除
+#[test]
+fn rt_009_anchor_cascade_on_run_delete() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!("../../../resource/schema.sql")).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+    conn.execute(
+        "INSERT INTO job_runs(run_id,job_id,job_kind,triggered_by,target_kind,target_id,target_version,target_name,name,workspace,status,created_at_ms,updated_at_ms)
+         VALUES('r1','j1','virtual','manual','workflow','w1',1,'wf','run','/tmp','failed','0','0')", [],
+    ).unwrap();
+    replace_retry_anchors(&conn, "r1", &[anchor("b", "failed_no_outgoing")]).unwrap();
+    conn.execute("DELETE FROM job_runs WHERE run_id='r1'", []).unwrap();
+    assert!(retry_anchors(&conn, "r1").is_empty());
+}
+
+/// RT-010：同一 Run 的锚点主键冲突被拒绝
+#[test]
+fn rt_010_anchor_primary_key_rejects_duplicate() {
+    let conn = run_db("failed");
+    replace_retry_anchors(&conn, "r1", &[anchor("b", "failed_no_outgoing")]).unwrap();
+    let dup = conn.execute(
+        "INSERT INTO run_retry_anchors(run_id,step_id,op_id,op_name,status,reason,created_at_ms)
+         VALUES('r1','b','op-b','OP-b','failed','failed_no_outgoing','0')", [],
+    );
+    assert!(dup.is_err());
 }

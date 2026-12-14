@@ -50,6 +50,7 @@
 .dag-node.st-timeout{border-color:#d97706;background:#fdf9f2}
 .dag-node.st-running{border-color:#eab308;background:#fefce8}
 .dag-node.st-wait{border-color:#9ca3af;background:#f9fafb}
+.dag-node.st-cancel{border-color:#8b5cf6;background:#f7f4ff}
 .dag-node.node-system.st-wait{background:#f3f4f6;border-color:#9ca3af}
 .dag-node.node-system.st-wait .dn-title{color:#6b7280}
 .dag-node.node-system.st-wait .dn-meta{color:#9ca3af}
@@ -59,6 +60,10 @@
 .dag-node.st-timeout .dn-state{color:#d97706}
 .dag-node.st-running .dn-state{color:#ca8a04}
 .dag-node.st-wait .dn-state{color:#9ca3af}
+.dag-node.st-cancel .dn-state{color:#7c3aed}
+/* 重试锚点：本次 Run 中导致 Workflow 无法继续的节点 */
+.dag-node.retry-anchor{outline:2px solid #7c3aed;outline-offset:2px}
+.dag-node.retry-anchor::after{content:'重试起点';position:absolute;right:6px;top:-9px;font-size:9px;line-height:1;padding:2px 4px;border-radius:3px;background:#7c3aed;color:#fff}
 /* 运行态：本 Run 内没有 StepRecord 的 OP 节点，置灰且不可点击 */
 .dag-node.no-record{opacity:.45;background:#f3f4f6;border-color:#d1d5db;cursor:not-allowed;box-shadow:none}
 .dag-node.no-record:hover{border-color:#d1d5db;box-shadow:none}

@@ -114,6 +114,8 @@ CREATE TABLE IF NOT EXISTS job_runs (
     timeout_op_name TEXT,
     retry_from_run_id  TEXT,
     retry_from_step_id TEXT,
+    retry_from_step_ids TEXT NOT NULL DEFAULT '[]',
+    cancel_mode     TEXT CHECK (cancel_mode IN ('graceful','force')),
     started_at_ms   TEXT,
     finished_at_ms  TEXT,
     duration_ms     INTEGER,
@@ -159,6 +161,7 @@ CREATE TABLE IF NOT EXISTS step_records (
     error           TEXT,
     timeout_ms      INTEGER,
     timed_out       INTEGER NOT NULL DEFAULT 0,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
     not_before_ms   TEXT,
     created_at_ms   TEXT NOT NULL,
     started_at_ms   TEXT,
@@ -172,6 +175,33 @@ CREATE INDEX IF NOT EXISTS idx_steps_status ON step_records(status);
 CREATE INDEX IF NOT EXISTS idx_steps_run_status ON step_records(run_id, status);
 CREATE INDEX IF NOT EXISTS idx_steps_waiting ON step_records(status, created_at_ms) WHERE status = 'waiting';
 CREATE UNIQUE INDEX IF NOT EXISTS uq_steps_execution ON step_records(run_id, step_id, activation_seq, retry_seq);
+
+-- 重试锚点：一个 Run 内导致 Workflow 无法继续的节点集合。合成锚点没有 step_records 记录。
+CREATE TABLE IF NOT EXISTS run_retry_anchors (
+    run_id          TEXT NOT NULL,
+    step_id         TEXT NOT NULL,
+    op_id           TEXT NOT NULL,
+    op_version      INTEGER NOT NULL DEFAULT 1,
+    op_name         TEXT NOT NULL,
+    status          TEXT NOT NULL
+                    CHECK (status IN ('success','failed','timeout','cancelled')),
+    reason          TEXT NOT NULL
+                    CHECK (reason IN (
+                        'failed_no_outgoing',
+                        'timeout_no_outgoing',
+                        'cancelled_running',
+                        'cancelled_successor',
+                        'success_no_outgoing'
+                    )),
+    synthetic       INTEGER NOT NULL DEFAULT 0,
+    activation_seq  INTEGER,
+    retry_seq       INTEGER,
+    sort_order      INTEGER NOT NULL DEFAULT 0,
+    created_at_ms   TEXT NOT NULL,
+    PRIMARY KEY (run_id, step_id),
+    FOREIGN KEY (run_id) REFERENCES job_runs(run_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_retry_anchors_run ON run_retry_anchors(run_id, sort_order);
 
 CREATE TABLE IF NOT EXISTS engine_events (
     event_id      TEXT PRIMARY KEY,

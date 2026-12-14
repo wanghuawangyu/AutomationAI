@@ -12,6 +12,7 @@ mod live_output;
 mod lock;
 mod process;
 mod repo;
+mod retry;
 mod scripts;
 mod service;
 mod settings;

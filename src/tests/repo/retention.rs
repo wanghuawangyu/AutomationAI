@@ -66,3 +66,51 @@ fn ut_retention_003_engine_events_soft_then_hard() {
     let unprocessed: i64 = conn.query_row("SELECT COUNT(*) FROM engine_events WHERE event_id='e2'", [], |r| r.get(0)).unwrap();
     assert_eq!(unprocessed, 1);
 }
+
+fn seed_anchor(conn: &Connection, run_id: &str) {
+    conn.execute(
+        "INSERT INTO run_retry_anchors(run_id,step_id,op_id,op_version,op_name,status,reason,synthetic,sort_order,created_at_ms)
+         VALUES(?1,'b','o1',1,'OP-B','failed','failed_no_outgoing',0,0,'1')",
+        params![run_id],
+    ).unwrap();
+}
+
+fn anchor_count(conn: &Connection, run_id: &str) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM run_retry_anchors WHERE run_id=?1", params![run_id], |r| r.get(0)).unwrap()
+}
+
+/// RT-011/012/013：超期、单 Job 超量、总量超量清理均删除锚点
+#[test]
+fn rt_011_to_013_retention_deletes_anchors() {
+    let conn = mem_schema();
+    seed_run(&conn, "old", "j1", "failed", 1);
+    seed_run(&conn, "mid", "j1", "failed", 2);
+    seed_run(&conn, "new", "j2", "failed", 3);
+    for id in ["old", "mid", "new"] { seed_anchor(&conn, id); }
+    cleanup_history(&conn, 100, 100, 0, 10 * 86_400_000);
+    assert_eq!(anchor_count(&conn, "old") + anchor_count(&conn, "mid") + anchor_count(&conn, "new"), 0, "超期清理必须删锚点");
+
+    seed_run(&conn, "p1", "j3", "failed", 20);
+    seed_run(&conn, "p2", "j3", "failed", 21);
+    seed_anchor(&conn, "p1");
+    seed_anchor(&conn, "p2");
+    cleanup_history(&conn, 1, 100, 365, 30 * 86_400_000);
+    assert_eq!(anchor_count(&conn, "p1"), 0, "单 Job 超量清理必须删锚点");
+
+    seed_run(&conn, "t1", "j4", "failed", 40);
+    seed_run(&conn, "t2", "j5", "failed", 41);
+    seed_anchor(&conn, "t1");
+    seed_anchor(&conn, "t2");
+    cleanup_history(&conn, 100, 1, 365, 50 * 86_400_000);
+    assert_eq!(anchor_count(&conn, "t1"), 0, "总量超量清理必须删锚点");
+}
+
+/// RT-015：在途 Run 不参与清理，其锚点保留
+#[test]
+fn rt_015_active_run_anchor_is_kept() {
+    let conn = mem_schema();
+    seed_run(&conn, "active", "j1", "running", 1);
+    seed_anchor(&conn, "active");
+    cleanup_history(&conn, 1, 0, 0, 10 * 86_400_000);
+    assert_eq!(anchor_count(&conn, "active"), 1);
+}

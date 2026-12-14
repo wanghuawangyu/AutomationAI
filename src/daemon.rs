@@ -64,7 +64,13 @@ async fn run_inner(
         crate::repo::ensure_column(&conn, "workflows", "workspace", "TEXT NOT NULL DEFAULT ''");
         crate::repo::ensure_column(&conn, "clients", "client_env", "TEXT NOT NULL DEFAULT '[]'");
         crate::repo::ensure_column(&conn, "step_records", "client_name", "TEXT");
+        crate::repo::ensure_column(&conn, "job_runs", "retry_from_step_ids", "TEXT NOT NULL DEFAULT '[]'");
+        crate::repo::ensure_column(&conn, "job_runs", "cancel_mode", "TEXT");
+        crate::repo::ensure_column(&conn, "step_records", "cancel_requested", "INTEGER NOT NULL DEFAULT 0");
         crate::repo::migrate_job_runs_job_name(&conn);
+        if let Err(e) = crate::repo::cleanup_orphan_retry_anchors(&conn) {
+            log::warn!("清理孤儿重试锚点失败: {}", e);
+        }
         let _ = conn.execute(
             "UPDATE step_records SET client_name=(SELECT name FROM clients c WHERE c.client_id=step_records.client_id)
              WHERE client_name IS NULL AND client_id IS NOT NULL",

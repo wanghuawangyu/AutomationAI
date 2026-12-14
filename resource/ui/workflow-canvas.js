@@ -166,6 +166,7 @@ var WFCanvas = (function () {
     if (st && st.cls) cls += ' ' + st.cls;
     if (n.outdated) cls += ' outdated';
     if (n.noRecord) cls += ' no-record';
+    if (n.isRetryAnchor) cls += ' retry-anchor';
     if (opts.editable && opts.selectedId === id) cls += ' selected';
     if (!opts.editable && opts.highlightId === id) cls += ' selected';
     el.className = cls;
@@ -369,7 +370,7 @@ var WFCanvas = (function () {
     opts = opts || {};
     var changed = {};
     changedIds.forEach(function (id) { changed[id] = true; });
-    var stClasses = ['st-success', 'st-failed', 'st-timeout', 'st-running', 'st-wait'];
+    var stClasses = ['st-success', 'st-failed', 'st-timeout', 'st-running', 'st-wait', 'st-cancel'];
 
     canvas.querySelectorAll('.dag-node[data-node]').forEach(function (el) {
       var id = el.dataset.node;
@@ -380,6 +381,7 @@ var WFCanvas = (function () {
       stClasses.forEach(function (c) { el.classList.remove(c); });
       if (st && st.cls) el.classList.add(st.cls);
       el.classList.toggle('no-record', !!n.noRecord);
+      el.classList.toggle('retry-anchor', !!n.isRetryAnchor);
       var stateEl = el.querySelector('.dn-state');
       if (stateEl) stateEl.textContent = (st && st.text) ? st.text : '';
       var title = opts.nodeTitle ? opts.nodeTitle(id, n) : null;

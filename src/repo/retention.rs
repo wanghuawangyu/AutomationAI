@@ -19,9 +19,11 @@ fn terminal_ids(conn: &Connection, sql: &str, args: &[&dyn rusqlite::ToSql]) -> 
 fn delete_runs(conn: &Connection, ids: &[String]) -> usize {
     let mut deleted = 0;
     for id in ids {
-        deleted += conn
-            .execute("DELETE FROM job_runs WHERE run_id=?1", params![id])
-            .unwrap_or(0);
+        if let Ok(n) = conn.execute("DELETE FROM job_runs WHERE run_id=?1", params![id]) {
+            // 外键级联已覆盖新库；显式删除兜底旧库/异常外键状态，避免 Run 已删而锚点残留。
+            let _ = conn.execute("DELETE FROM run_retry_anchors WHERE run_id=?1", params![id]);
+            deleted += n;
+        }
     }
     deleted
 }

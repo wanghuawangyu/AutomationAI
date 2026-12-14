@@ -351,10 +351,14 @@ def test_tc_e3b_workflow_node_timeout(ctx, page, server):
     ])
     run_id = _run_wf(ctx, wf)
     body = wait_terminal(page.context, server.base, run_id, timeout=10000)
-    assert body['status'] == 'timeout'
+    assert body['status'] == 'failed'
     st, d = ctx.api('/api/runs/%s' % run_id)
-    assert d['timeoutStepId'] == 'b' * 32 and d['timeoutOpName'] == 'op_e3b_timeout'
+    assert d['timeoutStepId'] is None and d['timeoutOpName'] is None
+    b_steps = [s for s in d['steps'] if s['stepId'] == 'b' * 32]
+    assert b_steps and b_steps[-1]['timedOut'] is True
     assert not [s for s in d['steps'] if s['opName'] == 'op_e3b_next']
+    st, cr = ctx.api('/api/runs/%s/can-retry' % run_id)
+    assert cr['canRetry'] is True and cr['retryAnchors'][0]['reason'] == 'timeout_no_outgoing', cr
     # 执行详情：A 橙框 / B ⚪
     page.goto(server.url('index.html'))
     wait_for(lambda: any('wf_e3b' in t for t in rows_text_runs(page)))
@@ -382,10 +386,9 @@ def test_tc_e3c_loop_timeout(ctx, page, server):
     ])
     run_id = _run_wf(ctx, wf)
     body = wait_terminal(page.context, server.base, run_id, timeout=10000)
-    assert body['status'] == 'timeout'
+    assert body['status'] == 'failed'
     a_steps = [s for s in _steps(ctx, run_id) if s['stepId'] == 'b' * 32]
-    assert len(a_steps) == 1      # 超时立即终止，不回跳
-    assert a_steps[0]['timedOut'] is True
+    assert a_steps and all(s['timedOut'] is True for s in a_steps)
 
 
 def test_tc_e3d_retry_after_timeout(ctx, page, server):
@@ -402,6 +405,9 @@ def test_tc_e3d_retry_after_timeout(ctx, page, server):
     ])
     run_id = _run_wf(ctx, wf)
     wait_terminal(page.context, server.base, run_id, timeout=10000)
+    # 新语义：Workflow 节点超时按失败出边处理，无失败出边时 Run failed，锚点为超时节点
+    st, body = ctx.api('/api/runs/%s' % run_id)
+    assert body['status'] == 'failed'
     # 1. can-retry = true
     st, cr = ctx.api('/api/runs/%s/can-retry' % run_id)
     assert cr['canRetry'] is True, cr
@@ -431,6 +437,141 @@ def test_tc_e3e_timeout_not_on_failed(ctx, page, server):
     ])
     run_id = _run_wf(ctx, wf)
     body = wait_terminal(page.context, server.base, run_id, timeout=10000)
-    assert body['status'] == 'timeout'
+    assert body['status'] == 'failed'
     a_steps = [s for s in _steps(ctx, run_id) if s['stepId'] == 'b' * 32]
     assert len(a_steps) == 1 and a_steps[0]['retrySeq'] == 1   # 无自动重试
+
+def test_tc_e4a_parallel_two_anchors(ctx, page, server):
+    """并行两个失败节点：两个都成为锚点，重试同时从两个节点恢复。"""
+    _bash_client(ctx)
+    bash_id = client_id_of(ctx, 'bash-e')
+    op = create_op(ctx, 'op_e4_fail', 'bash', 'exit 1', 30)
+    wf = create_workflow(ctx, 'wf_e4a', [
+        node('a' * 32, 'node_start', 'start'),
+        node('b' * 32, 'node_b', 'op', opId=op['opId'], opVersion=1, clientId=bash_id, bindings={}),
+        node('c' * 32, 'node_c', 'op', opId=op['opId'], opVersion=1, clientId=bash_id, bindings={}),
+        node('d' * 32, 'node_end', 'end'),
+    ], [
+        {'from': 'a' * 32, 'to': 'b' * 32, 'condition': 'on_success'},
+        {'from': 'a' * 32, 'to': 'c' * 32, 'condition': 'on_success'},
+    ])
+    run_id = _run_wf(ctx, wf)
+    body = wait_terminal(page.context, server.base, run_id, timeout=15000)
+    assert body['status'] == 'failed', body
+    st, cr = ctx.api('/api/runs/%s/can-retry' % run_id)
+    assert cr['canRetry'] is True, cr
+    assert len(cr['retryAnchors']) == 2 and len(cr['retryStepIds']) == 2, cr
+    assert {a['reason'] for a in cr['retryAnchors']} == {'failed_no_outgoing'}, cr
+
+    # API-006：客户端传入的 retryFromStepIds 必须被忽略，服务端以锚点为准
+    st, r = ctx.api('/api/runs/%s/retry' % run_id, 'POST', {'retryFromStepIds': ['bogus']})
+    assert st == 200, (st, r)
+    new = wait_terminal(page.context, server.base, r['runId'], timeout=15000)
+    assert new['status'] == 'failed'
+    assert set(new['retryFromStepIds']) == set(cr['retryStepIds']), new
+
+
+def test_tc_e4b_success_dead_end_anchor(ctx, page, server):
+    """成功但无出边：Run failed，成功节点仍是重试起点。"""
+    _bash_client(ctx)
+    bash_id = client_id_of(ctx, 'bash-e')
+    op = create_op(ctx, 'op_e4_ok', 'bash', 'echo ok', 30)
+    wf = create_workflow(ctx, 'wf_e4b', [
+        node('a' * 32, 'node_start', 'start'),
+        node('b' * 32, 'node_ok', 'op', opId=op['opId'], opVersion=1, clientId=bash_id, bindings={}),
+        node('c' * 32, 'node_end', 'end'),
+    ], [
+        {'from': 'a' * 32, 'to': 'b' * 32, 'condition': 'on_success'},
+    ])
+    run_id = _run_wf(ctx, wf)
+    body = wait_terminal(page.context, server.base, run_id, timeout=15000)
+    assert body['status'] == 'failed', body
+    st, cr = ctx.api('/api/runs/%s/can-retry' % run_id)
+    assert cr['canRetry'] is True and len(cr['retryAnchors']) == 1, cr
+    a = cr['retryAnchors'][0]
+    assert (a['stepId'], a['status'], a['reason']) == ('b' * 32, 'success', 'success_no_outgoing'), a
+
+def test_tc_e4c_graceful_cancel_synthetic_anchor(ctx, page, server):
+    """普通取消：运行中节点自然成功后，直接后继成为合成取消锚点。"""
+    _bash_client(ctx)
+    bash_id = client_id_of(ctx, 'bash-e')
+    slow = create_op(ctx, 'op_e4_slow', 'bash', 'sleep 3', 30)
+    nxt = create_op(ctx, 'op_e4_next', 'bash', 'echo next', 30)
+    wf = create_workflow(ctx, 'wf_e4c', [
+        node('a' * 32, 'node_start', 'start'),
+        node('b' * 32, 'node_slow', 'op', opId=slow['opId'], opVersion=1, clientId=bash_id, bindings={}),
+        node('c' * 32, 'node_next', 'op', opId=nxt['opId'], opVersion=1, clientId=bash_id, bindings={}),
+        node('d' * 32, 'node_end', 'end'),
+    ], [
+        {'from': 'a' * 32, 'to': 'b' * 32, 'condition': 'on_success'},
+        {'from': 'b' * 32, 'to': 'c' * 32, 'condition': 'on_success'},
+        {'from': 'c' * 32, 'to': 'd' * 32, 'condition': 'on_success'},
+    ])
+    run_id = _run_wf(ctx, wf)
+    wait_for(lambda: ctx.api('/api/runs/%s/status' % run_id)[1]['status'] == 'running', timeout=8000)
+    st, r = ctx.api('/api/runs/%s/terminate' % run_id, 'POST')
+    assert st == 200, (st, r)
+    body = wait_terminal(page.context, server.base, run_id, timeout=15000)
+    assert body['status'] == 'cancelled', body
+    st, cr = ctx.api('/api/runs/%s/can-retry' % run_id)
+    assert cr['canRetry'] is True, cr
+    anchors = {a['stepId']: a for a in cr['retryAnchors']}
+    assert 'c' * 32 in anchors, cr
+    assert anchors['c' * 32]['synthetic'] is True and anchors['c' * 32]['reason'] == 'cancelled_successor', cr
+    assert 'd' * 32 not in anchors, cr
+
+def test_tc_e4d_force_terminate_running_anchor(ctx, page, server):
+    """强制终止：仅运行中被 kill 的节点成为 cancelled_running 锚点。"""
+    _bash_client(ctx)
+    bash_id = client_id_of(ctx, 'bash-e')
+    slow = create_op(ctx, 'op_e4_force_slow', 'bash', 'sleep 3', 30)
+    nxt = create_op(ctx, 'op_e4_force_next', 'bash', 'echo next', 30)
+    wf = create_workflow(ctx, 'wf_e4d', [
+        node('a' * 32, 'node_start', 'start'),
+        node('b' * 32, 'node_slow', 'op', opId=slow['opId'], opVersion=1, clientId=bash_id, bindings={}),
+        node('c' * 32, 'node_next', 'op', opId=nxt['opId'], opVersion=1, clientId=bash_id, bindings={}),
+        node('d' * 32, 'node_end', 'end'),
+    ], [
+        {'from': 'a' * 32, 'to': 'b' * 32, 'condition': 'on_success'},
+        {'from': 'b' * 32, 'to': 'c' * 32, 'condition': 'on_success'},
+        {'from': 'c' * 32, 'to': 'd' * 32, 'condition': 'on_success'},
+    ])
+    run_id = _run_wf(ctx, wf)
+    wait_for(lambda: ctx.api('/api/runs/%s/status' % run_id)[1]['status'] == 'running', timeout=8000)
+    st, r = ctx.api('/api/runs/%s/terminate' % run_id, 'POST', {'force': True})
+    assert st == 200, (st, r)
+    body = wait_terminal(page.context, server.base, run_id, timeout=15000)
+    assert body['status'] == 'cancelled', body
+    st, cr = ctx.api('/api/runs/%s/can-retry' % run_id)
+    assert cr['canRetry'] is True, cr
+    anchors = {a['stepId']: a for a in cr['retryAnchors']}
+    assert set(anchors) == {'b' * 32}, cr
+    assert anchors['b' * 32]['status'] == 'cancelled' and anchors['b' * 32]['reason'] == 'cancelled_running', cr
+
+
+def test_tc_e4e_empty_anchors_retry_rejected(ctx, page, server):
+    """API-005：failed Run 但锚点为空时不可重试。"""
+    _bash_client(ctx)
+    bash_id = client_id_of(ctx, 'bash-e')
+    op = create_op(ctx, 'op_e4_empty', 'bash', 'exit 1', 30)
+    wf = create_workflow(ctx, 'wf_e4e', [
+        node('a' * 32, 'node_start', 'start'),
+        node('b' * 32, 'node_fail', 'op', opId=op['opId'], opVersion=1, clientId=bash_id, bindings={}),
+        node('c' * 32, 'node_end', 'end'),
+    ], [
+        {'from': 'a' * 32, 'to': 'b' * 32, 'condition': 'on_success'},
+    ])
+    run_id = _run_wf(ctx, wf)
+    body = wait_terminal(page.context, server.base, run_id, timeout=15000)
+    assert body['status'] == 'failed', body
+    db_path = os.path.join(server.run_dir, 'data', 'data.db')
+    conn = sqlite3.connect(db_path, timeout=10)
+    try:
+        conn.execute('DELETE FROM run_retry_anchors WHERE run_id=?', (run_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    st, cr = ctx.api('/api/runs/%s/can-retry' % run_id)
+    assert cr['canRetry'] is False and cr['retryAnchors'] == [], cr
+    st, r = ctx.api('/api/runs/%s/retry' % run_id, 'POST')
+    assert st == 409 and r['error']['code'] == 'RETRY_NOT_ALLOWED', (st, r)

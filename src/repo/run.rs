@@ -40,6 +40,190 @@ pub struct CancelOutput {
     pub error: String,
 }
 
+/// 重试锚点：一个 Run 内导致 Workflow 无法继续的节点。
+/// `run_id` 由表主键限定，领域对象不重复携带。
+#[derive(Debug, Default, Clone)]
+pub struct RetryAnchor {
+    pub step_id: String,
+    pub op_id: String,
+    pub op_version: i64,
+    pub op_name: String,
+    pub status: String,
+    pub reason: String,
+    pub synthetic: bool,
+    pub activation_seq: Option<i64>,
+    pub retry_seq: Option<i64>,
+    pub sort_order: i64,
+}
+
+fn anchor_json(a: &RetryAnchor) -> Value {
+    json!({
+        "stepId": a.step_id,
+        "opId": a.op_id,
+        "opVersion": a.op_version,
+        "opName": a.op_name,
+        "status": a.status,
+        "reason": a.reason,
+        "synthetic": a.synthetic,
+        "activationSeq": a.activation_seq,
+        "retrySeq": a.retry_seq,
+        "sortOrder": a.sort_order,
+    })
+}
+
+/// 读取一个 Run 的锚点；按拓扑顺序返回。
+pub fn retry_anchors(conn: &Connection, run_id: &str) -> Vec<Value> {
+    let mut st = match conn.prepare(
+        "SELECT step_id,op_id,op_version,op_name,status,reason,synthetic,activation_seq,retry_seq,sort_order \
+         FROM run_retry_anchors WHERE run_id=?1 ORDER BY sort_order, step_id",
+    ) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let rows = match st.query_map(params![run_id], |r| {
+        Ok(RetryAnchor {
+            step_id: r.get(0)?,
+            op_id: r.get(1)?,
+            op_version: r.get(2)?,
+            op_name: r.get(3)?,
+            status: r.get(4)?,
+            reason: r.get(5)?,
+            synthetic: r.get::<_, i64>(6)? != 0,
+            activation_seq: r.get(7).ok(),
+            retry_seq: r.get(8).ok(),
+            sort_order: r.get(9)?,
+        })
+    }) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    rows.filter_map(|x| x.ok()).map(|a| anchor_json(&a)).collect()
+}
+
+/// 读取锚点结构体（供重试/下游范围计算使用）。
+pub fn retry_anchor_records(conn: &Connection, run_id: &str) -> Vec<RetryAnchor> {
+    let mut st = match conn.prepare(
+        "SELECT step_id,op_id,op_version,op_name,status,reason,synthetic,activation_seq,retry_seq,sort_order \
+         FROM run_retry_anchors WHERE run_id=?1 ORDER BY sort_order, step_id",
+    ) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let rows = match st.query_map(params![run_id], |r| {
+        Ok(RetryAnchor {
+            step_id: r.get(0)?,
+            op_id: r.get(1)?,
+            op_version: r.get(2)?,
+            op_name: r.get(3)?,
+            status: r.get(4)?,
+            reason: r.get(5)?,
+            synthetic: r.get::<_, i64>(6)? != 0,
+            activation_seq: r.get(7).ok(),
+            retry_seq: r.get(8).ok(),
+            sort_order: r.get(9)?,
+        })
+    }) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    rows.filter_map(|x| x.ok()).collect()
+}
+
+/// 列表批量读取锚点：一次 SQL，按 run_id 分组，避免 N+1。
+pub fn retry_anchors_by_run_ids(
+    conn: &Connection,
+    run_ids: &[String],
+) -> Result<HashMap<String, Vec<Value>>, String> {
+    if run_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let placeholders = vec!["?"; run_ids.len()].join(",");
+    let sql = format!(
+        "SELECT run_id,step_id,op_id,op_version,op_name,status,reason,synthetic,activation_seq,retry_seq,sort_order \
+         FROM run_retry_anchors WHERE run_id IN ({}) ORDER BY run_id,sort_order,step_id",
+        placeholders
+    );
+    let mut st = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map(params_from_iter(run_ids.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                RetryAnchor {
+                    step_id: r.get(1)?,
+                    op_id: r.get(2)?,
+                    op_version: r.get(3)?,
+                    op_name: r.get(4)?,
+                    status: r.get(5)?,
+                    reason: r.get(6)?,
+                    synthetic: r.get::<_, i64>(7)? != 0,
+                    activation_seq: r.get(8).ok(),
+                    retry_seq: r.get(9).ok(),
+                    sort_order: r.get(10)?,
+                },
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out: HashMap<String, Vec<Value>> = HashMap::new();
+    for row in rows {
+        let (run_id, anchor) = row.map_err(|e| e.to_string())?;
+        out.entry(run_id).or_default().push(anchor_json(&anchor));
+    }
+    Ok(out)
+}
+
+/// 用给定锚点整体替换 Run 的锚点集合；调用方负责事务。
+pub fn replace_retry_anchors(
+    conn: &Connection,
+    run_id: &str,
+    anchors: &[RetryAnchor],
+) -> Result<(), String> {
+    conn.execute("DELETE FROM run_retry_anchors WHERE run_id=?1", params![run_id])
+        .map_err(|e| e.to_string())?;
+    let created = now_ms().to_string();
+    for a in anchors {
+        conn.execute(
+            "INSERT OR REPLACE INTO run_retry_anchors(\
+             run_id,step_id,op_id,op_version,op_name,status,reason,synthetic,activation_seq,retry_seq,sort_order,created_at_ms)\
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+            params![
+                run_id,
+                a.step_id,
+                a.op_id,
+                a.op_version,
+                a.op_name,
+                a.status,
+                a.reason,
+                a.synthetic as i64,
+                a.activation_seq,
+                a.retry_seq,
+                a.sort_order,
+                created
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 启动兜底：清理没有对应 Run 的锚点，防止历史文件残留。
+pub fn cleanup_orphan_retry_anchors(conn: &Connection) -> Result<usize, String> {
+    conn.execute(
+        "DELETE FROM run_retry_anchors WHERE run_id NOT IN (SELECT run_id FROM job_runs)",
+        [],
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// 普通取消：把当时仍在运行（含取消请求前已进入 running）的 step 标记为待计算直接后继。
+pub fn mark_cancel_requested(conn: &Connection, run_id: &str) -> Result<usize, String> {
+    conn.execute(
+        "UPDATE step_records SET cancel_requested=1 WHERE run_id=?1 AND status='running'",
+        params![run_id],
+    )
+    .map_err(|e| e.to_string())
+}
+
+
 fn nonempty(v: Option<&String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
@@ -137,22 +321,38 @@ impl RunFilter {
 }
 
 fn run_summary_json(row: &Row) -> Value {
-    let m = q_map(row, &["run_id", "job_id", "job_kind", "job_version", "job_name", "triggered_by", "target_kind", "target_id", "target_version", "target_name", "name", "workspace", "status", "terminated_by", "timeout_step_id", "timeout_op_name", "retry_from_run_id", "retry_from_step_id", "started_at_ms", "finished_at_ms", "duration_ms", "created_at_ms", "updated_at_ms"]);
+    let m = q_map(row, &["run_id", "job_id", "job_kind", "job_version", "job_name", "triggered_by", "target_kind", "target_id", "target_version", "target_name", "name", "workspace", "status", "terminated_by", "timeout_step_id", "timeout_op_name", "retry_from_run_id", "retry_from_step_id", "retry_from_step_ids", "cancel_mode", "started_at_ms", "finished_at_ms", "duration_ms", "created_at_ms", "updated_at_ms"]);
     let target = if m["target_kind"].as_str() == Some("op") {
         json!({"kind":"op","opId":m["target_id"],"opVersion":m["target_version"],"workflowId":Value::Null,"workflowVersion":Value::Null,"name":m["target_name"]})
     } else {
         json!({"kind":"workflow","opId":Value::Null,"opVersion":Value::Null,"workflowId":m["target_id"],"workflowVersion":m["target_version"],"name":m["target_name"]})
     };
+    let retry_step_ids = parse_retry_step_ids_value(&m["retry_from_step_ids"], &m["retry_from_step_id"]);
     json!({
         "runId": m["run_id"], "name": m["name"], "jobId": m["job_id"], "jobKind": m["job_kind"], "jobVersion": m["job_version"], "jobName": m["job_name"],
         "triggeredBy": m["triggered_by"], "target": target,
         "workspace": m["workspace"], "status": m["status"], "terminatedBy": m["terminated_by"],
         "timeoutStepId": m["timeout_step_id"], "timeoutOpName": m["timeout_op_name"],
+        "cancelMode": m["cancel_mode"],
         "retryFromRunId": m["retry_from_run_id"], "retryFromStepId": m["retry_from_step_id"],
+        "retryFromStepIds": retry_step_ids,
         "startedAtMs": m["started_at_ms"], "finishedAtMs": m["finished_at_ms"], "durationMs": m["duration_ms"],
         "createdAtMs": m["created_at_ms"], "updatedAtMs": m["updated_at_ms"],
         "failedStep": Value::Null, "canRetry": false, "canRetryReason": Value::Null
     })
+}
+
+fn parse_retry_step_ids_value(raw: &Value, fallback: &Value) -> Value {
+    let arr = raw.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    if !arr.is_empty() {
+        return json!(arr);
+    }
+    match fallback.as_str().filter(|s| !s.is_empty()) {
+        Some(s) => json!([s]),
+        None => json!([]),
+    }
 }
 
 fn run_order() -> &'static str {
@@ -182,7 +382,7 @@ pub fn list_runs_page(
         .query_row(&count_sql, params_from_iter(f.params.iter()), |r| r.get(0))
         .map_err(|e| e.to_string())?;
     let sql = format!(
-        "SELECT run_id,job_id,job_kind,job_version,job_name,triggered_by,target_kind,target_id,target_version,target_name,name,workspace,status,terminated_by,timeout_step_id,timeout_op_name,retry_from_run_id,retry_from_step_id,started_at_ms,finished_at_ms,duration_ms,created_at_ms,updated_at_ms \
+        "SELECT run_id,job_id,job_kind,job_version,job_name,triggered_by,target_kind,target_id,target_version,target_name,name,workspace,status,terminated_by,timeout_step_id,timeout_op_name,retry_from_run_id,retry_from_step_id,retry_from_step_ids,cancel_mode,started_at_ms,finished_at_ms,duration_ms,created_at_ms,updated_at_ms \
          FROM job_runs WHERE {} ORDER BY {} LIMIT ? OFFSET ?",
         f.where_sql(),
         run_sort_order(sort)
@@ -220,6 +420,7 @@ pub fn list_runs_filtered(conn: &Connection, filter: &RunFilter) -> Result<Vec<V
 }
 
 /// 当前页 Run 的最后一条 failed/timeout step；窗口函数每 Run 取一条。
+#[allow(dead_code)]
 pub fn failed_steps_by_run_ids(
     conn: &Connection,
     run_ids: &[String],
@@ -331,22 +532,45 @@ pub fn run_steps(conn: &Connection, run_id: &str) -> Vec<Value> {
     st.query_map(params![run_id], |r| Ok(step_json(r))).unwrap().filter_map(|x| x.ok()).collect()
 }
 pub fn run_json(conn: &Connection, row: &Row, with_steps: bool, with_result: bool) -> Value {
-    let m = q_map(row, &["run_id", "job_id", "job_kind", "job_version", "job_name", "triggered_by", "target_kind", "target_id", "target_version", "target_name", "name", "inputs", "workspace", "status", "terminated_by", "timeout_step_id", "timeout_op_name", "retry_from_run_id", "retry_from_step_id", "started_at_ms", "finished_at_ms", "duration_ms", "created_at_ms", "updated_at_ms"]);
+    let m = q_map(row, &["run_id", "job_id", "job_kind", "job_version", "job_name", "triggered_by", "target_kind", "target_id", "target_version", "target_name", "name", "inputs", "workspace", "status", "terminated_by", "timeout_step_id", "timeout_op_name", "retry_from_run_id", "retry_from_step_id", "retry_from_step_ids", "cancel_mode", "started_at_ms", "finished_at_ms", "duration_ms", "created_at_ms", "updated_at_ms"]);
     let run_id = m["run_id"].as_str().unwrap_or("").to_string();
-    let steps = if with_steps { run_steps(conn, &run_id) } else { vec![] };
+    let anchors = retry_anchors(conn, &run_id);
+    let anchor_map: HashMap<String, Value> = anchors.iter()
+        .filter_map(|a| a["stepId"].as_str().map(|s| (s.to_string(), a.clone())))
+        .collect();
+    let mut steps = if with_steps { run_steps(conn, &run_id) } else { vec![] };
+    if with_steps {
+        for s in steps.iter_mut() {
+            if let Some(a) = s["stepId"].as_str().and_then(|id| anchor_map.get(id)) {
+                s["isRetryAnchor"] = json!(true);
+                s["retryAnchorReason"] = a["reason"].clone();
+            } else {
+                s["isRetryAnchor"] = json!(false);
+                s["retryAnchorReason"] = Value::Null;
+            }
+        }
+    }
     let target = if m["target_kind"].as_str() == Some("op") {
         json!({"kind":"op","opId":m["target_id"],"opVersion":m["target_version"],"workflowId":Value::Null,"workflowVersion":Value::Null,"name":m["target_name"]})
     } else {
         json!({"kind":"workflow","opId":Value::Null,"opVersion":Value::Null,"workflowId":m["target_id"],"workflowVersion":m["target_version"],"name":m["target_name"]})
     };
+    let retry_step_ids = parse_retry_step_ids_value(&m["retry_from_step_ids"], &m["retry_from_step_id"]);
+    let retry_anchor_ids: Vec<String> = anchors.iter()
+        .filter_map(|a| a["stepId"].as_str().filter(|s| !s.is_empty()).map(|s| s.to_string()))
+        .collect();
     let mut v = json!({
         "runId": m["run_id"], "name": m["name"], "jobId": m["job_id"], "jobKind": m["job_kind"], "jobVersion": m["job_version"], "jobName": m["job_name"],
         "triggeredBy": m["triggered_by"], "target": target,
         "inputs": m["inputs"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(json!({})),
         "workspace": m["workspace"], "status": m["status"], "terminatedBy": m["terminated_by"],
         "timeoutStepId": m["timeout_step_id"], "timeoutOpName": m["timeout_op_name"],
+        "cancelMode": m["cancel_mode"],
         "steps": steps,
+        "retryAnchors": anchors,
         "retryFromRunId": m["retry_from_run_id"], "retryFromStepId": m["retry_from_step_id"],
+        "retryFromStepIds": retry_step_ids,
+        "retryStepIds": retry_anchor_ids,
         "startedAtMs": m["started_at_ms"], "finishedAtMs": m["finished_at_ms"], "durationMs": m["duration_ms"],
         "createdAtMs": m["created_at_ms"], "updatedAtMs": m["updated_at_ms"]
     });
@@ -520,20 +744,39 @@ pub fn finish_step(conn: &Connection, record_id: &str, status: &str, outputs: &V
 }
 
 /// 终态化 Run（status / terminated_by / finished / duration / updated）；只允许从 active 状态写入。
-pub fn finalize_run(conn: &Connection, run_id: &str, status: &str, terminated_by: Option<&str>,
-                    timeout_step: Option<&str>, timeout_op: Option<&str>) -> usize {
+/// Run 状态、waiting step、锚点集合在同一事务提交，避免终态可见但锚点缺失。
+pub fn finalize_run(
+    conn: &Connection,
+    run_id: &str,
+    status: &str,
+    terminated_by: Option<&str>,
+    timeout_step: Option<&str>,
+    timeout_op: Option<&str>,
+    cancel_mode: Option<&str>,
+    anchors: &[RetryAnchor],
+) -> Result<usize, String> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| format!("开启终态事务失败: {}", e))?;
     let finished = now_ms();
-    let started: Option<String> = conn.query_row("SELECT started_at_ms FROM job_runs WHERE run_id=?1", params![run_id], |r| r.get(0)).ok();
+    let started: Option<String> = tx.query_row(
+        "SELECT started_at_ms FROM job_runs WHERE run_id=?1",
+        params![run_id],
+        |r| r.get(0),
+    ).ok();
     let duration: Option<i64> = started.as_ref().and_then(|s| s.parse::<i64>().ok()).map(|s| finished - s);
-    let n = conn.execute(
-        "UPDATE job_runs SET status=?2, terminated_by=?3, timeout_step_id=?4, timeout_op_name=?5, finished_at_ms=?6, duration_ms=?7, updated_at_ms=?8 WHERE run_id=?1 AND status IN ('waiting','running','terminating')",
-        params![run_id, status, terminated_by, timeout_step, timeout_op, finished.to_string(), duration, finished.to_string()],
-    ).unwrap();
+    let n = tx.execute(
+        "UPDATE job_runs SET status=?2, terminated_by=?3, timeout_step_id=?4, timeout_op_name=?5, \
+         cancel_mode=COALESCE(?6, cancel_mode), finished_at_ms=?7, duration_ms=?8, updated_at_ms=?7 \
+         WHERE run_id=?1 AND status IN ('waiting','running','terminating')",
+        params![run_id, status, terminated_by, timeout_step, timeout_op, cancel_mode, finished.to_string(), duration],
+    ).map_err(|e| format!("更新 Run 终态失败: {}", e))?;
     if n > 0 {
-        // 终态化时把仍在 waiting 的步骤置 cancelled（停止后续调度）
-        conn.execute("UPDATE step_records SET status='cancelled' WHERE run_id=?1 AND status='waiting'", params![run_id]).unwrap();
+        tx.execute("UPDATE step_records SET status='cancelled' WHERE run_id=?1 AND status='waiting'", params![run_id])
+            .map_err(|e| format!("取消 waiting step 失败: {}", e))?;
+        replace_retry_anchors(&tx, run_id, anchors)?;
     }
-    n
+    tx.commit().map_err(|e| format!("提交终态事务失败: {}", e))?;
+    Ok(n)
 }
 
 pub fn cancel_waiting_steps(conn: &Connection, run_id: &str) -> usize {
@@ -567,8 +810,14 @@ pub fn set_run_terminating_if_running(conn: &Connection, run_id: &str) -> usize 
 
 /// 手工强杀成功与启动恢复的唯一 Run 级收敛入口。
 /// 返回 false 表示 Run 已不在 waiting/running/terminating（不修改任何数据）。
-pub fn cancel_run_immediately(conn: &Connection, run_id: &str, running_error: &str,
-                              outputs: &HashMap<String, CancelOutput>) -> Result<bool, String> {
+pub fn cancel_run_immediately(
+    conn: &Connection,
+    run_id: &str,
+    running_error: &str,
+    outputs: &HashMap<String, CancelOutput>,
+    cancel_mode: &str,
+    anchors: &[RetryAnchor],
+) -> Result<bool, String> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(|e| format!("开启取消事务失败: {}", e))?;
     let row: Option<(String, Option<String>, Option<String>)> = tx.query_row(
         "SELECT status, started_at_ms, created_at_ms FROM job_runs WHERE run_id=?1",
@@ -598,7 +847,7 @@ pub fn cancel_run_immediately(conn: &Connection, run_id: &str, running_error: &s
         let raw = out.and_then(|o| o.raw_output.clone());
         let err = out.map(|o| o.error.as_str()).filter(|s| !s.is_empty()).unwrap_or(running_error);
         tx.execute(
-            "UPDATE step_records SET status='cancelled', raw_output=COALESCE(?5, raw_output), error=?2, finished_at_ms=?3, duration_ms=?4, timed_out=0 WHERE record_id=?1 AND status='running'",
+            "UPDATE step_records SET status='cancelled', cancel_requested=1, raw_output=COALESCE(?5, raw_output), error=?2, finished_at_ms=?3, duration_ms=?4, timed_out=0 WHERE record_id=?1 AND status='running'",
             params![rid, err, now.to_string(), now - base, raw],
         ).map_err(|e| format!("取消 running step 失败 {}: {}", rid, e))?;
     }
@@ -606,12 +855,15 @@ pub fn cancel_run_immediately(conn: &Connection, run_id: &str, running_error: &s
         .map_err(|e| format!("取消 waiting step 失败: {}", e))?;
     let base = started.as_ref().or(created.as_ref()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(now);
     let n = tx.execute(
-        "UPDATE job_runs SET status='cancelled', terminated_by='cancelled', timeout_step_id=NULL, timeout_op_name=NULL, finished_at_ms=?2, duration_ms=?3, updated_at_ms=?2 WHERE run_id=?1 AND status IN ('waiting','running','terminating')",
-        params![run_id, now.to_string(), now - base],
+        "UPDATE job_runs SET status='cancelled', terminated_by='cancelled', timeout_step_id=NULL, timeout_op_name=NULL, \
+         cancel_mode=?4, finished_at_ms=?2, duration_ms=?3, updated_at_ms=?2 \
+         WHERE run_id=?1 AND status IN ('waiting','running','terminating')",
+        params![run_id, now.to_string(), now - base, cancel_mode],
     ).map_err(|e| format!("取消 Run 失败: {}", e))?;
     if n == 0 {
         return Ok(false);
     }
+    replace_retry_anchors(&tx, run_id, anchors)?;
     tx.commit().map_err(|e| format!("提交取消事务失败: {}", e))?;
     Ok(true)
 }
