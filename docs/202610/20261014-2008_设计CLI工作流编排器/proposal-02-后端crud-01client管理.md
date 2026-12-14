@@ -1140,3 +1140,20 @@ exit 0
 - 本次只修正前端加载策略：进入 Client 管理页只请求一次 `GET /api/clients`，不再被 `api.js` 全局预热重复请求。
 - Client 展开详情、编辑、复制、删除、测试、导入导出逻辑不变。
 - 后续如需把 Client 列表轻型化，另立增量需求，不在本次范围。
+
+## 补充（2026-12-14）：powershell 顶层 exit 退出码语义修订（W11）
+
+- [缺陷记录] powershell 包装为「inner dot-source 用户脚本」模式。PowerShell 语义下，**被点源脚本中的顶层 `exit N` 只会「从脚本返回」，不传播为进程退出码**——inner 以 `$rc = 0` 正常收尾，rc 文件恒写 0：用户脚本 `exit 1` 被判 `success`（实测 `exitCode=0`）。连带副作用：原行为下 `exit` 使 dot-source 提前返回前若被实现为终止 inner，`OUTPUT_ARGS` 协议回写会被跳过（出参丢失）。bash（子 shell `source` + `EXIT` trap，`rc=$?` 传播）、python（`exec` 外层 `except SystemExit` 精确捕获 `rc=e.code`）两种包装不存在同类问题。
+- [修复·executor] 写 powershell main 文件时做**顶层 exit 改写**（`convert_powershell_exit`）：行首（trim 后）`exit` / `exit <纯整数>` → `$global:W_AI_AUTO_EXIT_CODE = N` + `return`；表达式形式（如 `exit ($code)`）与字符串/块内出现**不误伤、保持原样**（此类写法的退出码本就依赖 throw/返回值约定）。UTF-8 BOM 与编码前导的既有处理不变。
+- [修复·run.ps1] inner 在 dot-source 之后读取 `$global:W_AI_AUTO_EXIT_CODE`（存在则覆盖 `$rc`），再执行协议回写与 rc 落盘——协议回写不再被 exit 跳过；bash / python 分支不变。
+- [判定口径不变] step 状态 = rc 文件值结合 `client.exitCodeSuccess`（默认 `[0]`）判定；`run.xxx` 自身退出码仅表示「调用流程正常跑完」（正常收尾即 0，见 5.1 流程 8）。
+- [三语言退出语义对照（修复后口径）]
+
+  | 包装脚本 | 用户脚本执行方式 | 顶层 `exit` 行为 | 出参协议 |
+  |---|---|---|---|
+  | `run.bash` | 子 shell `source` | `exit N` 终止子 shell 并传播为子 shell 退出码（`rc=$?`） | `EXIT` trap 在 exit 时仍触发，协议不丢 |
+  | `run.py` | 同进程 `exec` | `SystemExit` 被显式捕获（`rc=e.code`） | 失败（rc≠0）不出参；成功正常回写 |
+  | `run.ps1` | inner dot-source | 顶层 exit 经改写落到全局变量，inner 读取覆盖 rc | 协议回写照常执行（修复前 exit 会跳过） |
+
+- [影响面] 修复后，历史上「失败被判成功」的 powershell 脚本将正确落 `failed`——`on_failure` 出边与重试锚点（见 `20261211-1751_Workflow重试锚点语义`）的判定随 `step.status` 纠正而正确触发；部署升级不影响存量数据，仅影响此后执行。
+- [测试] UT：`src/tests/executor.rs` `ut_034`~`ut_039`（改写规则边界）+ `wr_ps_05`（改写后 main 经 run.ps1 落 rc=1，live）；文档见 `src/tests/UT-executor.md` §5.1。集成：`tests/ui/test_exec.py::test_tc_x7_powershell_exit_code_semantics`（exit1→failed/1、exit5→failed/5、exit0→success/0、throw→failed、普通→success）；bash / python 9 场景回归确认无同类问题。
