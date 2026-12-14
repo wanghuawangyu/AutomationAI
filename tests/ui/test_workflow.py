@@ -536,3 +536,141 @@ def test_tc_w1_workflow_editor(page, server, ctx):
     bads = page.locator('#checkList .ck-bad').count()
     assert oks == 11 and bads == 0, (oks, bads)   # §10.14 全部 11 条规则通过
     page.click('#validateModal button:has-text("关闭")')
+
+
+def _dnd_op_to_canvas(page, op_name, tx, ty):
+    """HTML5 DnD：把 OP 库中的 op_name 拖到画布 (tx, ty)"""
+    page.evaluate("""({opName, tx, ty}) => {
+      const item = [...document.querySelectorAll('#opLibList .op-lib-item')]
+        .find(i => i.textContent.includes(opName));
+      const canvas = document.getElementById('dagCanvas');
+      const dt = new DataTransfer();
+      const mk = (type, target, x, y) => {
+        const e = new MouseEvent(type, {bubbles: true, cancelable: true, clientX: x, clientY: y});
+        e.dataTransfer = dt;
+        target.dispatchEvent(e);
+      };
+      mk('dragstart', item, 10, 10);
+      mk('dragover', canvas, tx, ty);
+      mk('drop', canvas, tx, ty);
+      mk('dragend', item, tx, ty);
+    }""", {'opName': op_name, 'tx': tx, 'ty': ty})
+
+
+def _connect_nodes(page, from_label, to_label):
+    """锚点连线：from 左锚点 → to 节点中心"""
+    def anchor_center(label_from):
+        node_el = page.locator('#dagCanvas .dag-node', has_text=label_from).first
+        anchor = node_el.locator('.anchor').first
+        ab = anchor.bounding_box()
+        return ab['x'] + ab['width'] / 2, ab['y'] + ab['height'] / 2
+
+    def node_center(label):
+        b = page.locator('#dagCanvas .dag-node', has_text=label).first.bounding_box()
+        return b['x'] + b['width'] * 0.35, b['y'] + b['height'] / 2
+
+    ax, ay = anchor_center(from_label)
+    tx, ty = node_center(to_label)
+    page.mouse.move(ax, ay)
+    page.mouse.down()
+    page.mouse.move(tx, ty, steps=10)
+    page.mouse.up()
+    page.wait_for_timeout(150)
+
+
+def test_tc_w5_workflow_input_dynamic_binding(page, server, ctx):
+    """TC-W5 编辑器 Workflow 入参动态同步（新建/编辑均适用）：
+    1) 新建时手动添加的入参，节点绑定「Workflow 入参」下拉实时可选；
+    2) 删除入参行后下拉立即不可见；
+    3) 保存后悬空 workflow_input 绑定回落字面量，不产生悬空关系；
+    4) 再次编辑时新增入参 → 绑定 → 保存，参数关系完整正确。"""
+    seed_ops(ctx)
+    N = 'wf_dynamic_input'
+    page.goto(server.url('workflow.html'))
+    wait_for(lambda: 'Workflow 管理' in page.content())
+    page.on('dialog', lambda d: d.accept())
+
+    # 1. 新建
+    page.click('text=＋ 新建')
+    page.fill('#wfName', N)
+    wait_for(lambda: page.locator('#dagCanvas .dag-node').count() == 2)
+
+    # 2. 拖拽 op_prompt_review（含入参 code）到画布 + 连线
+    wait_for(lambda: page.locator('#opLibList .op-lib-item', has_text='op_prompt_review').count() == 1,
+             desc='op lib loaded')
+    # 收窄节点详情面板：默认 560px 会盖住 End 节点，连线落点 elementFromPoint 命中面板
+    page.evaluate("""() => { const p = document.getElementById('nodePanel');
+      p.style.width = '240px'; p.style.flexBasis = '240px'; }""")
+    page.wait_for_timeout(300)
+    box = page.locator('#dagCanvas').bounding_box()
+    _dnd_op_to_canvas(page, 'op_prompt_review', box['x'] + 300, box['y'] + 160)
+    wait_for(lambda: page.locator('#dagCanvas .dag-node').count() == 3, desc='node created')
+    _connect_nodes(page, 'Start', 'op_prompt_review')
+    wait_for(lambda: page.locator('#dagCanvas .dag-edges path[stroke]').count() == 1)
+    _connect_nodes(page, 'op_prompt_review', 'End')
+    wait_for(lambda: page.locator('#dagCanvas .dag-edges path[stroke]').count() == 2)
+
+    # 3. 选中节点 → code 绑定切到「Workflow 入参」→ 无入参时下拉为空
+    page.locator('#dagCanvas .dag-node', has_text='op_prompt_review').click()
+    item = page.locator('#nodePanelBody .binding-item', has_text='code')
+    item.locator('input[type=radio]').nth(1).check()
+    wait_for(lambda: item.locator('select').count() == 2)
+    wf_sel = item.locator('select').nth(1)
+    assert wf_sel.locator('option').count() == 0   # 无 Workflow 入参
+
+    # 4. 入参表手动添加 p_code → 面板下拉实时出现 p_code
+    page.click('button:has-text("＋ 添加") >> nth=0')   # 第一个「＋ 添加」= Workflow 入参
+    row = page.locator('#wfInputTable .pt-row').first
+    row.locator('input').first.fill('p_code')
+    wait_for(lambda: wf_sel.locator('option[value=p_code]').count() == 1,
+             desc='new wf input visible in binding dropdown')
+    wf_sel.select_option('p_code')
+    page.click('#nodePanelFoot button:has-text("保存")')
+    wait_for(lambda: '已保存' in page.locator('#toast').inner_text(), desc='node saved')
+
+    # 5. 删除 p_code 行 → 下拉立即不可见
+    row.locator('button.pt-del').click()
+    wait_for(lambda: wf_sel.locator('option[value=p_code]').count() == 0,
+             desc='removed wf input gone from binding dropdown')
+
+    # 6. 直接保存 workflow → 悬空 workflow_input 绑定回落字面量
+    page.click('.editor-topbar button:has-text("保存")')
+    wait_for(lambda: page.locator('#versionModal').is_visible())
+    page.click('#versionModal button:has-text("确认")')
+    wait_for(lambda: page.locator('#versionModal').is_visible() is False, desc='first save completed')
+    wait_for(lambda: any(N in t for t in rows_text(page)), desc='wf row saved')
+    st, r = api_request(None, server.base, '/api/workflows')
+    wf = [w for w in r['items'] if w['name'] == N][0]
+    st, d = api_request(None, server.base, '/api/workflows/' + wf['workflowId'])
+    assert d['inputs'] == [], d['inputs']
+    opn = [n for n in d['nodes'] if n['kind'] == 'op'][0]
+    assert opn['bindings']['code']['kind'] == 'literal', opn['bindings']
+
+    # 7. 再次编辑：新增 q_code → 下拉实时出现 → 绑定 → 保存 → 关系完整
+    page.locator('tbody tr', has_text=N).first.locator('button:has-text("编辑")').click()
+    wait_for(lambda: page.locator('#dagCanvas .dag-node').count() == 3)
+    page.locator('#dagCanvas .dag-node', has_text='op_prompt_review').click()
+    item = page.locator('#nodePanelBody .binding-item', has_text='code')
+    wait_for(lambda: item.locator('select').count() == 2)
+    wf_sel = item.locator('select').nth(1)
+    page.click('button:has-text("＋ 添加") >> nth=0')
+    row = page.locator('#wfInputTable .pt-row').first
+    row.locator('input').first.fill('q_code')
+    wait_for(lambda: wf_sel.locator('option[value=q_code]').count() == 1,
+             desc='new wf input visible on re-edit')
+    item.locator('input[type=radio]').nth(1).check()
+    wait_for(lambda: item.locator('select').count() == 2)
+    item.locator('select').nth(1).select_option('q_code')
+    page.click('#nodePanelFoot button:has-text("保存")')
+    wait_for(lambda: '已保存' in page.locator('#toast').inner_text())
+    page.click('.editor-topbar button:has-text("保存")')
+    wait_for(lambda: page.locator('#versionModal').is_visible())
+    page.click('#versionModal button:has-text("确认")')
+    wait_for(lambda: any(N in t for t in rows_text(page)), desc='wf row saved again')
+    st, r = api_request(None, server.base, '/api/workflows')
+    wf = [w for w in r['items'] if w['name'] == N][0]
+    st, d = api_request(None, server.base, '/api/workflows/' + wf['workflowId'])
+    assert [i['name'] for i in d['inputs']] == ['q_code']
+    opn = [n for n in d['nodes'] if n['kind'] == 'op'][0]
+    b = opn['bindings']['code']
+    assert b['kind'] == 'workflow_input' and b['inputName'] == 'q_code', b

@@ -1295,7 +1295,7 @@
     (wf.inputs || []).forEach(function (p) {
       inputHtml +=
         '<div class="pt-row pt-in">' +
-          '<input type="text" value="' + escapeAttr(p.name || '') + '" />' +
+          '<input type="text" value="' + escapeAttr(p.name || '') + '" oninput="onWfInputRowInput(this)" />' +
           '<select><option>string</option></select>' +
           '<select>' +
             '<option' + (p.required === true ? ' selected' : '') + '>是</option>' +
@@ -1335,6 +1335,27 @@
       tip.textContent = emptyText;
       table.appendChild(tip);
     }
+    /* W5：入参表变化联动节点面板（新增行/删除行共用 syncOnWfInputChange） */
+    syncOnWfInputChange(tableId);
+  }
+
+  /* W5：入参表行数变化时刷新节点面板，让「Workflow 入参」下拉实时反映增删 */
+  function syncOnWfInputChange(tableId) {
+    if (tableId !== 'wfInputTable') return;
+    if (!editingNodeId) return;
+    var n = curNodes()[editingNodeId];
+    if (!n || n.kind !== 'op') return;
+    if (!document.getElementById('nodePanelBody').querySelector('.binding-item')) return;
+    renderNodePanel(editingNodeId);
+  }
+
+  /* W5：入参行名称输入（input 事件）时同步下拉；节点面板重绘不触碰入参表，不打断输入 */
+  function onWfInputRowInput(el) {
+    var row = el.closest ? el.closest('.pt-row') : null;
+    if (!row || el !== row.querySelector('input')) return;   // 只响应名称列
+    if (!editingNodeId || !curNodes()[editingNodeId]) return;
+    if (!document.getElementById('nodePanelBody').querySelector('.binding-item')) return;
+    renderNodePanel(editingNodeId);
   }
 
   /* 参数行新增：先移除占位提示，避免「无入参」与新增行同时出现 */
@@ -1349,13 +1370,14 @@
     var row = document.createElement('div');
     row.className = 'pt-row pt-in';
     row.innerHTML =
-      '<input type="text" placeholder="name" />' +
+      '<input type="text" placeholder="name" oninput="onWfInputRowInput(this)" />' +
       '<select><option>string</option></select>' +
       '<select><option>是</option><option>否</option></select>' +
       '<input type="text" placeholder="default" />' +
       '<input type="text" placeholder="description" />' +
       '<button class="pt-del" onclick="removeParamRow(this,\'wfInputTable\',\'无入参\')">✕</button>';
     table.appendChild(row);
+    syncOnWfInputChange('wfInputTable');   // W5：新增行后刷新节点面板下拉
   }
 
   function addWorkflowOutput() {
@@ -1828,9 +1850,20 @@
     return html;
   }
 
+  /* W5：Workflow 入参下拉取编辑器入参表（#wfInputTable）实时草稿，而非已保存数据 ——
+     手动增删行/改名后节点面板立即同步，保存前即可绑定最新入参 */
+  function draftWfInputNames() {
+    var names = [];
+    document.querySelectorAll('#wfInputTable .pt-row').forEach(function (r) {
+      var cells = r.querySelectorAll('input, select');
+      var name = (cells[0] && cells[0].value || '').trim();
+      if (name && names.indexOf(name) < 0) names.push(name);   // 空行不进下拉；重名去重
+    });
+    return names;
+  }
+
   function buildWorkflowInputOptions(binding) {
-    var wf = WORKFLOW_BY_NAME[currentWf];
-    var wfInputs = ((wf && wf.inputs) || []).map(function (i) { return i.name; });
+    var wfInputs = draftWfInputNames();
     return wfInputs.map(function (w) {
       var sel = (binding.kind === 'workflow_input' && binding.inputName === w) ? ' selected' : '';
       return '<option value="' + escText(w) + '"' + sel + '>' + escText(w) + '</option>';
@@ -2169,13 +2202,31 @@
     var wfName = (document.getElementById('wfName').value || '').trim();
     if (!wfName) { alert('请填写 Workflow 名称'); return; }
     if (wfName.length > 512) { alert('名称长度不能超过 512 字符'); return; }   // R6-G3：proposal-01:78 —— name ≤ 512 字符（后端同样校验）
+    /* W5：保存前清洗绑定 —— workflow_input 指向的入参已不存在（被删除/改名）时回落字面量（保留原值），不落悬空关系 */
+    var wfInputNames = collectWfParams('#wfInputTable', true).map(function (p) { return p.name; });
+    var savedNodes = Object.keys(ns).map(function (id) {
+      var n = ns[id];
+      if (n.kind === 'op' && n.bindings) {
+        var cleaned = {};
+        Object.keys(n.bindings).forEach(function (pn) {
+          var b = n.bindings[pn] || {};
+          if (b.kind === 'workflow_input' && (!b.inputName || wfInputNames.indexOf(b.inputName) < 0)) {
+            cleaned[pn] = { kind: 'literal', value: '' };
+          } else {
+            cleaned[pn] = b;
+          }
+        });
+        n.bindings = cleaned;
+      }
+      return n;
+    });
     var payload = {
       name: wfName,
       description: document.getElementById('wfDesc').value,
       workspace: (document.getElementById('wfWorkspace').value || '').trim(),
       inputs: collectWfParams('#wfInputTable', true),
       outputs: collectWfParams('#wfOutputTable', false),
-      nodes: Object.keys(ns).map(function (id) { return ns[id]; }),
+      nodes: savedNodes,
       edges: curEdges()
     };
     var submit = function () {
