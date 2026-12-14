@@ -424,3 +424,49 @@ T1 → T2 → T4 → T5 → T7 → T8 ┐
 - [新增] **回退**：不涉及代码。
 - [新增] **状态**：已完成（2026-12-11）
 - [新增] **完成说明**：`test_workflow.py + test_exec.py` 21 passed，`test_history.py` 11 passed；手工复测 2/5/15 组参数及高节点场景通过。`test_history.py` 结束时出现一次测试进程 `Popen.__del__` 的 `WinError 6` 清理告警，不影响用例结果。
+
+### T22 编辑器入参绑定动态同步（增量 3）
+
+- [新增] **任务描述**：「Workflow 入参」绑定下拉改读入参表实时草稿；入参增/删/改名联动节点面板；保存前清洗悬空 `workflow_input` 绑定。
+- [新增] **涉及模块/文件**：`resource/ui/workflow.html`
+- [新增] **对应设计条目**：`design.md` 补充 7.1 / 7.2
+- [新增] **完成判据**：新建工作流添加入参后下拉实时可选；删除后下拉实时消失；`test_tc_w5_workflow_input_dynamic_binding` 通过。
+- [新增] **回退**：还原 `buildWorkflowInputOptions` 读 `WORKFLOW_BY_NAME`、移除 `syncOnWfInputChange`/`onWfInputRowInput` 与清洗块。
+- [新增] **状态**：已完成（2026-12-14）
+- [新增] **完成说明**：根因是下拉读已保存数据而草稿仅存 DOM；修复后 TC-W5 红→绿（新建/编辑/删除/清洗/再绑定全链路）。
+
+### T23 绑定切换持久化（增量 3）
+
+- [新增] **任务描述**：字面量切「Workflow 入参」时同步带入下拉视觉选中的第一个入参，避免空 `inputName` 被清洗回落字面量。
+- [新增] **涉及模块/文件**：`resource/ui/workflow.html`（`setBindingKind`）
+- [新增] **对应设计条目**：`design.md` 补充 7.3
+- [新增] **完成判据**：`test_tc_w6_literal_to_wf_input_persist` 断言保存后 API 为 `workflow_input/p1` 且重开面板 radio 选中。
+- [新增] **回退**：还原 `setBindingKind` 的 `inputName: b.inputName || ''`。
+- [新增] **状态**：已完成（2026-12-14）
+- [新增] **完成说明**：TC-W6 红（复现落库 `{'kind':'literal','value':''}`）→ 修后绿；顺带修复 TC-W5 第二次保存后断言竞态（保存成功以版本弹窗关闭为准）。
+
+### T24 OP 行内正文限高（增量 3）
+
+- [新增] **任务描述**：查看详情正文限高 480px 容器内滚动，超长脚本不撑开详情（初版 560px，2026-12-14 用户确认调 480）。
+- [新增] **涉及模块/文件**：`resource/ui/op.html`
+- [新增] **对应设计条目**：`design.md` 补充 7.4
+- [新增] **完成判据**：`test_tc_o3_op_detail_content_scroll` 断言 `max=480`、`scrollHeight>clientHeight`、末行完整渲染。
+- [新增] **回退**：移除 `.detail-content-scroll` 容器与样式。
+- [新增] **状态**：已完成（2026-12-14）
+
+### T25 正文/输出复制按钮（增量 3）
+
+- [新增] **任务描述**：OP 行内查看正文、OP 编辑器正文、OP 执行详情正文与输出四处右上角浮动复制按钮；`api.js` 共享复制函数并统一换行符（`\r\n→\n`）。
+- [新增] **涉及模块/文件**：`resource/ui/api.js`、`resource/ui/op.html`、`resource/ui/index.html`
+- [新增] **对应设计条目**：`design.md` 补充 7.4 / 7.5
+- [新增] **完成判据**：`test_clipboard.py` 三用例通过（剪贴板 CRLF 归一后与源一致、行数一致、输出无 `\r` 残留差异）。
+- [新增] **回退**：移除 `copyTextToClipboard`/`copyFromWrap` 与四处 `.copy-wrap` 结构。
+- [新增] **状态**：已完成（2026-12-14）
+
+### T26 增量 3 回归
+
+- [新增] **任务描述**：编辑器与运行历史相关页面回归。
+- [新增] **对应设计条目**：`design.md` 补充 7.6
+- [新增] **完成判据**：`test_workflow.py + test_exec.py + test_runs.py` 30/30；`test_op.py + test_op_content_increment.py` 9/9；`test_history.py + test_exec.py` 24/24；`test_exec.py + test_runs.py + test_history.py + test_force_terminate.py` 45/45。
+- [新增] **状态**：已完成（2026-12-14）
+- [新增] **完成说明**：各组合全部通过；`test_clipboard.py` 3/3。

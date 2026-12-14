@@ -625,3 +625,40 @@ WFCanvas.render(canvas, layoutNodes, currentWfEdges, Object.assign({
 - `tests/ui/test_workflow.py`：检查列表行内查看在 2 组和 15 组入参/出参下，`.dc-body` 始终为 `480px`，`.detail-canvas` 随参数区增高；高节点场景 `.dc-scroll` 可纵向滚动到最下节点。
 - `tests/ui/test_exec.py`：创建 End 节点 `y=700` 的 Workflow 并执行，检查 `#execCanvas` 高度不小于 `746`、`.exec-dag-scroll` 高度与画布一致、End 节点完整可见。
 - `tests/ui/test_exec.py`：检查执行详情 15 行入参 + 15 行出参时，`.exec-dag` 高度不因参数区变化而缩小；横向滚动仍可用。
+
+### 补充 7：增量 3 设计（2026-12-14）
+
+#### 7.1 编辑器入参绑定读实时草稿
+
+- `draftWfInputNames()`：实时遍历 `#wfInputTable .pt-row`，取名称列非空值（trim、重名去重），作为「Workflow 入参」下拉数据源；`buildWorkflowInputOptions()` 改为调用它，不再读 `WORKFLOW_BY_NAME[currentWf]`。
+- 根因记录：原实现读已保存数据，而入参表草稿仅在保存时收集——新建工作流（哨兵 `__new__` 无已保存数据）下拉恒为空，编辑旧工作流看不到新增入参，删除入参后下拉仍显示。
+- 联动刷新：`addWorkflowInput()` 行尾、`removeParamRow()`、入参名称 `oninput`（`onWfInputRowInput`，只响应名称列）触发 `syncOnWfInputChange` → 当前选中 OP 节点且面板含绑定项时 `renderNodePanel` 重绘；节点面板重绘不触碰入参表，不打断输入焦点。
+- 同步事件用 `input` 而非 `keyup`：Playwright `fill` 与输入法组合输入不触发 `keyup`，`input` 同时覆盖真实键盘与程序化赋值。
+
+#### 7.2 保存前绑定清洗
+
+- `doSave()` 组装 payload 前：`workflow_input` 且 `inputName` 为空或不在草稿入参名集合 → 回落 `{kind:'literal', value:''}`；其余绑定原样提交。
+- 后端 `PUT /api/workflows/{id}` 全量替换本就不校验绑定，引擎 `resolve_bindings` 对缺失 `inputName` 解析为 Null——清洗收敛在前端，保证落库无悬空关系。
+
+#### 7.3 绑定切换持久化
+
+- `setBindingKind('workflow_input')`：`inputName` 取 `b.inputName || draftWfInputNames()[0] || ''`，与下拉视觉默认选中第一项一致；无可用入参时才为空。
+- 陷阱记录：原实现置空 `inputName`，浏览器对 select 的视觉默认选中不产生 `change` 事件，用户以为已选择直接保存，7.2 清洗即把绑定回落为字面量——UI 与数据不一致是本缺陷根因。
+
+#### 7.4 OP 行内正文限高与复制按钮
+
+- 正文 td 内包 `.copy-wrap`（`position:relative`）+ `.detail-content-scroll`（`max-height:480px; overflow-y:auto`），`mono`/`pre-wrap` 样式靠 CSS 继承不变；初版 560px，2026-12-14 用户确认调整为 480px。
+- `.copy-btn` 右上角 absolute（`top:8px;right:8px`）；`.copy-source` 类标记被复制容器（textarea 取 `value`，其余取 `textContent`——文本节点原样换行，不经渲染转换）。
+
+#### 7.5 剪贴板复制共享实现（api.js）
+
+- `copyTextToClipboard(text)`：写入前 `\r\n → \n` 统一；`navigator.clipboard.writeText` 优先，失败或非安全上下文（部署到 http 非 localhost）回退隐藏 textarea + `document.execCommand('copy')`。
+- `copyFromWrap(btn)`：取所在 `.copy-wrap` 内 `.copy-source` 内容复制，成功按钮 1.2s 显示 `✓`（失败 `✕`）。
+- 平台行为说明：Chromium 按系统惯例把 `\n` 规范化为 CRLF 写入 Windows 剪贴板，属浏览器层不可控；粘贴到记事本、VS Code 等主流编辑器换行完整保留。
+
+#### 7.6 测试切入点
+
+- `test_workflow.py::test_tc_w5_workflow_input_dynamic_binding`：新建添加入参 → 下拉实时可选 → 绑定 → 删除 → 下拉消失 → 保存悬空回落 → 再编辑绑定新入参，全链路 API 断言。
+- `test_workflow.py::test_tc_w6_literal_to_wf_input_persist`：切 radio 不碰下拉保存 → API 为 `workflow_input/p1` → 重开面板 radio 选中 → 显式选择再保存。
+- `test_op.py::test_tc_o3_op_detail_content_scroll`：200 行脚本 OP，`max=480`、内部滚动、末行完整渲染。
+- `test_clipboard.py::test_tc_cp1/cp2/cp3`：`grant_permissions(['clipboard-read','clipboard-write'])` 后读剪贴板，CRLF 归一比较，行数一致。

@@ -263,3 +263,18 @@
 | TC-EXEC-004 | Workflow 节点总宽超过容器 | 打开执行详情并拖动横向滚动条 | 画布宽度覆盖全部节点；横向滚动仍可用；不新增纵向滚动条 |
 
 > 注：`TC-WFC-003`、`TC-WFC-004`、`TC-WFC-005` 的 `400px` 为历史口径，本次以 `TC-WFC-013` 起的 `480px` 口径为准；旧用例原文保留，不重编号。
+
+## 增量 3（2026-12-14）：编辑器绑定同步、正文限高与复制按钮
+
+| 编号 | 前置 | 步骤 | 预期 |
+|---|---|---|---|
+| TC-EDIT-001 | 新建工作流，节点 code 待绑定 | 入参表添加 `p_code`，观察绑定「Workflow 入参」下拉 | 下拉实时出现 `p_code`（代码用例 `test_tc_w5`） |
+| TC-EDIT-002 | 已绑定 `workflow_input: p_code` | 删除入参行 | 下拉实时消失该选项 |
+| TC-EDIT-003 | 绑定指向已删除入参 | 保存 workflow，查 API | 绑定回落 `{kind:'literal'}`，无悬空关系 |
+| TC-EDIT-004 | 已有 workflow：入参 `p1` + code 字面量 | 切「Workflow 入参」不碰下拉，保存 node/workflow | API 为 `workflow_input/p1`；重开面板 radio 选中（代码用例 `test_tc_w6`） |
+| TC-COPY-001 | OP 正文 20 行 | 行内查看详情点正文右上角 ⧉ | 剪贴板 CRLF 归一后与源一致、换行保留（`test_tc_cp1`） |
+| TC-COPY-002 | OP 编辑器打开 | 正文 textarea 右上角 ⧉ | 剪贴板与编辑器文本一致（`test_tc_cp2`） |
+| TC-COPY-003 | OP 执行详情（多行正文/输出） | 展开正文折叠区，分别点正文与输出 ⧉ | 剪贴板与源一致；输出源 `\r\n` 复制后归一为 `\n`（`test_tc_cp3`） |
+| TC-OPD-021 | OP 正文 200 行 | 展开 OP 列表详情查看正文 | `.detail-content-scroll` maxHeight 480px；容器内滚动；末行完整渲染（`test_tc_o3`） |
+
+> 注：TC-EDIT / TC-COPY / TC-OPD-021 为 2026-12-14 增量 3 新增，括号内为对应 Playwright 用例名；原用例编号不变。

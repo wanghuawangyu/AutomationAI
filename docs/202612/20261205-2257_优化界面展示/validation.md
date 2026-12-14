@@ -136,3 +136,36 @@
 - 本次增量 T19/T20/T21 全部完成。
 - 文档、代码、测试口径一致；旧 400px 口径已明确标注为历史记录。
 - 无阻塞性未决项。
+
+## 9. 增量 3：实现、审查与回归（2026-12-14）
+
+### 9.1 实现清单
+
+- `resource/ui/workflow.html`：绑定下拉改读草稿（`draftWfInputNames`）、增删改联动（`syncOnWfInputChange`/`onWfInputRowInput`）、保存清洗悬空绑定（`doSave`）、切换绑定带入首个入参（`setBindingKind`）。
+- `resource/ui/op.html`：正文限高容器 `.detail-content-scroll`（480px）与复制按钮。
+- `resource/ui/index.html`：执行详情正文/输出复制按钮；`renderOpActionButtons` 共用（终态清除终止按钮，详见 20261208-1314 修订）。
+- `resource/ui/api.js`：`copyTextToClipboard` / `copyFromWrap` 共享剪贴板实现。
+- 测试：`test_workflow.py`（TC-W5/W6）、`test_op.py`（TC-O3）、`test_clipboard.py`（TC-CP1/2/3）、`test_runs.py`（TC-R4，见 20261211-1751）、`test_exec.py`（TC-X6，见 20261208-1314）。
+
+### 9.2 文档校验
+
+| 项 | 结果 |
+|---|---|
+| proposal 补充 7 ↔ design 补充 7 ↔ tasks T22-T26 ↔ test-case 增量 3 ↔ use-case UC-18 追溯链 | 一致 |
+| 补充 6 边界句与增量 3 的关系 | 已在补充 7 [边界] 显式声明为增量 2 口径 |
+| 用例编号冲突 | TC-EDIT/TC-COPY/TC-OPD-021 均为新增编号，无冲突 |
+
+### 9.3 回归记录
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 编辑器绑定 | `pytest tests/ui/test_workflow.py tests/ui/test_exec.py tests/ui/test_runs.py -q` | 30 passed |
+| OP 管理 | `pytest tests/ui/test_op.py tests/ui/test_op_content_increment.py -q` | 9 passed |
+| 详情/终止 | `pytest tests/ui/test_exec.py tests/ui/test_runs.py tests/ui/test_history.py tests/ui/test_force_terminate.py -q` | 45 passed |
+| 剪贴板 | `pytest tests/ui/test_clipboard.py -q` | 3 passed |
+
+### 9.4 结论
+
+- 增量 3（T22-T26）全部完成；编辑器绑定同步、切换持久化、正文限高 480px、复制按钮均已落地并有自动化用例锁定。
+- 已知平台行为：Windows 剪贴板 CRLF 规范化为浏览器层，已在 proposal/design 显式声明。
+- 无阻塞性未决项。
