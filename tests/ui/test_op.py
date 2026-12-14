@@ -209,7 +209,7 @@ def test_tc_o2_op_list(page, server, ctx):
 
 
 def test_tc_o3_op_detail_content_scroll(page, server, ctx):
-    """TC-O3 行内查看详情正文限高 560px：超长脚本正文容器内部滚动，不撑开详情。"""
+    """TC-O3 行内查看详情正文限高 480px：超长脚本正文容器内部滚动，不撑开详情。"""
     from conftest import create_op
     lines = '\n'.join('echo step_%03d' % i for i in range(1, 201))   # 200 行脚本
     create_op(ctx, 'op_long_content', 'bash', lines, timeout_seconds=30)
@@ -221,7 +221,7 @@ def test_tc_o3_op_detail_content_scroll(page, server, ctx):
              desc='content scroll container')
     box = page.locator('.detail-row:visible .detail-content-scroll')
     metrics = box.evaluate("el => ({client: el.clientHeight, scroll: el.scrollHeight, max: parseInt(getComputedStyle(el).maxHeight, 10)})")
-    assert metrics['max'] == 560, metrics
-    assert metrics['client'] <= 560, metrics
+    assert metrics['max'] == 480, metrics
+    assert metrics['client'] <= 480, metrics
     assert metrics['scroll'] > metrics['client'], metrics   # 内容超出 → 内部滚动生效
     assert 'echo step_200' in box.inner_text()              # 内容完整渲染（滚动可查看）
