@@ -260,3 +260,57 @@ def test_tc_r3_refresh(page, seeded):
     seeded.api('/api/settings', 'PUT', {'general': {'poll_interval_ms': '5000'}})
     page.reload()
     wait_for(lambda: '共 13' in page.locator('#totalCount').inner_text())
+
+
+def test_tc_r4_retry_and_rerun_from_list(page, server, ctx):
+    """TC-R4 列表页直接点「重试 / 重跑」：列表数据不进 RUN_BY_ID 全局缓存（懒加载契约），
+    处理器须按 runId 实时拉详情后再判定，不得误报「Run 不存在」。"""
+    from conftest import (BASH_PATH, seed_clients_exec, create_op, create_workflow, node, wait_terminal)
+    clients = seed_clients_exec(ctx)
+    bash_id = clients['bash-build']['clientId']
+    ok_op = create_op(ctx, 'r4_ok_op', 'bash', 'echo ok', timeout_seconds=30)
+    fail_op = create_op(ctx, 'r4_fail_op', 'bash', 'exit 1', timeout_seconds=30)
+    sid, eid = 'c1' + '0' * 30, 'c1' + '1' + '0' * 29
+    wf = create_workflow(ctx, 'r4_fail_wf', [
+        node(sid, 'node_start', 'start', 20, 120),
+        node('c1' + 'a' + '0' * 29, 'node_fail', 'op', opId=fail_op['opId'], opVersion=1, clientId=bash_id, bindings={}),
+        node(eid, 'node_end', 'end', 500, 120),
+    ], [
+        {'from': sid, 'to': 'c1' + 'a' + '0' * 29, 'condition': 'on_success'},
+        {'from': 'c1' + 'a' + '0' * 29, 'to': eid, 'condition': 'on_success'},
+    ])
+    # 失败 workflow run（无 failure 出边 → failed_no_outgoing 锚点）
+    st, r = ctx.api('/api/workflows/%s/execute' % wf['workflowId'], 'POST', {'inputs': {}, 'workspace': '/tmp'})
+    assert st == 200, (st, r)
+    wf_run = wait_terminal(ctx, server.base, r['runId'], statuses=('failed',))
+    assert wf_run['status'] == 'failed'
+    # 成功 OP run（单次执行需指定 client）
+    st, r2 = ctx.api('/api/ops/%s/execute' % ok_op['opId'], 'POST', {'inputs': {}, 'workspace': '/tmp', 'clientId': bash_id})
+    assert st == 200, (st, r2)
+    op_run = wait_terminal(ctx, server.base, r2['runId'], statuses=('success',))
+
+    alerts = []
+    page.on('dialog', lambda d: (alerts.append(d.message), d.accept()))
+    page.goto(server.url('index.html'))
+    wait_for(lambda: '共 2' in page.locator('#totalCount').inner_text(), desc='2 runs')
+
+    # 1. failed workflow run 行点「重试」→ 弹窗出现并显示重试起点（修复前误报 Run 不存在）
+    wf_row = page.locator('#view-list tbody tr', has_text='r4_fail_wf').first
+    retry_btn = wf_row.locator('button:has-text("重试")')
+    wait_for(lambda: retry_btn.count() == 1 and retry_btn.is_enabled(), desc='retry enabled (can-retry authoritative)')
+    retry_btn.click()
+    wait_for(lambda: page.locator('#retryModal').is_visible(), desc='retry modal opens from list')
+    wait_for(lambda: page.locator('#retryAnchorList .retry-anchor-item').count() >= 1,
+             desc='anchors listed in retry modal')
+    page.click('#retryModal button:has-text("取消")')
+    wait_for(lambda: page.locator('#retryModal').is_visible() is False)
+
+    # 2. success OP run 行点「重跑」→ 弹窗出现（修复前误报 不可重跑：Run 不存在）
+    op_row = page.locator('#view-list tbody tr', has_text='r4_ok_op').first
+    rerun_btn = op_row.locator('button:has-text("重跑")')
+    wait_for(lambda: rerun_btn.count() == 1 and rerun_btn.is_enabled(), desc='rerun enabled')
+    rerun_btn.click()
+    wait_for(lambda: page.locator('#rerunModal').is_visible(), desc='rerun modal opens from list')
+    page.click('#rerunModal button:has-text("取消")')
+
+    assert not [a for a in alerts if 'Run 不存在' in a or '不可重' in a], alerts

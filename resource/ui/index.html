@@ -2149,32 +2149,58 @@
   }
 
   /* ==================== 重试（can-retry 五条件；接口：POST /api/runs/{runId}/retry） ==================== */
+  /* 懒加载契约：列表分页数据不进 RUN_BY_ID 全局缓存（api.js「RUNS 仅保存详情 upsert」），
+     列表行点击重试/重跑时缓存未命中 → 按 runId 实时拉详情（GET 自动 upsert）后再判定。 */
+  function ensureRunCached(runId, onReady) {
+    if (RUN_BY_ID[runId]) { onReady(RUN_BY_ID[runId]); return; }
+    mockFetch('/api/runs/' + encodeURIComponent(runId)).then(function (res) {
+      if (res && res.error) { alert(errorText(res)); return; }
+      onReady(RUN_BY_ID[runId]);
+    });
+  }
+
   function openRetry(runId) {
-    var run = RUN_BY_ID[runId];
-    var info = canRetryInfo(run);   // M2：经 GET /api/runs/{runId}/can-retry 取权威判定
-    if (!info.ok) { alert('不可重试：' + info.reason); return; }
-    currentActionRunId = runId;
-    document.getElementById('retryJobName').textContent = (run && run.name) || runId;
-    var anchors = retryAnchorsOf(run);
-    var reasonText = {
-      failed_no_outgoing: '失败且无后续',
-      timeout_no_outgoing: '超时且无后续',
-      success_no_outgoing: '成功但无后续',
-      cancelled_running: '取消时运行中',
-      cancelled_successor: '取消后待执行'
-    };
-    document.getElementById('retryAnchorSummary').textContent = anchors.length
-      ? anchors.map(function (a) { return a.opName || a.stepId; }).join('、')
-      : '-';
-    document.getElementById('retryAnchorList').innerHTML = anchors.map(function (a) {
-      return '<div class="retry-anchor-item">' +
-        '<span class="tag">' + escText(a.status === 'success' ? '成功' : (a.status === 'cancelled' ? '已取消' : a.status)) + '</span>' +
-        '<span class="name">' + escText(a.opName || a.stepId) + '</span>' +
-        '<span class="why">' + escText(reasonText[a.reason] || a.reason || '') + '</span>' +
-        '</div>';
-    }).join('');
-    document.getElementById('retryExecTime').textContent = relativeTimeText(run && run.startedAtMs);
-    openModal('retryModal');
+    ensureRunCached(runId, function (run) {
+      if (!run) { alert('不可重试：Run 不存在'); return; }
+      if (run.canRetry === undefined && !canRetryCache[runId]) {
+        /* 详情数据不带 canRetry 布尔：先取权威判定（GET 自动写 canRetryCache）再继续 */
+        mockFetch('/api/runs/' + runId + '/can-retry').then(function (res) {
+          if (res && res.error) { alert(errorText(res)); return; }
+          canRetryCache[runId] = {
+            ok: !!(res && res.canRetry),
+            reason: (res && res.reason) || null,
+            retryAnchors: (res && res.retryAnchors) || [],
+            retryStepIds: (res && res.retryStepIds) || []
+          };
+          openRetry(runId);
+        });
+        return;
+      }
+      var info = canRetryInfo(run);   // M2：经 GET /api/runs/{runId}/can-retry 取权威判定
+      if (!info.ok) { alert('不可重试：' + info.reason); return; }
+      currentActionRunId = runId;
+      document.getElementById('retryJobName').textContent = run.name || runId;
+      var anchors = retryAnchorsOf(run);
+      var reasonText = {
+        failed_no_outgoing: '失败且无后续',
+        timeout_no_outgoing: '超时且无后续',
+        success_no_outgoing: '成功但无后续',
+        cancelled_running: '取消时运行中',
+        cancelled_successor: '取消后待执行'
+      };
+      document.getElementById('retryAnchorSummary').textContent = anchors.length
+        ? anchors.map(function (a) { return a.opName || a.stepId; }).join('、')
+        : '-';
+      document.getElementById('retryAnchorList').innerHTML = anchors.map(function (a) {
+        return '<div class="retry-anchor-item">' +
+          '<span class="tag">' + escText(a.status === 'success' ? '成功' : (a.status === 'cancelled' ? '已取消' : a.status)) + '</span>' +
+          '<span class="name">' + escText(a.opName || a.stepId) + '</span>' +
+          '<span class="why">' + escText(reasonText[a.reason] || a.reason || '') + '</span>' +
+          '</div>';
+      }).join('');
+      document.getElementById('retryExecTime').textContent = relativeTimeText(run.startedAtMs);
+      openModal('retryModal');
+    });
   }
 
   function doRetry() {
@@ -2190,12 +2216,14 @@
 
   /* ==================== 重跑（固定最新版本；接口：POST /api/runs/{runId}/rerun） ==================== */
   function openRerun(runId) {
-    var run = RUN_BY_ID[runId];
-    var info = canRerunOf(run);
-    if (!info.ok) { alert('不可重跑：' + info.reason); return; }
-    currentActionRunId = runId;
-    document.getElementById('rerunName').textContent = (run && run.name) || runId;
-    openModal('rerunModal');
+    ensureRunCached(runId, function (run) {
+      if (!run) { alert('不可重跑：Run 不存在'); return; }
+      var info = canRerunOf(run);
+      if (!info.ok) { alert('不可重跑：' + info.reason); return; }
+      currentActionRunId = runId;
+      document.getElementById('rerunName').textContent = run.name || runId;
+      openModal('rerunModal');
+    });
   }
 
   function doRerun() {
