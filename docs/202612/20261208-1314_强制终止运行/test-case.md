@@ -708,4 +708,9 @@
 - [新增] REG-FT-04：正常执行清理 `.main/.origin`，含 `ensure_result_dir` 失败路径。
 - [新增] API-FT-03/05/07、ENG-FT-01/04 增量断言：部分输出回写与结果目录清理时机。
 
+## 补充（2026-12-14）
+
+- [新增] UI-FT-01（代码用例 `tests/ui/test_exec.py::test_tc_x6_detail_terminate_button_clears_on_terminal`）：OP 执行详情 running 时渲染「终止」，自动刷新到终态后按钮清空、状态徽标更新；Workflow 执行详情同法验证「终止」消失并切换为终态动作（重试/重跑）。设计见 `design.md` 补充（2026-12-14）。
+- [新增] 回归口径：`test_exec.py + test_runs.py + test_history.py + test_force_terminate.py` 45/45 通过。
+
 待确认：无。

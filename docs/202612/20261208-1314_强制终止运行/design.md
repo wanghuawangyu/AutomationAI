@@ -1,6 +1,15 @@
 # 强制终止运行 —— 技术设计
 
 > 修订说明（2026-12-11）：本文的取消/失败节点语义已被需求 `20261211-1751_Workflow重试锚点语义` 扩展；重试起点的唯一判定与多锚点记录以新需求文档为准。
+>
+> 修订说明（2026-12-14）：OP 执行详情页终止入口补充自动刷新口径，见下「补充（2026-12-14）」。
+
+## 补充（2026-12-14）：OP 执行详情终止按钮随终态清除
+
+- [缺陷记录] OP 执行详情打开时 Run 为 running → 渲染「终止」按钮；实时输出轮询发现 Run 进入终态后走 `refreshOpAfterTerminal` 自动刷新——状态徽标、耗时、参数表、输出均更新，但按钮区不重渲染，「终止」按钮残留，点击后接口返回「Run 已处于终态，不可终止」。
+- [新增] 抽出 `renderOpActionButtons(runData)`：仅 `running` 渲染终止、`terminating` 渲染强制终止，终态与 waiting 渲染空；`renderOpDetailHead`（打开详情）与 `refreshOpAfterTerminal`（终态自动刷新）共用。
+- [排查结论] Workflow 执行详情无此问题：`refreshWfRunStatus → applyWfRunDiff` 在状态变化时调 `renderWfRunStatus` 重渲染按钮区，分支完整（running→终止 / terminating→强制终止 / 终态→重试+重跑 / 其余→'-'）。
+- [测试] `tests/ui/test_exec.py::test_tc_x6_detail_terminate_button_clears_on_terminal`：真实执行 sleep 3s bash OP——running 时终止按钮存在 → 终态后按钮区清空且徽标更新为成功；同法验证 WF 详情终止按钮消失并切换为终态动作。回归 `test_exec + test_runs + test_history + test_force_terminate` 45/45。
 
 
 ## 1. 设计目标与约束
