@@ -464,3 +464,36 @@ def test_tc_x6_detail_terminate_button_clears_on_terminal(page, server, ctx):
              desc='node A finished: terminate button cleared even though wf run still running')
     wait_for(lambda: '成功' in page.locator('#opInfoStatus').inner_text(),
              desc='node A badge refreshed to success')
+
+
+def test_tc_x7_powershell_exit_code_semantics(page, server, ctx):
+    """TC-X7 powershell 退出码语义（W11 端到端）：dot-source 不传播 exit 的缺陷回归——
+    顶层 `exit N` 落为 step failed 且 exitCode=N；`exit 0`/普通脚本 success；throw failed。"""
+    from conftest import seed_clients_exec, create_op
+    clients = seed_clients_exec(ctx)
+    ps_id = clients['ps-runner']['clientId']
+
+    def run_op(name, content):
+        op = create_op(ctx, name, 'powershell', content, timeout_seconds=30)
+        st, r = ctx.api('/api/ops/%s/execute' % op['opId'], 'POST',
+                        {'inputs': {}, 'workspace': '/tmp', 'clientId': ps_id})
+        assert st == 200, (st, r)
+        run = wait_terminal(page.context, server.base, r['runId'], statuses=('success', 'failed', 'timeout'))
+        return run['steps'][0]
+
+    s = run_op('x7_ps_exit1', 'Write-Output before\nexit 1')
+    assert s['status'] == 'failed' and s['exitCode'] == 1, (s['status'], s['exitCode'])
+    assert 'before' in (s.get('rawOutput') or ''), 'stdout 保留'
+
+    s = run_op('x7_ps_exit5', 'exit 5')
+    assert s['status'] == 'failed' and s['exitCode'] == 5, (s['status'], s['exitCode'])
+
+    s = run_op('x7_ps_exit0', 'Write-Output ok\nexit 0')
+    assert s['status'] == 'success' and s['exitCode'] == 0, (s['status'], s['exitCode'])
+
+    s = run_op('x7_ps_throw', 'throw "boom"')
+    assert s['status'] == 'failed', s['status']
+    assert 'boom' in (s.get('error') or ''), s.get('error')
+
+    s = run_op('x7_ps_plain', 'Write-Output line1\nWrite-Output line2')
+    assert s['status'] == 'success' and s['exitCode'] == 0, (s['status'], s['exitCode'])

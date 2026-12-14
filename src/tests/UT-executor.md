@@ -238,11 +238,70 @@ executor 负责单次执行：落脚本文件 → 起子进程 → 收 stdout/st
     1. 以 stdout `"raw"` 调用 `parse_prompt_result`
         - 期望：`outputs == {"answer":"A","text":""}`，`raw == "raw"`
 
+## 5.1 增量（2026-12-14）：powershell 顶层 exit 改写（W11）
+
+> 背景：dot-source 模式下用户脚本顶层 `exit N` 只会「从脚本返回」，不传播进程退出码——`run.ps1` inner 以 `$rc = 0` 收尾，rc 文件恒写 0，`exit 1` 被判成功。修复：`build_script_bytes` 对 powershell 正文做顶层 exit 改写（`convert_powershell_exit`），`run.ps1` inner 读取 `$global:W_AI_AUTO_EXIT_CODE` 覆盖 rc；副作用消除：原行为下 exit 会跳过 inner 的 OUTPUT_ARGS 协议回写导致出参丢失。
+
+### ut_034_powershell_top_level_exit_number_rewritten
+
+- 测试目标：顶层 `exit 1` 改写为 `$global:W_AI_AUTO_EXIT_CODE = 1` + `return`
+- 前置：正文 `Write-Output before\exit 1`
+- 步骤：
+    1. 调用 `build_script_bytes("powershell", src)` 转 UTF-8
+        - 期望：含改写行；原 `exit 1` 行消失；`Write-Output before` 保留
+
+### ut_035_powershell_bare_exit_rewritten_to_zero
+
+- 测试目标：顶层裸 `exit` 改写为退出码 0
+- 步骤：
+    1. 正文 `do-work\exit`
+        - 期望：含 `$global:W_AI_AUTO_EXIT_CODE = 0` + `return`
+
+### ut_036_powershell_indented_exit_rewritten
+
+- 测试目标：带缩进的顶层 exit（trim 后匹配）同样改写
+- 步骤：
+    1. 正文块内 `    exit 2`
+        - 期望：含 `$global:W_AI_AUTO_EXIT_CODE = 2` + `return`
+
+### ut_037_powershell_expression_exit_kept_as_is
+
+- 测试目标：表达式形式与字符串内出现不误伤
+- 前置：正文含 `exit ($code)` 与 `Write-Output "exit 1 is text"`
+- 步骤：
+    1. 调用 `build_script_bytes`
+        - 期望：两行原样保留；不产生全局变量改写
+
+### ut_038_powershell_no_exit_keeps_content_verbatim
+
+- 测试目标：无 exit 的脚本逐字节保留（含尾部换行）
+- 步骤：
+    1. 调用 `build_script_bytes`
+        - 期望：输出以源正文结尾
+
+### ut_039_powershell_exit_rewrite_keeps_trailing_newline
+
+- 测试目标：改写后尾部换行不丢失
+- 步骤：
+    1. 正文 `exit 1\n`
+        - 期望：输出以 `return\n` 结尾
+
+### wr_ps_05_user_exit_code_propagates_and_protocol_kept
+
+- 测试目标：包装脚本 live 回归——改写后的 main 经 run.ps1 执行后 rc 文件落 `1`
+- 前置：main.ps1 为 executor 改写后形态（`Write-Output 'before'` + `$global:W_AI_AUTO_EXIT_CODE = 1` + `return`）
+- 步骤：
+    1. 启动 `run.ps1` 五参数调用，等待结束
+        - 期望：rc 文件 `1`；stdout 含 `before`；stderr 为空；wrapper 正常收尾（退出码 0，rc 信息由 rc 文件承载）
+- 注：`execute()` 全链路（真实 OP + executor 转换）由 `tests/ui/test_exec.py::test_tc_x7_powershell_exit_code_semantics` 覆盖。
+
 ## 6. 覆盖矩阵
 
 | 被测项 | 行覆盖关注点 | 用例 | 状态 |
 |---|---|---|---|
 | `build_script_bytes` | PS BOM/前导顺序/正文保留、空正文、非 PS 三类型 | `ut_001` ~ `ut_003` | 已覆盖 |
+| `convert_powershell_exit`（W11） | 顶层 exit 整数/裸 exit/缩进改写、表达式与字符串不误伤、无 exit 原样、尾部换行 | `ut_034` ~ `ut_039` | 已覆盖 |
+| `run.ps1` × 改写后 main（live） | rc 文件落用户 exit 值、协议回写不被跳过 | `wr_ps_05` | 已覆盖 |
 | `resolve_json_path` | 顶层/嵌套/数组/根路径/裸名/四类未命中 | `ut_004` ~ `ut_009` | 已覆盖 |
 | `parse_prompt_result`（json） | raw=命中标量/对象序列化、未命中兜底、非法 JSON、空白 | `ut_010` ~ `ut_014` | 已覆盖 |
 | `parse_prompt_result`（jsonl） | 数组提取、坏行兜底、空输出 | `ut_015` ~ `ut_017` | 已覆盖 |

@@ -83,6 +83,56 @@ fn ut_003_powershell_empty_content_still_has_bom_and_prologue() {
     );
 }
 
+// ---------- W11：powershell 顶层 exit 改写（dot-source 不传播进程退出码） ----------
+
+/// 顶层 `exit <整数>` 改写为设置全局退出码变量后 return
+#[test]
+fn ut_034_powershell_top_level_exit_number_rewritten() {
+    let s = String::from_utf8(build_script_bytes("powershell", "Write-Output before\nexit 1")).unwrap();
+    assert!(s.contains("$global:W_AI_AUTO_EXIT_CODE = 1\nreturn"), "s={:?}", s);
+    assert!(!s.contains("\nexit 1"), "原 exit 行必须被改写");
+    assert!(s.contains("Write-Output before"), "非 exit 行保留");
+}
+
+/// 顶层裸 `exit` 改写为退出码 0
+#[test]
+fn ut_035_powershell_bare_exit_rewritten_to_zero() {
+    let s = String::from_utf8(build_script_bytes("powershell", "do-work\nexit")).unwrap();
+    assert!(s.contains("$global:W_AI_AUTO_EXIT_CODE = 0\nreturn"), "s={:?}", s);
+}
+
+/// 带缩进的顶层 exit 同样改写（trim 后匹配）
+#[test]
+fn ut_036_powershell_indented_exit_rewritten() {
+    let s = String::from_utf8(build_script_bytes("powershell", "if ($x) {\n    exit 2\n}")).unwrap();
+    assert!(s.contains("$global:W_AI_AUTO_EXIT_CODE = 2\nreturn"), "s={:?}", s);
+}
+
+/// 表达式形式 `exit ($code)` 与非 exit 开头的行不误伤、保持原样
+#[test]
+fn ut_037_powershell_expression_exit_kept_as_is() {
+    let src = "exit ($code)\nWrite-Output \"exit 1 is text\"\n";
+    let s = String::from_utf8(build_script_bytes("powershell", src)).unwrap();
+    assert!(s.contains("exit ($code)"), "表达式形式不误伤");
+    assert!(s.contains("Write-Output \"exit 1 is text\""), "字符串内 exit 不误伤");
+    assert!(!s.contains("$global:W_AI_AUTO_EXIT_CODE"), "非整数 exit 不产生改写");
+}
+
+/// 无 exit 的脚本逐字节保留（changed=false 走原样路径），尾部换行不丢失
+#[test]
+fn ut_038_powershell_no_exit_keeps_content_verbatim() {
+    let src = "Write-Output a\nWrite-Output b\n";
+    let s = String::from_utf8(build_script_bytes("powershell", src)).unwrap();
+    assert!(s.ends_with(src), "无 exit 时正文原样保留（含尾部换行）");
+}
+
+/// exit 改写后尾部换行仍保留
+#[test]
+fn ut_039_powershell_exit_rewrite_keeps_trailing_newline() {
+    let s = String::from_utf8(build_script_bytes("powershell", "exit 1\n")).unwrap();
+    assert!(s.ends_with("return\n"), "改写后保留尾部换行，s={:?}", s);
+}
+
 // ---------- resolve_json_path ----------
 
 /// `$.字段` 命中顶层字段时返回字段值，正常路径
@@ -681,6 +731,22 @@ mod wrapper_live {
         assert_eq!(read(&r).trim(), "2");
         assert!(read(&e).contains("workspace not found"), "stderr={:?}", read(&e));
         assert!(!read(&o).contains("never"));
+    }
+
+    /// W11：executor 会把用户脚本顶层 `exit 1` 改写为设置全局退出码变量后 return（ut_034 已锁）；
+    /// 本用例以「改写后的 main」驱动 run.ps1，验证 inner 读取该变量 → rc 文件落 1、wrapper 退出码 1
+    /// （dot-source 不传播退出码的缺陷回归），且 stdout/stderr 正常保留。
+    #[test]
+    fn wr_ps_05_user_exit_code_propagates_and_protocol_kept() {
+        let d = case_dir("ps05");
+        // 模拟 executor.execute 产出的 main（convert_powershell_exit 之后的形态）
+        let main = write(&d, "main.ps1", "Write-Output 'before'\n$global:W_AI_AUTO_EXIT_CODE = 1\nreturn\n");
+        let (o, e, r) = outputs(&d);
+        let c = ps("run.ps1", &[arg(&d), arg(&main), arg(&o), arg(&e), arg(&r)], &d);
+        assert_eq!(finish(c), 0, "外层 wrapper 正常收尾（rc 信息由 rc 文件承载）");
+        assert_eq!(read(&r).trim(), "1", "rc 文件必须为 1（用户脚本 exit 值）");
+        assert!(read(&o).contains("before"), "stdout 保留");
+        assert!(read(&e).trim().is_empty(), "无异常时 stderr 应为空");
     }
 
     #[test]

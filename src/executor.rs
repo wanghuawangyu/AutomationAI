@@ -166,15 +166,55 @@ pub struct ExecOutcome {
     pub duration_ms: i64,
 }
 
+/// W11：powershell dot-source 模式下，用户脚本顶层 `exit N` 只会「从脚本返回」，不会传播为
+/// inner 进程的退出码——`run.ps1` inner 以 `$rc = 0` 收尾导致 rc 文件恒写 0（`exit 1` 判成功）。
+/// 改写：顶层 `exit` / `exit <整数>` → 设置全局退出码变量后 `return`，由 run.ps1 inner 读取该
+/// 变量覆盖 rc；副作用消除——原行为下 exit 会跳过 inner 的 OUTPUT_ARGS 协议回写（出参丢失）。
+/// 仅匹配行首（trim 后）的 `exit` / `exit <纯整数>`；表达式形式（如 `exit ($code)`）与字符串/
+/// 块内出现不误伤，保持原样（此类写法退出码本就依赖 throw/返回值约定）。
+fn convert_powershell_exit(content: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut changed = false;
+    for line in content.lines() {
+        let t = line.trim();
+        let lower = t.to_ascii_lowercase();
+        if lower == "exit" {
+            out.push("$global:W_AI_AUTO_EXIT_CODE = 0".to_string());
+            out.push("return".to_string());
+            changed = true;
+            continue;
+        }
+        if let Some(rest) = lower.strip_prefix("exit ") {
+            let num = rest.trim();
+            if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+                out.push(format!("$global:W_AI_AUTO_EXIT_CODE = {}", num));
+                out.push("return".to_string());
+                changed = true;
+                continue;
+            }
+        }
+        out.push(line.to_string());
+    }
+    if !changed {
+        return content.to_string();
+    }
+    let mut joined = out.join("\n");
+    if content.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
 /// 脚本字节构造：powershell 加 UTF-8 BOM + 输出编码前导（PS5.1 对无 BOM 文件按 ANSI/GBK 解析、
-/// 重定向输出跟随控制台代码页——中文会解析报错/输出乱码）；bash/python 内容原样（python 编码由
-/// PYTHONIOENCODING 环境变量控制）。
+/// 重定向输出跟随控制台代码页——中文会解析报错/输出乱码）；并做顶层 exit 改写（W11，见上）。
+/// bash/python 内容原样（python 编码由 PYTHONIOENCODING 环境变量控制）。
 fn build_script_bytes(ctype: &str, content: &str) -> Vec<u8> {
     if ctype == "powershell" {
         let prologue = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\n";
+        let converted = convert_powershell_exit(content);
         let mut v = vec![0xEF, 0xBB, 0xBF];
         v.extend_from_slice(prologue.as_bytes());
-        v.extend_from_slice(content.as_bytes());
+        v.extend_from_slice(converted.as_bytes());
         v
     } else {
         content.as_bytes().to_vec()

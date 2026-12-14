@@ -65,6 +65,10 @@ try {
   [Console]::Error.WriteLine($_.Exception.Message)
   $rc = 1
 }
+# W11：用户脚本顶层 `exit N` 经 executor 改写为设置该全局变量后 return——读取它覆盖 rc，
+# 使 `exit 1` 正确落为非零退出码（dot-source 的 exit 本身不传播进程退出码）
+$exitVar = Get-Variable -Name 'W_AI_AUTO_EXIT_CODE' -Scope Global -ErrorAction SilentlyContinue
+if ($null -ne $exitVar) { $rc = [int]$exitVar.Value }
 $lines = @()
 foreach ($n in $outNames) {
   $val = Get-Variable -Name $n -ValueOnly -ErrorAction SilentlyContinue
