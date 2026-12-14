@@ -1218,20 +1218,22 @@
       : '<option value="0" selected>（无执行记录）</option>';
   }
 
-  /* 头部动作按钮：仅 running/terminating 渲染终止/强制终止；终态与 waiting 渲染空（W7）
-     renderOpDetailHead 与终态自动刷新（refreshOpAfterTerminal）共用，保证自动刷新后按钮随状态消失/更新 */
-  function renderOpActionButtons(runData) {
+  /* 头部动作按钮：原子详情口径（W7/W10）——跟随「当前查看的执行记录状态」而非 Run 级快照：
+     仅 running/terminating 渲染终止/强制终止，终态与 waiting 渲染空。
+     调用点：renderOpDetailHead（Run 级初值，无记录时兜底）、switchOpHistory（按记录状态）、
+     refreshOpAfterTerminal（终态自动刷新后按最新记录状态）。目标 Run 恒为 currentOpRunId。 */
+  function renderOpActionButtons(status) {
     var opActions = document.getElementById('opActionButtons');
     if (!opActions) return;
     opActions.innerHTML = '';
-    var st = runData ? runData.status : '';
+    var st = status || '';
     if (st === 'running' || st === 'terminating') {
       var tb = document.createElement('button');
       tb.className = 'btn btn-danger';
       tb.textContent = st === 'running' ? '终止' : '强制终止';
       tb.onclick = function () {
-        if (!runData) return;
-        if (st === 'running') openTerminate(runData.runId); else openTerminatingForce(runData.runId);
+        if (!currentOpRunId) return;
+        if (st === 'running') openTerminate(currentOpRunId); else openTerminatingForce(currentOpRunId);
       };
       opActions.appendChild(tb);
     }
@@ -1251,7 +1253,7 @@
     if (opRerunBtn) {
       opRerunBtn.onclick = function () { openRerun(runData ? runData.runId : name); };
     }
-    renderOpActionButtons(runData);
+    renderOpActionButtons(runData ? runData.status : '');   // Run 级初值；有执行记录时由 switchOpHistory 按记录状态覆盖
 
     var triggerText = '';
     if (from === 'from-wf') {
@@ -1563,7 +1565,7 @@
       document.getElementById('opInfoFinishedAt').textContent = fmtDetailTime(h.finishedAtMs);
       var cliEl = document.getElementById('opInfoClient');
       if (cliEl) cliEl.textContent = h.clientText || '-';
-      renderOpActionButtons(run);   // W7：终态自动刷新后同步头部动作按钮（终止/强制终止随状态消失）
+      renderOpActionButtons(h.status);   // W10：原子详情口径——按当前执行记录状态渲染（wf run 仍 running 时，已完成的 step 不残留终止按钮）
       renderOpParamTables(h);
       renderOpTerminalOutput(h, atBottom);
       if (currentOpRunId && currentOpStepId) {
@@ -1650,6 +1652,8 @@
     if (cliEl) cliEl.textContent = h.clientText || '-';
     // M15：切换执行记录时同步更新入参 / 出参（proposal-01 §12.5：入参、出参、输出一一对应）
     renderOpParamTables(h);
+    // W10：原子详情口径——终止/强制终止按钮跟随当前执行记录状态，不随 Run 级快照残留
+    renderOpActionButtons(h.status);
     // 正文快照同步切到当前记录，避免停留在首次进入时的正文
     var bodyEl = document.getElementById('opBodyBlock');
     if (bodyEl) bodyEl.textContent = h.bodySnapshot || '-';

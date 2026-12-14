@@ -423,3 +423,44 @@ def test_tc_x6_detail_terminate_button_clears_on_terminal(page, server, ctx):
              desc='wf detail: terminal actions rendered')
     wait_for(lambda: '成功' in page.locator('#wfInfoStatus').inner_text(),
              desc='wf status badge refreshed to success')
+
+    # ---------- from-wf：node 运行中点入，node 完成后（wf run 仍在跑后续节点）终止按钮必须消失 ----------
+    # wf: start → A(sleep 3) → B(sleep 3) → end；A 完成时 B 刚开始跑（wf run=running 持续 3s，窗口稳定）
+    fast_op = create_op(ctx, 'x6_fast_op', 'bash', 'echo fast', timeout_seconds=30)
+    slow2_op = create_op(ctx, 'x6_slow2_op', 'bash', 'sleep 3', timeout_seconds=60)
+    sid2, na, nb, eid2 = ('f2'+'0'*30), ('f2'+'a'+'0'*29), ('f2'+'b'+'0'*29), ('f2'+'1'+'0'*29)
+    wf2 = create_workflow(ctx, 'wf_x6_chain', [
+        node(sid2, 'node_start', 'start', 20, 120),
+        node(na, 'node_a', 'op', x=260, y=120, opId=slow_op['opId'], opVersion=1, clientId=bash_id, bindings={}),
+        node(nb, 'node_b', 'op', x=520, y=120, opId=slow2_op['opId'], opVersion=1, clientId=bash_id, bindings={}),
+        node(eid2, 'node_end2', 'end', 780, 120),
+    ], [
+        {'from': sid2, 'to': na, 'condition': 'on_success'},
+        {'from': na, 'to': nb, 'condition': 'on_success'},
+        {'from': nb, 'to': eid2, 'condition': 'on_success'},
+    ])
+    st, r3 = ctx.api('/api/workflows/%s/execute' % wf2['workflowId'], 'POST',
+                     {'inputs': {}, 'workspace': '/tmp'})
+    assert st == 200, (st, r3)
+    wf_run3 = r3['runId']
+    page.goto(server.url('index.html?runId=%s' % wf_run3))
+    wait_for(lambda: page.locator('#view-wf-detail').is_visible(), desc='wf detail chain')
+    # node A 运行中点入其 OP 详情
+    page.locator('.dag-node[data-node="%s"]' % na).click()
+    wait_for(lambda: page.locator('#view-op-detail').is_visible(), desc='op detail of running node A')
+    wait_for(lambda: page.locator('#opActionButtons button', has_text='终止').count() == 1,
+             desc='terminate button while node A running')
+    # 等待 node A 完成（wf run 仍 running：node B 在跑）→ 原子详情终止按钮必须消失
+    def _a_done():
+        st, rr = ctx.api('/api/runs/%s' % wf_run3)
+        if st != 200:
+            return False
+        steps = {s['stepId']: s for s in rr['steps']}
+        sa = steps.get(na)
+        sb = steps.get(nb)
+        return sa and sa['status'] == 'success' and sb and sb['status'] == 'running'
+    wait_for(_a_done, timeout=15000, desc='node A done while node B still running')
+    wait_for(lambda: page.locator('#opActionButtons button').count() == 0,
+             desc='node A finished: terminate button cleared even though wf run still running')
+    wait_for(lambda: '成功' in page.locator('#opInfoStatus').inner_text(),
+             desc='node A badge refreshed to success')
