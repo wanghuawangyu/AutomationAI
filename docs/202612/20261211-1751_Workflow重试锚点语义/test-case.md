@@ -532,3 +532,10 @@
 - 跨机器重试。
 - 前端构建链、浏览器兼容性矩阵（仅现有 Chromium 内核）。
 - 性能压测：仅验证 100 节点 Workflow 的锚点计算与列表批量查询不出现明显卡顿。
+
+## 10. 补充（2026-12-14）：列表页重试入口（懒加载适配）
+
+- [新增] UI-005（代码用例 `tests/ui/test_runs.py::test_tc_r4_retry_and_rerun_from_list`）：运行历史列表页直接点「重试」——真实执行失败 Workflow（无 failure 出边，产生 `failed_no_outgoing` 锚点）后进列表，行内「重试」按钮可点，弹窗出现且「重试起点」列表非空；点击链路无「Run 不存在」类 alert。
+- [新增] UI-006（同用例后半段）：列表页点成功 OP run 的「重跑」——重跑弹窗出现，无「不可重跑」误报。
+- [新增] 回归口径：`test_runs.py` 全文件 7/7 通过；`test_history.py + test_exec.py` 24/24 通过。
+- 待确认：无。

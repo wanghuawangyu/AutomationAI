@@ -878,3 +878,11 @@ fn copy_success_steps(
 - 修改 `20261208-1314_强制终止运行` 中“can-retry 不因强制终止改变”的旧口径：强制终止现在会写 `cancelled_running` 锚点。
 - 修改 `20261205-2257_优化界面展示` 中“不改重试/重跑逻辑”的边界：本次会改重试入口与执行详情画布状态。
 - 上述旧需求文档只追加“被本需求修订”的交叉引用，不回写旧结论。
+
+## 19. 补充（2026-12-14）：列表页重试入口的懒加载适配
+
+- 缺陷根因：`openRetry(runId)` / `openRerun(runId)` 从 `RUN_BY_ID[runId]` 取 Run，而懒加载契约下列表分页数据不进该缓存（`api.js`：RUNS 仅保存详情 upsert）——列表场景必为 undefined，判定函数返回「Run 不存在」并 alert；列表按钮可用性来自行内 `canRetry` 字段，与点击链路数据源不一致。
+- 修复：新增 `ensureRunCached(runId, onReady)`——缓存未命中先 `GET /api/runs/{id}`（响应自动 upsert 进 `RUN_BY_ID`）再回调；`openRetry` / `openRerun` 改回调式。
+- `openRetry` 补充分支：详情 Run 不带 `canRetry` 布尔时先 `GET /api/runs/{id}/can-retry` 写入 `canRetryCache` 再渲染弹窗；锚点经 `canRetryInfo` 的缓存回填逻辑进入 Run 数据。
+- 测试：`tests/ui/test_runs.py::test_tc_r4_retry_and_rerun_from_list`——真实执行失败 workflow（`failed_no_outgoing` 锚点）与成功 OP run，列表页分别点击重试/重跑，断言弹窗出现、锚点列表非空、全程无「Run 不存在」类 alert。
+- 实施注意：OP 单次执行 `POST /api/ops/{id}/execute` 必须带 `clientId`，否则 404 `CLIENT_NOT_FOUND`。
