@@ -592,3 +592,51 @@ function validateWorkflowOf(wf) {
   });
   return { valid: errors.length === 0, errors: errors };
 }
+
+/* ==================== W9：剪贴板复制（正文 / 输出右上角复制按钮共用） ====================
+   换行符纪律：统一 \r\n → \n，避免 Windows 源输出粘贴后出现双换行或被部分编辑器折叠为无换行；
+   优先 navigator.clipboard（安全上下文），失败回退 execCommand（http 部署到 IP 时不可用 clipboard API）。 */
+function copyTextToClipboard(text) {
+  var t = String(text == null ? '' : text).replace(/\r\n/g, '\n');
+  function fallback() {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = t;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) { return false; }
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(t).then(function () { return true; }, function () { return fallback(); });
+  }
+  return Promise.resolve(fallback());
+}
+
+/* 复制按钮点击：btn 所在 .copy-wrap 内的 .copy-source（pre 块读 textContent 原样换行，textarea 读 value）。
+   成功后按钮短暂变为 ✓ 反馈。 */
+function copyFromWrap(btn) {
+  var wrap = btn.closest('.copy-wrap');
+  var src = wrap ? wrap.querySelector('.copy-source') : null;
+  if (!src) return;
+  var t = (src.tagName === 'TEXTAREA') ? src.value : src.textContent;
+  copyTextToClipboard(t).then(function (ok) {
+    btn.classList.add(ok ? 'copied' : 'copy-failed');
+    btn.textContent = ok ? '✓' : '✕';
+    btn.title = ok ? '已复制' : '复制失败';
+    setTimeout(function () {
+      btn.classList.remove('copied');
+      btn.classList.remove('copy-failed');
+      btn.textContent = '⧉';
+      btn.title = '复制到剪贴板';
+    }, 1200);
+  });
+}

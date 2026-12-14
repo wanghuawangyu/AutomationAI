@@ -143,6 +143,13 @@
   #opOutputBlock{max-height:420px}
   #opOutputBlock .live-stderr{color:var(--failed)}
 
+  /* W9：正文/输出右上角浮动复制按钮（.copy-source 为被复制内容容器，textarea 读 value、pre 块读 textContent） */
+  .copy-wrap{position:relative}
+  .copy-btn{position:absolute;top:8px;right:8px;z-index:5;width:26px;height:26px;border:1px solid var(--border-soft);border-radius:6px;background:rgba(255,255,255,.92);color:var(--text-3);cursor:pointer;font-size:13px;line-height:1;display:flex;align-items:center;justify-content:center;padding:0}
+  .copy-btn:hover{background:#eef2ff;color:#4b7dff;border-color:#c3d2fb}
+  .copy-btn.copied{color:#16a34a;border-color:#86e0ab;background:#f0fdf4}
+  .copy-btn.copy-failed{color:var(--failed);border-color:#f3c1c1;background:#fdf2f2}
+
   /* ---------- Workflow 执行详情（画布只读） ---------- */
   .exec-dag{background:#fff;border:1px solid var(--border);border-radius:12px;overflow:hidden;min-height:420px;margin-bottom:14px;width:100%;max-width:100%;box-sizing:border-box}
   .exec-dag-toolbar{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border-soft);font-size:12.5px;color:var(--text-3);background:#fff}
@@ -316,13 +323,19 @@
           <span class="toggle-icon" id="opBodyToggleIcon">▶</span><span>正文</span>
         </div>
         <div class="section-body">
-          <div class="pre-block" id="opBodyBlock">在当前工作区运行测试，并输出结果 JSON</div>
+          <div class="copy-wrap">
+            <button class="copy-btn" title="复制到剪贴板" onclick="copyFromWrap(this)">⧉</button>
+            <div class="pre-block copy-source" id="opBodyBlock">在当前工作区运行测试，并输出结果 JSON</div>
+          </div>
         </div>
       </div>
 
       <div class="section">
         <div class="section-title">输出</div>
-        <div class="pre-block" id="opOutputBlock">23 tests passed, 0 failed</div>
+        <div class="copy-wrap">
+          <button class="copy-btn" title="复制到剪贴板" onclick="copyFromWrap(this)">⧉</button>
+          <div class="pre-block copy-source" id="opOutputBlock">23 tests passed, 0 failed</div>
+        </div>
       </div>
 
       <div class="section">

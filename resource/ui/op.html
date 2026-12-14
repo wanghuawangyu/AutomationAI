@@ -100,6 +100,12 @@
   #contentArea{height:540px;min-height:540px;max-height:540px;resize:none;overflow:auto}
   /* W8：行内查看详情正文限高 480px，超出容器内滚动 */
   .detail-content-scroll{max-height:480px;overflow-y:auto}
+  /* W9：正文/输出右上角浮动复制按钮（copyFromWrap 读 .copy-source：textarea 读 value、pre 块读 textContent） */
+  .copy-wrap{position:relative}
+  .copy-btn{position:absolute;top:8px;right:8px;z-index:5;width:26px;height:26px;border:1px solid var(--border-soft);border-radius:6px;background:rgba(255,255,255,.92);color:var(--text-3);cursor:pointer;font-size:13px;line-height:1;display:flex;align-items:center;justify-content:center;padding:0}
+  .copy-btn:hover{background:#eef2ff;color:#4b7dff;border-color:#c3d2fb}
+  .copy-btn.copied{color:#16a34a;border-color:#86e0ab;background:#f0fdf4}
+  .copy-btn.copy-failed{color:var(--failed);border-color:#f3c1c1;background:#fdf2f2}
   .field .hint{font-size:11.5px;color:var(--text-3);margin-top:4px}
   .radio-group{display:flex;gap:16px;flex-wrap:wrap;padding:4px 0}
   .radio-group label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;font-weight:400}
@@ -256,7 +262,10 @@
           <!-- 内容 -->
           <div class="field" style="margin-top:16px">
             <label id="contentLabel">内容（Prompt）</label>
-            <textarea id="contentArea" placeholder="在当前工作区运行测试，并输出结果 JSON">在当前工作区运行测试，并输出结果 JSON</textarea>
+            <div class="copy-wrap">
+              <button class="copy-btn" title="复制到剪贴板" onclick="copyFromWrap(this)">⧉</button>
+              <textarea id="contentArea" class="copy-source" placeholder="在当前工作区运行测试，并输出结果 JSON">在当前工作区运行测试，并输出结果 JSON</textarea>
+            </div>
             <div class="hint" id="contentHint">prompt 模板，支持 {{workspace}}、入参变量等占位符</div>
           </div>
         </div>
@@ -714,8 +723,8 @@
     }
     html += '</td></tr>';
 
-    // 正文（W8：限高 560px，超出容器内滚动，避免超长脚本撑开行内详情）
-    html += '<tr><td class="dt-k">正文</td><td class="dt-v mono pre-wrap" colspan="7"><div class="detail-content-scroll">' + escText(normalizeNewlines(data.content || '')) + '</div></td></tr>';
+    // 正文（W8：限高 480px，超出容器内滚动，避免超长脚本撑开行内详情；W9：右上角复制按钮）
+    html += '<tr><td class="dt-k">正文</td><td class="dt-v mono pre-wrap" colspan="7"><div class="copy-wrap"><button class="copy-btn" title="复制到剪贴板" onclick="copyFromWrap(this)">⧉</button><div class="detail-content-scroll copy-source">' + escText(normalizeNewlines(data.content || '')) + '</div></div></td></tr>';
 
     html += '</table>';
     return html;
