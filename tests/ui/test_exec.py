@@ -366,3 +366,60 @@ def test_tc_x5_workflow_exec_detail_high_node_not_clipped(page, server, ctx):
     assert page.locator('#wfOutputSection').evaluate('el => el.offsetHeight') > 400
     assert dag.evaluate('el => el.offsetHeight') == before
     assert canvas.evaluate('el => el.offsetHeight') >= 700 + 46
+
+
+def test_tc_x6_detail_terminate_button_clears_on_terminal(page, server, ctx):
+    """TC-X6 执行详情自动刷新到终态后，头部「终止」按钮必须消失（OP 与 Workflow 详情）：
+    running 时渲染终止按钮 → 自动刷新为终态后按钮区更新（OP：清空；WF：切换为重试/重跑）。"""
+    from conftest import seed_clients_exec, create_op
+    clients = seed_clients_exec(ctx)
+    bash_id = clients['bash-build']['clientId']
+    slow_op = create_op(ctx, 'x6_slow_op', 'bash', 'sleep 3', timeout_seconds=60)
+
+    # ---------- OP 详情 ----------
+    st, r = ctx.api('/api/ops/%s/execute' % slow_op['opId'], 'POST',
+                    {'inputs': {}, 'workspace': '/tmp', 'clientId': bash_id})
+    assert st == 200, (st, r)
+    run_id = r['runId']
+    st, run = ctx.api('/api/runs/%s' % run_id)
+    assert st == 200 and run['steps'], (st, run)
+    step_id = run['steps'][0]['stepId']
+
+    page.goto(server.url('index.html?runId=%s&stepId=%s' % (run_id, step_id)))
+    wait_for(lambda: page.locator('#view-op-detail').is_visible(), desc='op exec detail')
+    # running 时终止按钮存在（若打开瞬间已终态则等待不到 → sleep 3s 保证窗口）
+    wait_for(lambda: page.locator('#opActionButtons button', has_text='终止').count() == 1,
+             desc='terminate button while running')
+    wait_terminal(page.context, server.base, run_id, statuses=('success',))
+    # 自动刷新到终态后：终止按钮消失，状态徽标更新
+    wait_for(lambda: page.locator('#opActionButtons button').count() == 0,
+             desc='op detail: terminate button cleared on terminal')
+    wait_for(lambda: '成功' in page.locator('#opInfoStatus').inner_text(),
+             desc='op status badge refreshed to success')
+
+    # ---------- Workflow 详情 ----------
+    sid, nid, eid = 'f1' + '0' * 30, 'f1' + 'a' + '0' * 29, 'f1' + '1' + '0' * 29
+    wf = create_workflow(ctx, 'wf_x6_slow', [
+        node(sid, 'node_start', 'start', 20, 120),
+        node(nid, 'node_slow', 'op', opId=slow_op['opId'], opVersion=1, clientId=bash_id, bindings={}),
+        node(eid, 'node_end', 'end', 500, 120),
+    ], [
+        {'from': sid, 'to': nid, 'condition': 'on_success'},
+        {'from': nid, 'to': eid, 'condition': 'on_success'},
+    ])
+    st, r2 = ctx.api('/api/workflows/%s/execute' % wf['workflowId'], 'POST',
+                     {'inputs': {}, 'workspace': '/tmp'})
+    assert st == 200, (st, r2)
+    wf_run_id = r2['runId']
+    page.goto(server.url('index.html?runId=%s' % wf_run_id))
+    wait_for(lambda: page.locator('#view-wf-detail').is_visible(), desc='wf exec detail')
+    wait_for(lambda: page.locator('#wfActionButtons button', has_text='终止').count() == 1,
+             desc='wf terminate button while running')
+    wait_terminal(page.context, server.base, wf_run_id, statuses=('success',))
+    # 自动刷新到终态后：终止按钮消失，切换为终态动作（重跑等），不再出现终止
+    wait_for(lambda: page.locator('#wfActionButtons button', has_text='终止').count() == 0,
+             desc='wf detail: terminate button cleared on terminal')
+    wait_for(lambda: page.locator('#wfActionButtons button').count() >= 1,
+             desc='wf detail: terminal actions rendered')
+    wait_for(lambda: '成功' in page.locator('#wfInfoStatus').inner_text(),
+             desc='wf status badge refreshed to success')

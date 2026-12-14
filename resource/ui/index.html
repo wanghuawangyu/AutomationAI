@@ -1205,6 +1205,25 @@
       : '<option value="0" selected>（无执行记录）</option>';
   }
 
+  /* 头部动作按钮：仅 running/terminating 渲染终止/强制终止；终态与 waiting 渲染空（W7）
+     renderOpDetailHead 与终态自动刷新（refreshOpAfterTerminal）共用，保证自动刷新后按钮随状态消失/更新 */
+  function renderOpActionButtons(runData) {
+    var opActions = document.getElementById('opActionButtons');
+    if (!opActions) return;
+    opActions.innerHTML = '';
+    var st = runData ? runData.status : '';
+    if (st === 'running' || st === 'terminating') {
+      var tb = document.createElement('button');
+      tb.className = 'btn btn-danger';
+      tb.textContent = st === 'running' ? '终止' : '强制终止';
+      tb.onclick = function () {
+        if (!runData) return;
+        if (st === 'running') openTerminate(runData.runId); else openTerminatingForce(runData.runId);
+      };
+      opActions.appendChild(tb);
+    }
+  }
+
   /* 标题、版本、触发来源、返回按钮等头部信息 */
   function renderOpDetailHead(name, execVer, curVer, from, runData) {
     document.getElementById('opDetailName').textContent = name;
@@ -1219,21 +1238,7 @@
     if (opRerunBtn) {
       opRerunBtn.onclick = function () { openRerun(runData ? runData.runId : name); };
     }
-    var opActions = document.getElementById('opActionButtons');
-    if (opActions) {
-      opActions.innerHTML = '';
-      var st = runData ? runData.status : '';
-      if (st === 'running' || st === 'terminating') {
-        var tb = document.createElement('button');
-        tb.className = 'btn btn-danger';
-        tb.textContent = st === 'running' ? '终止' : '强制终止';
-        tb.onclick = function () {
-          if (!runData) return;
-          if (st === 'running') openTerminate(runData.runId); else openTerminatingForce(runData.runId);
-        };
-        opActions.appendChild(tb);
-      }
-    }
+    renderOpActionButtons(runData);
 
     var triggerText = '';
     if (from === 'from-wf') {
@@ -1545,6 +1550,7 @@
       document.getElementById('opInfoFinishedAt').textContent = fmtDetailTime(h.finishedAtMs);
       var cliEl = document.getElementById('opInfoClient');
       if (cliEl) cliEl.textContent = h.clientText || '-';
+      renderOpActionButtons(run);   // W7：终态自动刷新后同步头部动作按钮（终止/强制终止随状态消失）
       renderOpParamTables(h);
       renderOpTerminalOutput(h, atBottom);
       if (currentOpRunId && currentOpStepId) {
